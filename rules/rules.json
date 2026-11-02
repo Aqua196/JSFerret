@@ -1,0 +1,428 @@
+{
+  "version": 1,
+  "description": "JSFerret 检测规则。每条规则: id/name/category/pattern/confidence 必填；flags/group/validators/description/enabled 可选。pattern 是 JS 正则源码，JSON 中反斜杠需写两次。所有量词都应有上限以避免 ReDoS（单元测试会检查）。",
+  "rules": [
+    {
+      "id": "url-absolute",
+      "name": "URL",
+      "category": "url",
+      "pattern": "\\b(?:https?|wss?):\\/\\/[A-Za-z0-9\\-._~%!$&+,;=:@\\/?#\\[\\]]{3,2000}",
+      "confidence": "medium",
+      "description": "完整 URL（http/https/ws/wss），会自动派生出域名和内网 IP；噪音主机与静态资源在 filters.json 中过滤"
+    },
+    {
+      "id": "ip-private",
+      "name": "内网 IP",
+      "category": "ip",
+      "pattern": "(?<![\\w.])(?:10(?:\\.\\d{1,3}){3}|172\\.(?:1[6-9]|2\\d|3[01])(?:\\.\\d{1,3}){2}|192\\.168(?:\\.\\d{1,3}){2}|127(?:\\.\\d{1,3}){3}|100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])(?:\\.\\d{1,3}){2}|169\\.254(?:\\.\\d{1,3}){2})(?::\\d{1,5})?(?!\\.?\\d|[A-Za-z_])",
+      "confidence": "medium",
+      "validators": ["privateIPv4", "notVersionContext"],
+      "description": "10/8、172.16/12、192.168/16、100.64/10、169.254/16，以及 127/8（低置信），可带端口"
+    },
+    {
+      "id": "aliyun-oss-bucket",
+      "name": "阿里云 OSS Bucket",
+      "category": "domain",
+      "pattern": "(?<![\\w.-])[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\\.oss-[a-z0-9-]{2,40}(?:\\.internal)?\\.aliyuncs\\.com(?![\\w-])",
+      "confidence": "high"
+    },
+    {
+      "id": "tencent-cos-bucket",
+      "name": "腾讯云 COS Bucket",
+      "category": "domain",
+      "pattern": "(?<![\\w.-])[a-z0-9][a-z0-9-]{0,50}-\\d{6,12}\\.cos\\.[a-z0-9-]{2,40}\\.myqcloud\\.com(?![\\w-])",
+      "confidence": "high"
+    },
+    {
+      "id": "huawei-obs-bucket",
+      "name": "华为云 OBS Bucket",
+      "category": "domain",
+      "pattern": "(?<![\\w.-])[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\\.obs\\.[a-z0-9-]{2,40}\\.myhuaweicloud\\.com(?![\\w-])",
+      "confidence": "high"
+    },
+    {
+      "id": "aws-s3-bucket",
+      "name": "AWS S3 Bucket",
+      "category": "domain",
+      "pattern": "(?<![\\w.-])[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\\.s3(?:[.-][a-z0-9-]{2,30})?\\.amazonaws\\.com(?:\\.cn)?(?![\\w-])",
+      "confidence": "high"
+    },
+    {
+      "id": "aliyun-ak-id",
+      "name": "阿里云 AccessKey ID",
+      "category": "secret",
+      "pattern": "\\bLTAI[A-Za-z0-9]{12,20}\\b",
+      "confidence": "high",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.0 }]
+    },
+    {
+      "id": "accesskey-secret-context",
+      "name": "AccessKeySecret（上下文，多见于阿里云）",
+      "category": "secret",
+      "pattern": "(?:[Aa]ccess_?[Kk]ey_?[Ss]ecret|ACCESS_KEY_SECRET|[Aa]li(?:yun|[Cc]loud)_?[Ss]ecret)[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([A-Za-z0-9]{30})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.5 }]
+    },
+    {
+      "id": "tencent-secret-id",
+      "name": "腾讯云 SecretId",
+      "category": "secret",
+      "pattern": "\\bAKID[A-Za-z0-9]{32}\\b",
+      "confidence": "high",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.0 }]
+    },
+    {
+      "id": "secretkey-context",
+      "name": "SecretKey（上下文，多见于腾讯云）",
+      "category": "secret",
+      "pattern": "(?:[Ss]ecret_?[Kk]ey|SECRET_KEY|[Tt]encent(?:[Cc]loud)?_?[Ss]ecret)[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([A-Za-z0-9]{32})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.5 }]
+    },
+    {
+      "id": "accesskey-20-context",
+      "name": "AccessKey（20 位大写，多见于华为云）",
+      "category": "secret",
+      "pattern": "(?:[Aa]ccess_?[Kk]ey(?:_?[Ii][Dd])?|ACCESS_KEY(?:_ID)?|\\b[Aa][Kk])[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([A-Z0-9]{20})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.0 }]
+    },
+    {
+      "id": "secret-access-key-40",
+      "name": "SecretAccessKey（40 位，华为云/AWS 等）",
+      "category": "secret",
+      "pattern": "(?:[Ss]ecret_?[Aa]ccess_?[Kk]ey|SECRET_ACCESS_KEY|\\b[Ss][Kk])[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([A-Za-z0-9+/]{40})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.5 }]
+    },
+    {
+      "id": "baidu-bce-ak",
+      "name": "百度智能云 AccessKey（上下文）",
+      "category": "secret",
+      "pattern": "(?:[Bb]ce|BCE|[Bb]aidu|BAIDU)[\\w-]{0,20}?(?:[Aa]ccess_?[Kk]ey(?:_?[Ii][Dd])?|ACCESS_KEY(?:_ID)?|[Aa][Kk])[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([a-f0-9]{32})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.0 }]
+    },
+    {
+      "id": "baidu-map-ak",
+      "name": "百度地图 AK",
+      "category": "secret",
+      "pattern": "api\\.map\\.baidu\\.com\\/[^\"'\\s]{0,200}?[?&]ak=([A-Za-z0-9]{20,40})",
+      "group": 1,
+      "confidence": "low",
+      "description": "前端地图 Key 本身是公开的，但可能存在配额盗用"
+    },
+    {
+      "id": "amap-key",
+      "name": "高德地图 Key",
+      "category": "secret",
+      "pattern": "webapi\\.amap\\.com\\/maps\\?[^\"'\\s]{0,200}?key=([a-f0-9]{32})",
+      "group": 1,
+      "confidence": "low"
+    },
+    {
+      "id": "amap-security-code",
+      "name": "高德地图安全密钥 securityJsCode",
+      "category": "secret",
+      "pattern": "securityJsCode[\"']?\\s{0,5}:\\s{0,5}[\"']([a-f0-9]{32})[\"']",
+      "group": 1,
+      "confidence": "medium"
+    },
+    {
+      "id": "jdcloud-ak",
+      "name": "京东云 AccessKey",
+      "category": "secret",
+      "pattern": "\\bJDC_[A-Z0-9]{28,32}\\b",
+      "confidence": "high",
+      "validators": ["notPlaceholder"]
+    },
+    {
+      "id": "volcengine-ak",
+      "name": "火山引擎/金山云 AccessKey",
+      "category": "secret",
+      "pattern": "\\bAKLT[A-Za-z0-9_\\-]{20,64}",
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.5 }]
+    },
+    {
+      "id": "qiniu-key-context",
+      "name": "七牛云 AccessKey/SecretKey（上下文）",
+      "category": "secret",
+      "pattern": "(?:[Qq]iniu|QINIU)[\\w-]{0,12}?(?:[Aa]ccess|[Ss]ecret|ACCESS|SECRET)_?(?:[Kk]ey|KEY)[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([A-Za-z0-9_\\-]{40})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.5 }]
+    },
+    {
+      "id": "ucloud-key-context",
+      "name": "UCloud 公私钥（上下文）",
+      "category": "secret",
+      "pattern": "(?:[Uu][Cc]loud|UCLOUD)[\\w-]{0,12}?(?:[Pp]ublic|[Pp]rivate|PUBLIC|PRIVATE)_?(?:[Kk]ey|KEY)[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([A-Za-z0-9+/=_\\-]{20,80})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.5 }]
+    },
+    {
+      "id": "aws-ak-id",
+      "name": "AWS Access Key ID",
+      "category": "secret",
+      "pattern": "\\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\\b",
+      "confidence": "high",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.0 }]
+    },
+    {
+      "id": "google-api-key",
+      "name": "Google API Key",
+      "category": "secret",
+      "pattern": "\\bAIza[0-9A-Za-z_\\-]{35}(?![\\w-])",
+      "confidence": "medium",
+      "validators": ["notPlaceholder"]
+    },
+    {
+      "id": "github-token",
+      "name": "GitHub Token",
+      "category": "secret",
+      "pattern": "\\b(?:gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9_]{60,255})\\b",
+      "confidence": "high",
+      "validators": ["notPlaceholder"]
+    },
+    {
+      "id": "gitlab-token",
+      "name": "GitLab Token",
+      "category": "secret",
+      "pattern": "\\bglpat-[A-Za-z0-9_\\-]{20,64}(?![\\w-])",
+      "confidence": "high",
+      "validators": ["notPlaceholder"]
+    },
+    {
+      "id": "slack-token",
+      "name": "Slack Token",
+      "category": "secret",
+      "pattern": "\\bxox[abposr]-[A-Za-z0-9\\-]{10,250}",
+      "confidence": "high",
+      "validators": ["notPlaceholder"]
+    },
+    {
+      "id": "slack-webhook",
+      "name": "Slack Webhook",
+      "category": "secret",
+      "pattern": "https:\\/\\/hooks\\.slack\\.com\\/services\\/T[A-Za-z0-9_]{6,30}\\/B[A-Za-z0-9_]{6,30}\\/[A-Za-z0-9_]{12,64}",
+      "confidence": "high"
+    },
+    {
+      "id": "dingtalk-webhook",
+      "name": "钉钉机器人 Webhook",
+      "category": "secret",
+      "pattern": "https:\\/\\/oapi\\.dingtalk\\.com\\/robot\\/send\\?access_token=[a-f0-9]{64}",
+      "confidence": "high"
+    },
+    {
+      "id": "wecom-webhook",
+      "name": "企业微信机器人 Webhook",
+      "category": "secret",
+      "pattern": "https:\\/\\/qyapi\\.weixin\\.qq\\.com\\/cgi-bin\\/webhook\\/send\\?key=[a-f0-9\\-]{36}",
+      "confidence": "high"
+    },
+    {
+      "id": "feishu-webhook",
+      "name": "飞书机器人 Webhook",
+      "category": "secret",
+      "pattern": "https:\\/\\/open\\.(?:feishu\\.cn|larksuite\\.com)\\/open-apis\\/bot\\/v2\\/hook\\/[A-Za-z0-9\\-]{20,64}",
+      "confidence": "high"
+    },
+    {
+      "id": "wechat-appid",
+      "name": "微信 AppID",
+      "category": "secret",
+      "pattern": "\\bwx[a-f0-9]{16}\\b",
+      "confidence": "low",
+      "description": "AppID 本身不是密钥，但可用于定位小程序/公众号，与 AppSecret 搭配时危害大"
+    },
+    {
+      "id": "appsecret-context",
+      "name": "AppSecret（32 位 hex，多见于微信）",
+      "category": "secret",
+      "pattern": "(?:[Aa]pp_?[Ss]ecret|APP_SECRET|appsecret)[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([a-f0-9]{32})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.0 }]
+    },
+    {
+      "id": "wecom-corpid",
+      "name": "企业微信 CorpID",
+      "category": "secret",
+      "pattern": "\\bww[a-f0-9]{16}\\b",
+      "confidence": "low"
+    },
+    {
+      "id": "wecom-corpsecret",
+      "name": "企业微信 CorpSecret（上下文）",
+      "category": "secret",
+      "pattern": "(?:[Cc]orp_?[Ss]ecret|CORP_SECRET|corpsecret)[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([A-Za-z0-9_\\-]{43})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.5 }]
+    },
+    {
+      "id": "jwt",
+      "name": "JWT",
+      "category": "secret",
+      "pattern": "\\beyJ[A-Za-z0-9_\\-]{8,4096}\\.eyJ[A-Za-z0-9_\\-]{8,8192}\\.[A-Za-z0-9_\\-]{0,1024}",
+      "confidence": "high",
+      "validators": ["jwt"]
+    },
+    {
+      "id": "bearer-token",
+      "name": "Bearer Token",
+      "category": "secret",
+      "pattern": "\\b[Bb]earer\\s{1,3}([A-Za-z0-9\\-._~+/]{20,2048}={0,2})",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder", { "name": "minEntropy", "value": 3.0 }]
+    },
+    {
+      "id": "basic-auth",
+      "name": "HTTP Basic 认证",
+      "category": "secret",
+      "pattern": "\\b[Bb]asic\\s{1,3}([A-Za-z0-9+/]{8,512}={0,2})(?![\\w+/=])",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["base64Credential"]
+    },
+    {
+      "id": "private-key",
+      "name": "私钥",
+      "category": "secret",
+      "pattern": "-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----[A-Za-z0-9+/=\\s\\\\:,.-]{16,8192}?-----END (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----",
+      "confidence": "high"
+    },
+    {
+      "id": "url-credentials",
+      "name": "URL 内嵌账号密码",
+      "category": "secret",
+      "pattern": "\\b(?:https?|ftp|mysql|postgres(?:ql)?|mongodb(?:\\+srv)?|redis|amqp|ldap):\\/\\/[^\\s:@\\/\"'`]{1,64}:[^\\s@\\/\"'`]{1,128}@[A-Za-z0-9.\\-_]{1,253}",
+      "confidence": "high",
+      "validators": ["urlCredential"]
+    },
+    {
+      "id": "jdbc-url",
+      "name": "JDBC 连接串",
+      "category": "secret",
+      "pattern": "\\bjdbc:(?:mysql|mariadb|oracle:thin|sqlserver|postgresql|db2|h2|sqlite):[^\\s\"'`<>]{4,300}",
+      "confidence": "medium"
+    },
+    {
+      "id": "password-assignment",
+      "name": "硬编码密码",
+      "category": "secret",
+      "pattern": "(?:(?<![A-Za-z])(?:[Pp]ass(?:[Ww]ord|[Ww][Dd])?|[Pp][Ww][Dd]|PASS(?:WORD|WD)?|PWD)|(?<=[a-z])(?:Pass(?:word|wd)?|Pwd))[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([^\"'\\s]{6,64})[\"']",
+      "group": 1,
+      "confidence": "low",
+      "validators": ["genericSecret"]
+    },
+    {
+      "id": "generic-secret-assignment",
+      "name": "通用密钥/Token 赋值",
+      "category": "secret",
+      "pattern": "(?:api[_-]?key|api[_-]?secret|app[_-]?key|app[_-]?secret|client[_-]?secret|secret[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|token|secret)[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([A-Za-z0-9_\\-+/=.]{16,128})[\"']",
+      "flags": "i",
+      "group": 1,
+      "confidence": "low",
+      "validators": ["genericSecret", { "name": "minEntropy", "value": 3.5 }]
+    },
+    {
+      "id": "stripe-key",
+      "name": "Stripe Secret Key",
+      "category": "secret",
+      "pattern": "\\b(?:sk|rk)_live_[0-9a-zA-Z]{24,99}\\b",
+      "confidence": "high"
+    },
+    {
+      "id": "npm-token",
+      "name": "npm Token",
+      "category": "secret",
+      "pattern": "\\bnpm_[A-Za-z0-9]{36}\\b",
+      "confidence": "high",
+      "validators": ["notPlaceholder"]
+    },
+    {
+      "id": "openai-api-key",
+      "name": "OpenAI API Key",
+      "category": "secret",
+      "pattern": "\\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\\-]{10,200}T3BlbkFJ[A-Za-z0-9_\\-]{10,200}",
+      "confidence": "high"
+    },
+    {
+      "id": "anthropic-api-key",
+      "name": "Anthropic API Key",
+      "category": "secret",
+      "pattern": "\\bsk-ant-(?:api|admin)\\d{2}-[A-Za-z0-9_\\-]{80,120}",
+      "confidence": "high"
+    },
+    {
+      "id": "azure-storage-connection",
+      "name": "Azure Storage 连接串",
+      "category": "secret",
+      "pattern": "DefaultEndpointsProtocol=https?;AccountName=[A-Za-z0-9]{3,24};AccountKey=[A-Za-z0-9+/=]{80,100}",
+      "confidence": "high"
+    },
+    {
+      "id": "cryptojs-key",
+      "name": "CryptoJS 硬编码密钥/IV",
+      "category": "secret",
+      "pattern": "CryptoJS\\.enc\\.(?:Utf8|Latin1|Hex|Base64)\\.parse\\(\\s{0,5}[\"']([^\"'\\\\]{6,128})[\"']\\s{0,5}\\)",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["notPlaceholder"],
+      "description": "前端加密请求参数时硬编码的 AES/DES 密钥，拿到后可解密/伪造请求"
+    },
+    {
+      "id": "symmetric-key-assignment",
+      "name": "AES/DES/SM4 密钥或 IV",
+      "category": "secret",
+      "pattern": "(?:(?<![A-Za-z])(?:aes|des|sm4)|(?<![A-Z])(?:Aes|Des|Sm4)|AES|DES|SM4)_?(?:[Kk]ey|KEY|[Ii][Vv]|IV)[\"']?\\s{0,5}[:=]\\s{0,5}[\"']([^\"'\\s]{8,64})[\"']",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["genericSecret"]
+    },
+    {
+      "id": "jsencrypt-public-key",
+      "name": "RSA 公钥（JSEncrypt）",
+      "category": "secret",
+      "pattern": "setPublicKey\\(\\s{0,5}[\"']([^\"']{64,4096})[\"']",
+      "group": 1,
+      "confidence": "low",
+      "description": "公钥不是秘密，但说明前端用 RSA 加密参数，测试时需要用它构造请求"
+    },
+    {
+      "id": "email",
+      "name": "邮箱",
+      "category": "pii",
+      "pattern": "(?<![\\w.%+\\-])[A-Za-z0-9][A-Za-z0-9._%+\\-]{0,63}@(?:[A-Za-z0-9\\-]{1,63}\\.){1,8}[A-Za-z]{2,24}(?![\\w\\-])",
+      "confidence": "medium",
+      "validators": ["email"]
+    },
+    {
+      "id": "phone-cn",
+      "name": "手机号",
+      "category": "pii",
+      "pattern": "(?<![\\w.+\\-/])(?:\\+?86[\\s\\-]?)?(1[3-9]\\d{9})(?!\\w)",
+      "group": 1,
+      "confidence": "medium",
+      "validators": ["phoneCN"]
+    },
+    {
+      "id": "idcard-cn",
+      "name": "身份证号",
+      "category": "pii",
+      "pattern": "(?<!\\w)[1-8]\\d{5}(?:18|19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[\\dXx](?!\\w)",
+      "confidence": "medium",
+      "validators": ["idcardCN"]
+    }
+  ]
+}

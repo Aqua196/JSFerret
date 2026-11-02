@@ -1,0 +1,1 @@
+{"version":3,"file":"static/js/admin.ebee9999.chunk.js","mappings":"sFAAO,MAAMA,EAAM,yBAA0B,MAAqBC,MAAMD,GAAI,Q","sources":["webpack:///./src/admin.js"],"sourcesContent":["export const api = \"/api/admin/secret-list\"; export default () => fetch(api);\n"],"names":["api","fetch"],"sourceRoot":""}

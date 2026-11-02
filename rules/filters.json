@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "description": "误报过滤表。所有 *Patterns 字段都是 JS 正则源码（JSON 中反斜杠写两次）。改完重新加载插件生效。",
+
+  "staticExtensions": [
+    "png", "jpg", "jpeg", "gif", "bmp", "ico", "svg", "webp", "avif", "apng", "tif", "tiff",
+    "css", "less", "scss", "sass", "styl",
+    "woff", "woff2", "ttf", "eot", "otf",
+    "mp3", "mp4", "m4a", "m4v", "wav", "ogg", "oga", "ogv", "webm", "flac", "aac",
+    "avi", "mov", "flv", "wmv", "mkv", "swf", "psd", "cur", "ani"
+  ],
+
+  "codeExtensions": ["js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte", "coffee", "map"],
+
+  "noiseHosts": [
+    "w3.org", "schema.org", "xmlns.com", "purl.org", "ogp.me", "json-schema.org", "spdx.org",
+    "creativecommons.org", "opensource.org", "wikipedia.org",
+    "reactjs.org", "react.dev", "facebook.github.io", "fb.me", "vuejs.org", "angular.io", "angular.dev",
+    "svelte.dev", "vitejs.dev", "rollupjs.org", "webpack.js.org", "babeljs.io", "typescriptlang.org",
+    "github.com", "githubusercontent.com", "npmjs.com", "npmjs.org", "nodejs.org", "yarnpkg.com",
+    "mozilla.org", "whatwg.org", "ietf.org", "ecma-international.org", "tc39.es",
+    "momentjs.com", "lodash.com", "jquery.com", "jquery.org", "jqueryui.com", "getbootstrap.com",
+    "fontawesome.com", "feross.org", "mathiasbynens.be", "jsperf.com", "stackoverflow.com",
+    "date-fns.org", "day.js.org", "axios-http.com", "element.eleme.io", "element-plus.org",
+    "ant.design", "echarts.apache.org", "apache.org", "highcharts.com", "polyfill.io",
+    "ckeditor.com", "tiny.cloud", "quilljs.com", "sentry-cdn.com", "npms.io",
+    "example.com", "example.org", "example.net"
+  ],
+
+  "thirdPartyHosts": [
+    "google-analytics.com", "googletagmanager.com", "googleapis.com", "gstatic.com", "google.com",
+    "doubleclick.net", "googlesyndication.com", "facebook.com", "facebook.net", "twitter.com",
+    "hm.baidu.com", "cnzz.com", "umeng.com", "growingio.com", "sensorsdata.cn", "sentry.io",
+    "bugly.qq.com", "res.wx.qq.com", "map.qq.com", "webapi.amap.com", "api.map.baidu.com",
+    "jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "bootcdn.net", "bootcss.com",
+    "staticfile.org", "staticfile.net", "hotjar.com", "clarity.ms", "segment.io", "mixpanel.com",
+    "amplitude.com", "intercom.io", "cloudflareinsights.com", "recaptcha.net", "hcaptcha.com",
+    "gravatar.com"
+  ],
+
+  "placeholderPatterns": [
+    "^x{3,}$", "xxxx", "^your", "your[_-]?(?:api|app|access|secret|key|token|password|pass|client|own)",
+    "example", "placeholder", "sample", "dummy", "changeme", "change_me", "replace[_-]?(?:me|with)",
+    "insert[_-]?your", "_here$", "^fake", "^\\*{3,}$", "^\\.{3,}$", "^0{6,}$", "^(?:1234567890?|123456789|12345678|abcdefg?h?|qwerty)$",
+    "\\$\\{", "^<[^>]*>$", "^\\{\\{.*\\}\\}$", "^%[^%]+%$", "^__\\w+__$",
+    "^(?:todo|tbd|none|null|undefined|nil|true|false)$"
+  ],
+
+  "placeholderValues": ["password", "passwd", "secret", "token", "apikey", "api_key", "access_token", "bearer", "basic"],
+
+  "placeholderEmailDomains": [
+    "example.com", "example.org", "example.net", "test.com", "domain.com", "email.com",
+    "yourdomain.com", "yourcompany.com", "company.com", "xxx.com", "xx.com", "sample.com",
+    "foo.com", "bar.com", "acme.com", "localhost"
+  ],
+
+  "placeholderPhones": [
+    "13800138000", "13800000000", "13888888888", "18888888888", "13000000000",
+    "15000000000", "18000000000", "13333333333", "17000000000"
+  ],
+
+  "ignorePathPatterns": [
+    "^/?(?:application|text|image|audio|video|font|multipart|model|message)/[\\w.+-]+(?:;.*)?$",
+    "^/?[yYMDdHhmsSaAZ]{1,4}(?:[/\\-.:][yYMDdHhmsSaAZ]{1,4})+$",
+    "node_modules",
+    "^/?(?:@vite|@fs|@id|@react-refresh|__vite|__webpack)",
+    "^/?webpack[:/]",
+    "^/(?:\\d+/)*\\d+$",
+    "^/(?:true|false|null|undefined|NaN)$",
+    "^(?:/\\{[\\w$]*\\})+$",
+    "^/(?:static|assets|public|dist|build|img|images|image|css|js|fonts?|media|icons?|libs?|vendor)(?:/(?:static|js|css|img|images|media|fonts?|chunks?|assets))*$"
+  ],
+
+  "apiContextPatterns": [
+    "\\b(?:url|uri|api|apiUrl|apiPath|endpoint|baseURL|baseUrl|BASE_URL|BASE_API|action)[\"']?\\s*[:=]\\s*$",
+    "\\b(?:fetch|axios|request|ajax|\\$http|http|https|service|instance|api|ky|superagent|req|\\$axios|\\$request|\\$api|(?:wx|uni|Taro|my|tt|swan)\\.request)\\s*(?:\\.\\s*(?:get|post|put|delete|patch|head|options|request|ajax|getJSON|postJSON|jsonp))?\\s*\\(\\s*$",
+    "\\.(?:get|post|put|delete|patch|head|request|ajax|getJSON|postJSON|jsonp|upload|download)\\s*\\(\\s*$",
+    "\\.open\\(\\s*[\"'][A-Za-z]+[\"']\\s*,\\s*$",
+    "\\b(?:url|uri|href)\\s*:\\s*[\\w$.]+\\s*\\+\\s*$",
+    "\\b(?:get|post|put|delete|patch|request)\\s*\\(\\s*[\\w$.]+\\s*\\+\\s*$",
+    "\\bnew\\s+(?:URL|EventSource|WebSocket|Request)\\(\\s*$"
+  ],
+
+  "routeContextPatterns": [
+    "\\bpath\\s*:\\s*$",
+    "\\b(?:redirect|to|alias)\\s*:\\s*$",
+    "\\$?router\\.(?:push|replace)\\(\\s*$",
+    "\\bnavigate(?:To)?\\(\\s*$",
+    "\\b(?:history|location)\\.(?:push|replace|pushState|replaceState|assign)\\(\\s*$"
+  ],
+
+  "apiPathIndicators": [
+    "(?:^|/)(?:api|apis|v\\d+(?:\\.\\d+)?|rest|restapi|restful|service|services|gateway|graphql|gql|rpc|jsonrpc|ajax|openapi|webapi|backend|interface|biz|mapi|wapi|oapi)(?:/|$|\\?)",
+    "\\.(?:do|action|php|jsp|jspx|asp|aspx|ashx|asmx|axd|cgi|json|xml)(?:\\?|$)"
+  ],
+
+  "sensitivePathPatterns": [
+    "swagger", "api-docs", "actuator", "druid", "nacos", "jolokia", "heapdump", "phpmyadmin", "phpinfo",
+    "(?:^|/)(?:console|debug|env|trace|metrics|admin|manage|manager|backup|upload|download|export|import|config|internal|graphiql|xxl-job|jenkins|kibana|solr|hystrix)(?:/|$|\\?|[A-Z_-])",
+    "\\.(?:bak|sql|zip|tar|gz|rar|7z|log|conf|ini|env|yml|yaml|properties)(?:\\?|$)"
+  ]
+}
