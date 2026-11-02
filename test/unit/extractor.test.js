@@ -50,7 +50,8 @@ test('综合样本：找到应找到的', () => {
   assert.ok(secrets.includes(FAKE.jwt()));
   assert.ok(secrets.includes('Adm1n@2024'));
   assert.deepEqual(values(f, 'pii').sort(), ['13912340987', 'security@target.com']);
-  assert.deepEqual(r.jsRefs, ['./chunk-abc123.js']);
+  // 完整 URL 的 .js 也会成为候选，是否请求由拉取闸门决定（这里的 GA 脚本会因跨站被拦截）
+  assert.deepEqual(r.jsRefs.sort(), ['./chunk-abc123.js', 'https://www.google-analytics.com/analytics.js']);
 });
 
 test('综合样本：不该出现的不出现', () => {

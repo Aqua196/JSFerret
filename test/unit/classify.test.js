@@ -66,6 +66,8 @@ test('裸域名：严格后缀、要求小写、国家后缀需 3 段', () => {
 
 test('完整 URL：普通 URL 交给全文规则，模板 URL 和协议相对 URL 在这里处理', () => {
   assert.deepEqual(cls('https://api.target.com/v1'), []);
+  // 完整的 .js URL 也是 chunk 候选
+  assert.deepEqual(cls('https://static.target.com/js/admin.js?v=2'), [{ category: 'jsref', value: 'https://static.target.com/js/admin.js?v=2' }]);
   const tpl = cls('https://api.target.com/user/{id}');
   assert.equal(tpl[0].category, 'url');
   assert.equal(tpl[0].value, 'https://api.target.com/user/{id}');

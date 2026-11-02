@@ -122,8 +122,10 @@ export function classifyLiteral(value, contextBefore, filters, { urlRuleEnabled 
   // 1. 完整 URL。普通 URL 已由全文规则 url-absolute 抓取（它能看到注释里的 URL），
   //    这里只处理全文正则抓不完整的情况：含模板占位符的 URL，或规则被禁用时。
   if (URL_PREFIX_RE.test(v)) {
-    if (urlRuleEnabled && !v.includes('{')) return [];
-    return findingsFromUrl(v, filters);
+    // 指向 .js 的完整 URL 同时作为 chunk 候选（是否允许请求由 fetch-policy 决定）
+    const jsref = /\.m?js$/i.test(v.split(/[?#]/)[0]) && !v.includes('{') ? [{ category: 'jsref', value: v }] : [];
+    if (urlRuleEnabled && !v.includes('{')) return jsref;
+    return [...jsref, ...findingsFromUrl(v, filters)];
   }
   // 协议相对 URL：//cdn.example.com/x
   if (v.startsWith('//')) {

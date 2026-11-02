@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>JSFerret 测试站点</title>
+<!-- 场景 1：内联配置脚本（云密钥、JWT、内网地址、存储桶） -->
+<script>
+window.__APP_CONFIG__ = {
+  baseURL: "https://api.jsferret-demo.com/v2",
+  ossBucket: "https://demo-assets.oss-cn-hangzhou.aliyuncs.com/",
+  accessKeyId: "__FAKE_ALIYUN_AK__",
+  dbHost: "192.168.10.5:3306",
+  token: "__FAKE_JWT__"
+};
+</script>
+<!-- 场景 2：服务端注入的 JSON 状态（个人信息） -->
+<script id="__INITIAL_STATE__" type="application/json">{"user":{"email":"security@jsferret-demo.com","mobile":"13912340987","idNo":"11010519491231002X"}}</script>
+<!-- 场景 3：内联 data: sourcemap（不需要网络请求） -->
+<script>
+function inlineHelper(){return 1}
+//# sourceMappingURL=__INLINE_MAP_DATAURI__
+</script>
+<!-- 场景 4：webpack 运行时 + 主包（含 sourceMappingURL 注释） -->
+<script src="/static/js/runtime.js"></script>
+<script src="/static/js/main.js"></script>
+<!-- 场景 5：通过 SourceMap 响应头声明的 sourcemap -->
+<script src="/static/js/vendor.js"></script>
+<!-- 场景 6：跨域 CDN 脚本（127.0.0.1 与 localhost 是不同站点） -->
+<script src="http://127.0.0.1:__FAKE_PORT__/cdn/lib.js"></script>
+<!-- 场景 7：JSONP 接口（以 script 方式加载，插件不应重新请求） -->
+<script>function cb(d){window.__jsonp=d}</script>
+<script src="/api/jsonp?callback=cb"></script>
+</head>
+<body>
+<h1>JSFerret 测试站点</h1>
+<p>本页面只用于本地开发与测试，所有"密钥"均为随机生成的假数据。</p>
+<!-- 场景 8：iframe 里的脚本 -->
+<iframe src="/frame.html" width="400" height="80"></iframe>
+<!-- 场景 9：SPA 稍后动态插入的内联脚本 -->
+<script>
+setTimeout(function () {
+  var s = document.createElement('script');
+  s.textContent = 'window.__late = { endpoint: "/api/spa/late-endpoint" };';
+  document.body.appendChild(s);
+}, 1500);
+</script>
+</body>
+</html>
