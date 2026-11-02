@@ -1,0 +1,136 @@
+/* 弹窗与设置页共用的基础样式：颜色令牌（亮/暗两套）、字体、按钮、输入框。 */
+
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-2: #f6f7f9;
+  --bg-3: #eceef2;
+  --fg: #1f2328;
+  --fg-2: #57606a;
+  --fg-3: #8b949e;
+  --border: #d8dee4;
+  --accent: #2563eb;
+  --accent-2: #1d4ed8;
+  --accent-bg: #e8effe;
+  --accent-fg: #ffffff;
+  --high: #c62828;
+  --high-bg: #fdecea;
+  --med: #9a5b00;
+  --med-bg: #fff4d6;
+  --low: #57606a;
+  --low-bg: #eef0f3;
+  --ok: #1a7f37;
+  --ok-bg: #dcf5e3;
+  --warn-bg: #fff8e5;
+  --warn-border: #f0d48a;
+  --mark: #ffe58f;
+  --shadow: 0 6px 24px rgba(15, 23, 42, 0.14);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #0f141a;
+    --bg-2: #161c24;
+    --bg-3: #1f2732;
+    --fg: #e6edf3;
+    --fg-2: #a7b1bc;
+    --fg-3: #6e7781;
+    --border: #2d3743;
+    --accent: #5b8def;
+    --accent-2: #7aa2f7;
+    --accent-bg: #1c2a44;
+    --accent-fg: #0b1220;
+    --high: #ff7b72;
+    --high-bg: #3a1d1d;
+    --med: #e3b341;
+    --med-bg: #3a2e12;
+    --low: #a7b1bc;
+    --low-bg: #222a35;
+    --ok: #56d364;
+    --ok-bg: #16301f;
+    --warn-bg: #2d2611;
+    --warn-border: #5c4b16;
+    --mark: #6b5a12;
+    --shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* 让 hidden 属性总是生效（否则会被 display: flex 等样式覆盖） */
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.45 var(--sans);
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+button {
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--fg);
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button:hover { background: var(--bg-3); }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+button.primary:hover { background: var(--accent-2); }
+button:disabled { opacity: 0.5; cursor: default; }
+
+input[type="text"], input[type="search"], input[type="number"], input:not([type]), select, textarea {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+code, .mono { font-family: var(--mono); font-size: 12px; }
+
+mark { background: var(--mark); color: inherit; border-radius: 2px; }
+
+.chip {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--low-bg);
+  color: var(--low);
+  white-space: nowrap;
+}
+.chip.high { background: var(--high-bg); color: var(--high); font-weight: 600; }
+.chip.medium { background: var(--med-bg); color: var(--med); }
+.chip.low { background: var(--low-bg); color: var(--low); }
+.chip.ok { background: var(--ok-bg); color: var(--ok); }
+.chip.accent { background: var(--accent-bg); color: var(--accent); }
+
+#toast {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  background: var(--fg);
+  color: var(--bg);
+  padding: 6px 12px;
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.15s, transform 0.15s;
+  pointer-events: none;
+  z-index: 10;
+}
+#toast.show { opacity: 1; transform: none; }
+#toast.error { background: var(--high); color: #fff; }

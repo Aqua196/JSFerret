@@ -5,6 +5,8 @@
 //   activeLane  主动拉取（chunk、sourcemap）。页面没有发过这些请求，串行 + 设置里的请求间隔。
 // 所有请求在进入队列之前都已经过 core/fetch-policy.js 的 checkFetch() 检查。
 
+import { formatBytes } from '../shared/format.js';
+
 export class Lane {
   /**
    * @param {object} o
@@ -157,11 +159,4 @@ function cancel(res) {
   } catch {
     /* ignore */
   }
-}
-
-export function formatBytes(n) {
-  if (!n && n !== 0) return '';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }

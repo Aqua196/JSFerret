@@ -1,1 +1,141 @@
-<!doctype html><title>JSFerret 设置</title>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JSFerret 设置</title>
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <header class="page-head">
+    <img src="../../icons/icon48.png" width="32" height="32" alt="">
+    <div>
+      <h1>JSFerret 设置</h1>
+      <p class="sub">被动提取网页 JS 中的隐藏接口与敏感信息 · 仅用于已获授权的安全测试与 SRC 范围内的目标</p>
+    </div>
+  </header>
+
+  <form id="form" autocomplete="off" novalidate>
+    <section>
+      <h2>运行范围</h2>
+      <label class="switch-row">
+        <input type="checkbox" name="enabled">
+        <span><b>启用插件</b><small>总开关。关闭后不在任何页面运行。</small></span>
+      </label>
+      <fieldset class="radios">
+        <legend>模式</legend>
+        <label><input type="radio" name="scopeMode" value="whitelist"> <b>仅白名单站点</b>（推荐）<small>只在白名单中的站点运行。</small></label>
+        <label><input type="radio" name="scopeMode" value="all"> <b>全部站点（排除黑名单）</b><small>所有站点都做被动分析；主动拉取（分包 / 远程 sourcemap）仍然只对白名单站点生效。</small></label>
+      </fieldset>
+      <div class="two-col">
+        <label class="field">
+          <span>白名单 <small>每行一个</small></span>
+          <textarea name="whitelist" rows="6" spellcheck="false" placeholder="target.com&#10;*.target.com&#10;10.0.0.5"></textarea>
+        </label>
+        <label class="field">
+          <span>黑名单 <small>优先级最高</small></span>
+          <textarea name="blacklist" rows="6" spellcheck="false" placeholder="*.bank.com"></textarea>
+        </label>
+      </div>
+      <p class="hint"><code>target.com</code> 只匹配该域名本身；<code>*.target.com</code> 匹配它和所有子域名。可以粘贴带协议/路径的 URL，会自动取主机名。<code>#</code> 开头的行是注释。</p>
+      <p id="pattern-errors" class="error" hidden></p>
+    </section>
+
+    <section>
+      <h2>被动分析</h2>
+      <label class="switch-row">
+        <input type="checkbox" name="analyzeInline">
+        <span><b>分析内联脚本</b><small>页面里的 &lt;script&gt; 文本，包括 type="application/json" 的状态数据。</small></span>
+      </label>
+      <label class="switch-row">
+        <input type="checkbox" name="analyzeExternal">
+        <span><b>分析页面已加载的外链 JS</b><small>按原 URL 重新获取一次内容（页面刚刚请求过这些地址，不会产生新的 URL）。路径不是 .js 的脚本（如 JSONP 接口）不会被重新请求。</small></span>
+      </label>
+    </section>
+
+    <section>
+      <h2>增强功能 <span class="chip medium">会产生新请求 · 仅白名单站点</span></h2>
+      <label class="switch-row">
+        <input type="checkbox" name="fetchChunks">
+        <span><b>拉取页面尚未加载的分包</b><small>从 webpack 运行时还原 chunk 地址，以及代码中引用的 .js 文件（Vite / Next.js 等），拉取并分析。只请求 .js，且必须与页面或引用它的脚本同站点（或在白名单中）。</small></span>
+      </label>
+      <label class="field inline">
+        <span>分包递归深度</span>
+        <input type="number" name="chunkDepth" min="1" max="10">
+      </label>
+      <label class="switch-row">
+        <input type="checkbox" name="parseSourcemap">
+        <span><b>解析 sourcemap</b><small>根据 sourceMappingURL 注释或 SourceMap 响应头拉取 .map，从还原的源码中提取。内联的 data: sourcemap 不需要网络请求，非白名单站点也会处理。</small></span>
+      </label>
+      <label class="switch-row sub-option">
+        <input type="checkbox" name="guessSourcemap">
+        <span><b>没有注释时猜测 xxx.js.map</b><small>会请求页面从未引用过的地址，默认关闭。</small></span>
+      </label>
+      <label class="switch-row sub-option">
+        <input type="checkbox" name="sourcemapNodeModules">
+        <span><b>也分析 sourcemap 中 node_modules 下的源码</b><small>第三方库代码，噪音多、耗时长，默认关闭。</small></span>
+      </label>
+    </section>
+
+    <section>
+      <h2>限制</h2>
+      <div class="grid">
+        <label class="field"><span>每页最多重新获取的已加载脚本</span><input type="number" name="maxLoadedScripts" min="0" max="5000"></label>
+        <label class="field"><span>每页最多主动拉取次数 <small>分包 + sourcemap，含失败</small></span><input type="number" name="maxActiveFetches" min="0" max="5000"></label>
+        <label class="field"><span>主动拉取的请求间隔（毫秒）</span><input type="number" name="requestIntervalMs" min="0" max="60000" step="50"></label>
+        <label class="field"><span>单个 JS 大小上限（MB）</span><input type="number" name="maxFileSizeMB" min="1" max="100"></label>
+        <label class="field"><span>单个 sourcemap 大小上限（MB）</span><input type="number" name="maxSourcemapSizeMB" min="1" max="200"></label>
+      </div>
+    </section>
+
+    <section>
+      <h2>显示与结果</h2>
+      <label class="field inline">
+        <span>默认最低置信度 <small>影响角标计数和弹窗默认筛选</small></span>
+        <select name="minConfidence">
+          <option value="low">全部</option>
+          <option value="medium">中及以上</option>
+          <option value="high">仅高</option>
+        </select>
+      </label>
+      <label class="switch-row">
+        <input type="checkbox" name="accumulateAcrossPages">
+        <span><b>同一标签页内跨页面累积结果</b><small>跳转到同站点的新页面时不清空之前的结果（SPA 内部路由本来就不会清空）。</small></span>
+      </label>
+    </section>
+
+    <section>
+      <h2>检测规则</h2>
+      <p class="hint">内置规则在扩展目录的 <code>rules/rules.json</code>，误报过滤表在 <code>rules/filters.json</code>。修改后在扩展管理页点"重新加载"生效。这里可以禁用单条内置规则，或添加自定义规则（同 id 会覆盖内置规则）。</p>
+      <div id="rule-table" class="rule-table"></div>
+      <label class="field">
+        <span>自定义规则 <small>JSON 数组，格式与 rules.json 中的单条规则相同</small></span>
+        <textarea name="customRules" rows="8" spellcheck="false" class="mono"></textarea>
+      </label>
+      <div class="row-buttons">
+        <button type="button" id="btn-rule-example">插入示例</button>
+        <button type="button" id="btn-rule-check">校验</button>
+      </div>
+      <p id="rule-errors" class="error" hidden></p>
+    </section>
+
+    <section class="about">
+      <h2>边界与隐私</h2>
+      <ul>
+        <li>插件只会请求 JS 和 sourcemap 这类静态资源，<b>不会对提取出的接口发起任何请求</b>。所有请求都经过统一的拉取闸门检查。</li>
+        <li>所有数据只保存在本机浏览器中（设置在 storage.local，结果在 storage.session，关闭浏览器即清除），不向任何外部服务器发送。</li>
+        <li>请只在已获得授权的目标、或 SRC 公布的测试范围内使用。</li>
+      </ul>
+    </section>
+
+    <div class="save-bar">
+      <span id="save-status"></span>
+      <button type="button" id="btn-reset">恢复默认</button>
+      <button type="submit" class="primary" id="btn-save">保存</button>
+    </div>
+  </form>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>
