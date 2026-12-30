@@ -131,7 +131,8 @@ async function checkStatsMask({ sessions, controller, visible, hidden, first, ch
     check('统计模式：其他窗口开启后立即隐藏会话来源、移除筛选、勾选和清空确认',
       await hiddenSources() && await search.isHidden() && !await search.inputValue() &&
       !await sessions.locator('.select-session:checked').count() && await sessions.isHidden('#confirm') &&
-      (await sessions.innerText('#privacy-hint')).includes('仅显示统计'));
+      (await sessions.innerText('#privacy-hint')).includes('仅显示统计') &&
+      await sessions.evaluate(() => document.activeElement.id === 'btn-refresh'));
     await sessions.reload();
     await sessions.locator('#session-list tr').first().waitFor();
     check('统计模式：重载后继续锁定来源遮蔽', await hiddenSources() && await mask.isDisabled());
@@ -343,11 +344,17 @@ export async function checkSelection({ context, extension, check, waitUntil }) {
         return send(message);
       };
     }, { type: MSG.CLEAR, tabId: first, reportId: old.reportId });
+    await sessions.setViewportSize({ width: 320, height: 340 });
     await box(first).check();
     await box(second).check();
-    await button.click();
-    await sessions.click('#btn-confirm');
+    await button.press('Enter');
+    await sessions.keyboard.press('Tab');
+    await sessions.keyboard.press('Enter');
     await row(second).waitFor({ state: 'hidden' });
+    check('选择清理：窄屏键盘清空后，刷新按钮和清理结果都在视口中',
+      await sessions.evaluate(() => document.activeElement.id === 'btn-refresh' &&
+        document.activeElement.getBoundingClientRect().top >= 0 &&
+        document.getElementById('feedback').getBoundingClientRect().bottom <= innerHeight));
     const feedback = await sessions.innerText('#feedback');
     check('选择清理：旧报告被拒绝，显示成功和失败数量，刷新后保留新报告与未选项',
       feedback.includes('已清空 1 个') && feedback.includes('1 个清空失败') && !await selected.count() &&

@@ -147,6 +147,7 @@ body:has(.list[hidden]) .foot { margin-top: 0; }
 }
 
 .toolbar {
+  position: relative;
   display: flex;
   gap: 7px;
   padding: 9px 14px;
@@ -155,6 +156,8 @@ body:has(.list[hidden]) .foot { margin-top: 0; }
 }
 .toolbar input[type="search"] { flex: 1; min-width: 0; }
 .toolbar input::placeholder { color: var(--fg-3); }
+#skip-results { position: absolute; top: calc(100% + 4px); left: 14px; z-index: 2; }
+#skip-results:not(:focus) { clip-path: inset(50%); }
 .menu { position: relative; }
 .menu-list {
   position: absolute;

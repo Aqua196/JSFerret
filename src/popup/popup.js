@@ -979,6 +979,7 @@ $('file-status').addEventListener('change', () => {
   $('list').scrollTop = 0;
 });
 $('btn-copy').addEventListener('click', copyList);
+$('skip-results').addEventListener('click', () => $('btn-sessions').focus());
 $('btn-export').addEventListener('click', (e) => {
   e.stopPropagation();
   if (expireIfDue()) return;
@@ -1008,7 +1009,7 @@ document.addEventListener('focusin', (e) => {
   if (!e.target.closest('.menu')) closeExportMenu();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.repeat && e.target.matches('.menu button, .actions button, #notice button, #btn-summary')) {
+  if (e.key === 'Enter' && e.repeat && e.target.matches('.menu button, .actions button, #notice button, #btn-summary, #btn-sessions')) {
     e.preventDefault();
     return;
   }

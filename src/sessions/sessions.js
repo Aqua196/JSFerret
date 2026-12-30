@@ -257,10 +257,18 @@ function render({ sessions: entries, totalBytes, quotaBytes }) {
   renderRows();
 }
 
+// 只跟随原本可见的键盘焦点。用户已经滚到别处时，后台重排保留阅读位置。
+function visibleFocus(control) {
+  if (!control.matches(':focus-visible')) return false;
+  const { top, bottom } = control.getBoundingClientRect();
+  return bottom > 0 && top < innerHeight;
+}
+
 function renderRows() {
-  const focusedCheckbox = document.activeElement.matches('.select-session');
-  const focused = document.activeElement.closest('[data-tab-id]')?.dataset.tabId;
-  const filtering = $('filters').contains(document.activeElement);
+  const active = document.activeElement;
+  const focused = active.closest('[data-tab-id]')?.dataset.tabId;
+  const follow = focused && visibleFocus(active);
+  const filtering = $('filters').contains(active);
   const now = Date.now();
   clearTimeout(expiryTimer);
   sessions = sessions.filter((item) => !item.expiresAt || item.expiresAt > now);
@@ -287,7 +295,8 @@ function renderRows() {
   showOrder();
   if (focused) {
     const current = [...list.rows].find((item) => item.dataset.tabId === focused);
-    (current?.querySelector(focusedCheckbox ? 'input' : 'button') || refreshButton).focus({ preventScroll: true });
+    const target = current?.querySelector(active.matches('.select-session') ? 'input' : 'button');
+    (target || refreshButton).focus({ preventScroll: !follow });
   }
   if (!sessions.length && (confirming || filtering)) {
     showConfirmation(null);
@@ -349,6 +358,7 @@ async function refresh({ manual = false } = {}) {
 async function clearResults(messages) {
   if (clearing || !messages.length) return;
   const trigger = document.activeElement;
+  const follow = visibleFocus(trigger);
   clearing = true;
   cancelExport();
   summaryStatus.textContent = '';
@@ -386,7 +396,7 @@ async function clearResults(messages) {
     await refresh();
     refreshButton.disabled = false;
     if (document.activeElement === trigger || document.activeElement === document.body) {
-      refreshButton.focus({ preventScroll: true });
+      refreshButton.focus({ preventScroll: !follow });
     }
     list.inert = false;
     $('filters').inert = false;
@@ -398,6 +408,7 @@ async function clearResults(messages) {
   else if (failed && !count) $('feedback').textContent = '清空未完成，请核对最新列表后重试。';
   else if (failed) $('feedback').textContent = `已清空 ${count} 个标签页的结果，另有 ${failed} 个清空失败。请核对最新列表后重试。`;
   else $('feedback').textContent = count ? `已清空 ${count} 个标签页的结果` : '当前没有需要清空的结果';
+  if (follow && document.activeElement === refreshButton) $('feedback').scrollIntoView({ block: 'nearest' });
 }
 
 function cancel() {
@@ -419,11 +430,16 @@ function resetSelection() {
 watchOriginMask(({ hidden, reason }) => {
   const locked = Boolean(reason);
   const changed = hideOrigins.checked !== hidden || (locked && $('privacy-hint').hidden);
+  const active = document.activeElement;
+  const follow = changed && visibleFocus(active);
   hideOrigins.checked = hidden;
   hideOrigins.disabled = clearing || locked;
   $('privacy-hint').textContent = reason;
   $('privacy-hint').hidden = !locked;
   if (changed && sessions.length) resetSelection();
+  if (changed && (active.disabled || active.closest('[hidden]'))) {
+    refreshButton.focus({ preventScroll: !follow });
+  }
 });
 hideOrigins.addEventListener('change', () => {
   if (originMask().reason) hideOrigins.checked = true;

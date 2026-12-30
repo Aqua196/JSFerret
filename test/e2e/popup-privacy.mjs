@@ -68,6 +68,10 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     await page.setViewportSize({ width: 780, height: 580 });
     await page.goto(url);
     await page.waitForSelector('.row');
+    await page.press('#btn-export', 'Tab');
+    await page.keyboard.press('Enter');
+    check('弹窗键盘：跳过结果列表，直接聚焦会话管理入口',
+      await page.evaluate(() => document.activeElement.id === 'btn-sessions'));
     const counts = await page.locator('#tabs .count').allTextContents();
     await page.locator('.row-main').first().click();
     await page.fill('#search', 'private-display-marker');
