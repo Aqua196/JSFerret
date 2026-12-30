@@ -12,12 +12,52 @@ test('模式解析', () => {
   assert.deepEqual(parsePatternList('a.com\n*.b.com\n# x\n\nbad host\na.com'), { patterns: ['a.com', '*.b.com'], invalid: ['bad host'] });
 });
 
+test('粘贴 URL、查询、片段和注释时，逗号后的内容无法扩大授权', () => {
+  const entries = [
+    'https://one.example/path?source=a,extra.example',
+    'two.example/scripts/a,b.js',
+    'three.example?query=1,*.extra.example',
+    'four.example#fragment,extra.example',
+    '  # whole line comment,extra.example',
+    'five.example, # comment,extra.example',
+    'one.example,*.six.example, https://seven.example/path,extra.example',
+  ];
+  const { patterns, invalid } = parsePatternList(entries.join('\r\n'));
+  assert.deepEqual(invalid, []);
+  assert.deepEqual(patterns, ['one.example', 'two.example', 'three.example', 'four.example',
+    'five.example', '*.six.example', 'seven.example']);
+  assert.equal(evaluateScope('https://extra.example/', normalizeSettings({ whitelist: patterns })).enabled, false);
+  assert.deepEqual(parsePatternList(patterns), { patterns, invalid: [] });
+});
+
+test('授权模式拒绝含糊的 URL、端口、数字地址和 IP 通配，保留规范主机', () => {
+  for (const input of [
+    'ftp://example.test/', 'https://.example.test/', 'https://user:pass@example.test/',
+    'https://a.test,b.test/', 'example.test:65536', 'example.test:', 'example..test',
+    '-example.test', 'example-.test', '127.1', '0127.0.0.1', '256.0.0.1', '0x7f000001',
+    '*.127.0.0.1', '*.[::1]', '[::1]:99999', '[::1::]',
+  ]) assert.equal(parsePattern(input), null, input);
+  assert.deepEqual(parsePattern('.Example.test'), { wildcard: true, host: 'example.test' });
+  assert.deepEqual(parsePattern('https://example.test.:65535/path'), { wildcard: false, host: 'example.test' });
+  assert.deepEqual(parsePattern('http://[0:0:0:0:0:0:0:1]:3000'), { wildcard: false, host: '[::1]' });
+  assert.deepEqual(parsePatternList('localhost,127.0.0.1:3000,[::1],localhost'),
+    { patterns: ['localhost', '127.0.0.1', '[::1]'], invalid: [] });
+});
+
 test('主机匹配', () => {
   assert.equal(hostMatchesPattern('target.com', 'target.com'), true);
   assert.equal(hostMatchesPattern('www.target.com', 'target.com'), false);
   assert.equal(hostMatchesPattern('www.target.com', '*.target.com'), true);
   assert.equal(hostMatchesPattern('target.com', '*.target.com'), true);
   assert.equal(hostMatchesPattern('eviltarget.com', '*.target.com'), false);
+});
+
+test('严格校验新输入仍保留旧版规范化黑名单的保护', () => {
+  const settings = normalizeSettings({ scopeMode: 'all', blacklist: ['*.127.0.0.1', '-legacy.example'] });
+  assert.equal(evaluateScope('http://127.0.0.1/', settings).reason, 'blacklist');
+  assert.equal(evaluateScope('https://-legacy.example/', settings).reason, 'blacklist');
+  assert.equal(evaluateScope('https://legacy.example/', settings).reason, 'all-sites');
+  assert.equal(hostMatchesPattern('extra.example', 'one.example,extra.example'), false);
 });
 
 test('作用域：白名单模式（默认）', () => {

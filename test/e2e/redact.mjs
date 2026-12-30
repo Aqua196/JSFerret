@@ -1,0 +1,255 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { parseSummary, parseSummaryFile } from '../../src/core/summary.js';
+
+export async function checkRedaction({ context, popup, report, shots, check, protectedText }) {
+  const [page] = await Promise.all([context.waitForEvent('page'), popup.click('#btn-sessions')]);
+  const current = JSON.parse(report);
+  const marker = 'private-route-marker';
+  const safe = (text) => protectedText(text) && !text.includes(marker) && !text.includes('localhost') &&
+    !text.includes('/api/') && !text.includes('private-query-marker');
+  const file = (text) => ({ name: 'private-query-marker.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+  const load = async (text) => {
+    await page.setInputFiles('#file', file(text));
+    await page.waitForSelector('#result:visible, #error:not(:empty)');
+  };
+  const save = async () => {
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-download')]);
+    const text = await readFile(await download.path(), 'utf8');
+    return { filename: download.suggestedFilename(), text, summary: parseSummary(text) };
+  };
+  const cleared = () => page.evaluate(() => document.querySelector('#result').hidden &&
+    !document.querySelector('#tables tr') && !document.querySelector('#meta').textContent &&
+    !document.querySelector('#print-batch article') && !document.querySelector('#print-all').checked &&
+    document.querySelector('#btn-download').disabled && document.querySelector('#btn-print').disabled &&
+    document.querySelector('#btn-collection').hidden && !document.querySelector('#summary option') &&
+    !document.querySelector('#file').value);
+  const openTool = async (tool) => {
+    const [target] = await Promise.all([page.waitForEvent('popup'), page.press('#btn-' + tool, 'Enter')]);
+    await target.waitForURL('**/src/' + tool + '/' + tool + '.html', { waitUntil: 'domcontentloaded' });
+    return target;
+  };
+  const storage = (target) => target.evaluate(() => JSON.stringify([
+    Object.entries(localStorage).sort(), Object.entries(sessionStorage).sort(),
+  ]));
+  let beforeTransfer;
+  const transient = async (target) => safe(await target.content()) && await storage(target) === beforeTransfer &&
+    target.evaluate(() => !window.opener && !location.search && !location.hash && !history.state);
+  try {
+    await page.click('#btn-redact');
+    await page.waitForURL('**/src/redact/redact.html', { waitUntil: 'domcontentloaded' });
+    beforeTransfer = await storage(page);
+    const calls = [];
+    const logs = [];
+    page.on('request', (request) => calls.push(request.url()));
+    page.on('console', (message) => logs.push(message.text()));
+    page.on('pageerror', (error) => logs.push(error.message));
+    await page.emulateMedia({ media: 'print' });
+    check('报告脱敏：选择前通过浏览器快捷键打印也隐藏正文', await page.isHidden('body') && await cleared());
+    await page.emulateMedia({ media: 'screen', colorScheme: 'light' });
+
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.press('#btn-pick', 'Enter')]);
+    await chooser.setFiles(file(report));
+    await page.waitForSelector('#result');
+    const saved = await save();
+    check('报告脱敏：完整报告在本地转换，匿名下载保留原时间、阈值、发现和文件计数',
+      saved.summary?.version === 1 && saved.summary.exportedAt === current.exportedAt &&
+      saved.summary.minConfidence === current.minConfidence && saved.summary.counts.api === current.counts.api &&
+      Object.values(saved.summary.files).reduce((a, b) => a + b, 0) === current.files.length &&
+      /^jsferret-summary-\d{8}-\d{6}\.json$/.test(saved.filename) && safe(saved.text) &&
+      safe(await page.content()) && !await page.inputValue('#file'));
+    await page.setViewportSize({ width: 980, height: 920 });
+
+    await load(saved.text);
+    check('报告脱敏：拒绝重复转入统计摘要，替换时移除上一份报告', await cleared() && await page.isVisible('#error'));
+    await load(`{"tool":"JSFerret","page":"${marker}",bad}`);
+    check('报告脱敏：格式错误提示省略输入原文和文件名', await cleared() && safe(await page.content()));
+    const invalid = Buffer.from(JSON.stringify({ ...current, page: { url: marker } }));
+    invalid[invalid.indexOf(marker)] = 0xff;
+    await load(invalid);
+    check('报告脱敏：即使出现在会被省略的字段中，损坏的 UTF-8 也会拒绝', await cleared() && await page.isVisible('#error'));
+    await page.evaluate(() => {
+      const input = document.getElementById('file');
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([new Uint8Array(16 * 1024 * 1024 + 1)], 'private-query-marker.json'));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    });
+    check('报告脱敏：超过 16 MiB 时停止读取', await cleared() && (await page.innerText('#error')).includes('16 MiB'));
+    await page.setInputFiles('#file', Array.from({ length: 31 }, () => file('{}')));
+    check('报告脱敏：超过 30 份在读取前拒绝，清空上批所有选择',
+      await cleared() && (await page.innerText('#error')).includes('30 份'));
+    await page.setInputFiles('#file', [file(report), file(marker), file(report)]);
+    await page.waitForSelector('#error:not(:empty)');
+    check('报告脱敏：第二份无效时整批失败，提示序号并禁止导出前一份',
+      await cleared() && (await page.innerText('#error')).includes('第 2 份') && safe(await page.content()));
+
+    // 最早的完整 JSON 报告包含站点、标题和原始发现值，缺少截断与丢弃计数。
+    const legacy = {
+      tool: current.tool, exportedAt: current.exportedAt, minConfidence: current.minConfidence,
+      page: { url: `https://${marker}.test/${marker}`, title: marker },
+      counts: current.counts, findings: current.findings, files: current.files,
+    };
+    legacy.findings.api.push({ value: marker, confidence: 'high', count: 1 });
+    legacy.counts.api++;
+    for (const entry of legacy.files) delete entry.truncated;
+    await load(JSON.stringify(legacy));
+    const converted = await save();
+    check('报告脱敏：旧版保留未知计数，页面和下载内容省略原始地址、标题和发现',
+      converted.summary?.version === 0 && converted.summary.droppedFiles === null &&
+      converted.summary.droppedFindings === null && converted.summary.truncatedFiles === null &&
+      (await page.innerText('#warning')).includes('旧版') && await page.locator('td').getByText('—').count() === 3 &&
+      safe(converted.text + converted.filename + await page.content()));
+    await page.setInputFiles('#file', [file(report), file(JSON.stringify(legacy))]);
+    await page.waitForSelector('#preview');
+    await page.locator('body').screenshot({ path: path.join(shots, 'redact.png') });
+    const before = await save();
+    await page.selectOption('#summary', '1');
+    const after = await save();
+    const [collection] = await Promise.all([page.waitForEvent('download'), page.press('#btn-collection', 'Enter')]);
+    const content = await readFile(await collection.path(), 'utf8');
+    const batch = parseSummaryFile(content);
+    check('报告脱敏：切换预览只改变单份下载，合集保留新旧两份及原顺序',
+      before.text === saved.text && after.text === converted.text && batch?.length === 2 &&
+      batch[0].version === 1 && batch[1].version === 0 && batch[1].counts.api === batch[0].counts.api + 1 &&
+      collection.suggestedFilename() === 'jsferret-collection.json' && safe(content + await page.content()));
+    const trends = await openTool('trends');
+    try {
+      await trends.locator('#points tr').nth(1).waitFor();
+      check('报告脱敏：新标签页直接显示整批趋势，原预览保留当前选择',
+        await transient(trends) && await page.inputValue('#summary') === '1' &&
+        (await trends.locator('#points .value').allInnerTexts()).map(Number).every(Number.isFinite));
+      await trends.setInputFiles('#files', file(saved.text));
+      await trends.locator('#points tr').nth(2).waitFor();
+      await trends.click('#btn-range');
+      await trends.selectOption('#range-start', '2');
+      const [paired] = await Promise.all([trends.waitForEvent('popup'), trends.press('#btn-compare', 'Enter')]);
+      try {
+        await paired.waitForSelector('#comparison');
+        check('摘要趋势：新标签页只接收选中区间，保留相同时间的导入顺序和源页范围',
+          await transient(paired) && await paired.locator('.source option').count() === 4 &&
+          await paired.textContent('[data-metric="counts.api"] .delta') === '-1' &&
+          await trends.inputValue('#range-start') === '2' && await trends.locator('#points tr').count() === 2);
+      } finally {
+        await paired.close();
+      }
+      await trends.reload();
+      check('报告脱敏：重载新标签页清空已接收的统计',
+        await trends.isHidden('#timeline') && !await trends.locator('#points tr').count());
+    } finally {
+      await trends.close();
+    }
+    const pair = await openTool('compare');
+    try {
+      await pair.waitForSelector('#comparison');
+      check('报告脱敏：新标签页从同一合集取两份摘要对比，保留旧版未知项',
+        await transient(pair) && await pair.locator('.source option').count() === 4 &&
+        Number(await pair.textContent('[data-metric="counts.api"] .delta')) === 1 &&
+        await pair.textContent('[data-metric="droppedFiles"] .delta') === '—');
+    } finally {
+      await pair.close();
+    }
+    for (const [colorScheme, name] of [['light', '浅色'], ['dark', '深色']]) {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize({ width: 320, height: 760 });
+      check(`报告脱敏：320px ${name}下表格和操作栏宽度适配`,
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    await page.screenshot({ path: path.join(shots, 'redact-dark.png'), fullPage: true });
+    await page.evaluate(() => {
+      window.printCalls = 0;
+      window.print = () => { window.printCalls++; };
+    });
+    await page.press('#btn-print', 'Enter');
+    await page.emulateMedia({ media: 'print', colorScheme: 'dark' });
+    const printed = await page.innerText('body');
+    const pdf = await page.pdf({ format: 'A4' });
+    check('报告脱敏：键盘打印生成 A4 浅色摘要，保留警告和四组计数，隐藏导入和操作',
+      await page.evaluate(() => window.printCalls === 1 && getComputedStyle(document.body).colorScheme === 'light') &&
+      pdf.subarray(0, 5).toString() === '%PDF-' && printed.includes('旧版') && safe(printed) &&
+      await page.locator('#tables table:visible').count() === 4 && !await page.locator('button:visible, a:visible').count());
+    await page.emulateMedia({ media: 'screen' });
+    await page.press('#print-all', 'Space');
+    check('报告脱敏：合并打印保留屏幕上的当前预览，窄屏操作栏适配',
+      await page.isHidden('#print-batch') && await page.inputValue('#summary') === '1' &&
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.emulateMedia({ media: 'print' });
+    const combined = await page.pdf({ format: 'A4' });
+    const pages = await page.locator('#print-batch article:visible').allInnerTexts();
+    check('报告脱敏：两份摘要按顺序各占一页，打印时隐藏控件和文件名',
+      pages.length === 2 && pages[0].includes('第 1 / 2 份') && pages[1].includes('旧版') &&
+      safe(pages.join('')) && await page.locator('table:visible').count() === 8 &&
+      !await page.locator('a:visible, button:visible, input:visible, select:visible').count() &&
+      combined.toString('latin1').match(/\/Type\s*\/Page\b/g)?.length === 2);
+    await page.emulateMedia({ media: 'screen' });
+    await page.click('#btn-clear');
+    check('报告脱敏：清空后移除旧内容并恢复键盘焦点',
+      await cleared() && await page.evaluate(() => document.activeElement.id === 'btn-pick'));
+    // 保留旧读取的回调，分别在清空和更换文件后送达。新任务不能接收其内容或失败原因。
+    await page.evaluate(() => {
+      const Reader = window.FileReader;
+      window.lateReads = [];
+      let count = 0;
+      window.FileReader = class extends Reader {
+        readAsArrayBuffer(blob) {
+          if (++count > 2) {
+            window.FileReader = Reader;
+            return super.readAsArrayBuffer(blob);
+          }
+          const { onload, onerror } = this;
+          window.lateReads.push(() => {
+            onload.call(this);
+            onerror.call(this);
+          });
+        }
+      };
+    });
+    await page.setInputFiles('#file', file(marker));
+    await page.click('#btn-clear');
+    await page.evaluate(() => window.lateReads.shift()());
+    check('报告脱敏：清空忽略迟到的文件读取和错误', await cleared() && !await page.textContent('#error'));
+    await page.setInputFiles('#file', file(marker));
+    await load(report);
+    await page.evaluate(() => window.lateReads.shift()());
+    check('报告脱敏：更换文件后仅保留新预览', (await save()).text === saved.text && !await page.textContent('#error'));
+    await load(report);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    check('报告脱敏：页面离开时丢弃摘要', await cleared());
+    await load(report);
+    check('报告脱敏：处理过程无网络访问，日志和地址省略输入原文',
+      calls.every((url) => url.startsWith('chrome-extension:') || url.startsWith('blob:chrome-extension:')) &&
+      safe(calls.join('\n') + logs.join('\n') + page.url()));
+    const single = await openTool('compare');
+    try {
+      await single.waitForSelector('#meta-a time');
+      check('报告脱敏：单份只填基准，地址、历史和浏览器存储省略输入内容',
+        await transient(single) && await single.isHidden('#comparison') && await page.isHidden('#btn-trends') &&
+        await single.getAttribute('#meta-a time', 'datetime') === current.exportedAt);
+      await single.setInputFiles('#file-b', file(converted.text));
+      await single.waitForSelector('#comparison');
+      check('报告脱敏：匿名下载可直接导入对比页，旧版丢弃计数的差值仍未知',
+        await single.textContent('[data-metric="droppedFiles"] .delta') === '—' &&
+        Number(await single.textContent('[data-metric="counts.api"] .delta')) === 1);
+    } finally {
+      await single.close();
+    }
+    // 让新页面在相同文件被重新导入后才就绪。上一批的接收方必须已经断开。
+    await page.evaluate(() => {
+      window.open = () => window;
+      const original = window.addEventListener.bind(window);
+      window.addEventListener = (type, callback, options) => {
+        if (type === 'message') window.pendingTransfer = options.signal;
+        original(type, callback, options);
+      };
+    });
+    await page.click('#btn-compare');
+    await load(report);
+    check('报告脱敏：重选相同报告也会立即撤销旧交接', await page.evaluate(() => window.pendingTransfer.aborted));
+    await page.evaluate(() => { window.open = () => null; });
+    await page.click('#btn-compare');
+    check('报告脱敏：浏览器阻止新标签时保留预览和下载入口', await page.isVisible('#error') &&
+      await page.isEnabled('#btn-download') && await page.isVisible('#result'));
+  } finally {
+    await page.close();
+  }
+}

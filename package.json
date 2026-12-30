@@ -2,11 +2,13 @@
   "name": "jsferret",
   "version": "0.1.0",
   "private": true,
-  "description": "被动提取网页 JS 中隐藏接口与敏感信息的浏览器插件（Manifest V3，仅用于授权测试）",
+  "description": "JavaScript 隐私审阅扩展（Manifest V3）与离线报告工具",
   "type": "module",
   "scripts": {
-    "test": "node --test \"test/unit/**/*.test.js\"",
+    "test": "node test/run-unit.mjs",
     "test:e2e": "node test/e2e/run.mjs",
+    "build:reports": "node tools/build-reports.mjs",
+    "test:reports": "node test/e2e/offline.mjs",
     "site": "node test/site/server.mjs",
     "icons": "node tools/build-icons.mjs"
   },
@@ -14,6 +16,7 @@
     "node": ">=20"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "playwright": "1.65.1"
   }
 }

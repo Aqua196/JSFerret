@@ -1,0 +1,162 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { exportSummaryCollection, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
+
+async function captureComparison(page, destination, width) {
+  // 用一个完整视口拍摄，避免分段截图时在底部重复页头。
+  await page.setViewportSize({ width, height: 2400 });
+  const height = await page.evaluate(() => Math.ceil(document.body.getBoundingClientRect().height));
+  await page.screenshot({ path: destination, clip: { x: 0, y: 0, width, height } });
+}
+
+export async function checkComparison({ context, popup, original, report, shots, check, protectedText }) {
+  await popup.click('#tab-api');
+  await popup.selectOption('#min-conf', 'high');
+  await popup.click('#btn-export');
+  const [download] = await Promise.all([popup.waitForEvent('download'), popup.click('[data-export="summary"]')]);
+  const next = await readFile(await download.path(), 'utf8');
+  const delta = JSON.parse(next).counts.api - JSON.parse(original).counts.api;
+  const [page] = await Promise.all([context.waitForEvent('page'), popup.click('#btn-sessions')]);
+  await page.waitForSelector('.expires time');
+  check('会话管理：正在保留的报告有具体清理时间', !!await page.locator('.expires time').first().getAttribute('datetime'));
+  await page.click('#btn-compare');
+  await page.waitForSelector('#pick-a');
+  const requests = [];
+  page.on('request', (request) => requests.push(request.url()));
+  const file = (text) => ({ name: 'private-query-marker.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+  await page.setInputFiles('#file-a', file(report));
+  await page.waitForSelector('#error-a:not(:empty)');
+  check('摘要对比：拒绝完整报告，页面不显示文件名及报告内容', await page.isHidden('#comparison') &&
+    protectedText(await page.content()) && !(await page.content()).includes('localhost'));
+  await page.setInputFiles('#file-a', file(original));
+  await page.waitForSelector('#meta-a time');
+  await page.emulateMedia({ media: 'print' });
+  check('摘要对比：单份摘要无法打印，浏览器直接打印也隐藏内容',
+    await page.isDisabled('#btn-print') && await page.isHidden('body'));
+  await page.emulateMedia({ media: 'screen' });
+  await page.setInputFiles('#file-b', file(next));
+  await page.waitForSelector('#comparison');
+  const value = () => page.textContent('[data-metric="counts.api"] .delta');
+  check('摘要对比：读取两份真实导出，按 B 减 A 显示计数差值', delta !== 0 && Number(await value()) === delta);
+  const warnings = await page.textContent('#warnings');
+  check('摘要对比：提示阈值不一致与报告缺失', warnings.includes('置信度不同') && warnings.includes('不完整'));
+  await captureComparison(page, path.join(shots, 'compare.png'), 1000);
+  await page.click('#btn-swap');
+  check('摘要对比：交换顺序后差值反转', Number(await value()) === -delta);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await captureComparison(page, path.join(shots, 'compare-dark.png'), 320);
+  await page.setViewportSize({ width: 320, height: 740 });
+  check('摘要对比：窄屏布局可读，文件比较在本地完成', !requests.length &&
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  // 打印对话框会占用 Chromium 的打印通道，键盘入口与下方的实际 PDF 渲染分开验证。
+  await page.evaluate(() => {
+    window.printCalls = 0;
+    window.print = () => { window.printCalls++; };
+  });
+  await page.press('#btn-print', 'Enter');
+  check('摘要对比：键盘调用一次原生打印入口', await page.evaluate(() => window.printCalls === 1));
+  await page.emulateMedia({ media: 'print', colorScheme: 'dark' });
+  const printed = await page.innerText('body');
+  const pdf = await page.pdf({ format: 'A4' });
+  check('摘要对比：浅色打印保留顺序、阈值警告与四组计数，隐藏操作和导入来源',
+    pdf.subarray(0, 5).toString() === '%PDF-' && await page.evaluate(() => getComputedStyle(document.body).colorScheme === 'light') &&
+    ['基准 A', '对比 B', '置信度不同', '不完整', '差值为 B − A'].every((text) => printed.includes(text)) &&
+    await page.locator('#tables table:visible').count() === 4 && Number(await value()) === -delta &&
+    !await page.locator('button:visible, a:visible').count() && !printed.includes('localhost') && protectedText(printed));
+  await page.emulateMedia({ media: 'screen' });
+  await page.setInputFiles('#file-a', file(next.padEnd(SUMMARY_MAX_BYTES + 1)));
+  await page.waitForSelector('#error-a:not(:empty)');
+  check('摘要对比：超限文件保留有效对比，明确提示仍是原摘要', await page.isVisible('#comparison') &&
+    await page.isEnabled('#btn-print') && Number(await value()) === -delta &&
+    (await page.textContent('#error-a')).includes('已保留原摘要') &&
+    !await page.textContent('#feedback') && !await page.inputValue('#file-a') && await page.isVisible('#meta-b time'));
+  await page.setInputFiles('#file-a', file(next.padEnd(SUMMARY_MAX_BYTES)));
+  await page.waitForSelector('#comparison');
+  await page.click('#btn-clear');
+  check('摘要对比：清空后移除内容并恢复键盘焦点', await page.isHidden('#comparison') &&
+    await page.isDisabled('#btn-print') && !await page.locator('#tables tr').count() &&
+    await page.evaluate(() => document.activeElement.id === 'pick-a'));
+
+  const first = { ...JSON.parse(original), exportedAt: '2026-01-01T12:00:00.000Z' };
+  const middle = { ...JSON.parse(next), exportedAt: '2026-02-02T12:00:00.000Z' };
+  const last = { ...middle, exportedAt: '2026-03-03T12:00:00.000Z' };
+  const collection = exportSummaryCollection([last, first, middle]);
+  const selected = (side) => page.getAttribute('#meta-' + side + ' time', 'datetime');
+  await page.setInputFiles('#file-a', file(collection));
+  await page.waitForSelector('#collection-b');
+  check('摘要合集：空白页导入一份合集后对比最早和最新两项，窄屏无溢出',
+    await selected('a') === first.exportedAt && await selected('b') === last.exportedAt &&
+    await page.locator('.source option').count() === 6 && Number(await value()) === delta &&
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const filter = page.getByRole('checkbox', { name: '仅看变化' });
+  const metrics = page.locator('#tables tbody tr');
+  const total = await metrics.count();
+  const changed = await page.locator('#tables .changed').count();
+  await filter.press('Space');
+  check('摘要对比：空格键只显示有变化的指标，更新统计并保留焦点',
+    await filter.isChecked() && changed > 0 && changed < total && await metrics.count() === changed &&
+    (await page.textContent('#change-summary')).includes(`${changed} 项有变化`) &&
+    await page.evaluate(() => document.activeElement.id === 'changes-only' && document.documentElement.scrollWidth <= innerWidth));
+  await page.selectOption('#collection-b', '0');
+  check('摘要对比：相同摘要显示无变化提示并收起所有空表',
+    await filter.isChecked() && !await page.locator('#tables table').count() &&
+    (await page.textContent('#change-summary')).includes('均无变化'));
+  await page.selectOption('#collection-b', '1');
+  await page.click('#btn-swap');
+  check('摘要合集：切换和交换时两侧选择独立，差值随之更新',
+    await selected('a') === middle.exportedAt && await selected('b') === first.exportedAt &&
+    await page.inputValue('#collection-a') === '1' && Number(await value()) === -delta &&
+    await filter.isChecked() && await metrics.count() === changed);
+  await page.setInputFiles('#file-b', file('{'));
+  await page.waitForSelector('#error-b:not(:empty)');
+  check('摘要对比：替换失败保留原来的合集选项、筛选和可下载差值',
+    await selected('a') === middle.exportedAt && await selected('b') === first.exportedAt &&
+    await page.inputValue('#collection-a') === '1' && await page.inputValue('#collection-b') === '0' &&
+    await filter.isChecked() && await metrics.count() === changed && await page.isEnabled('#btn-csv'));
+  const [csv] = await Promise.all([page.waitForEvent('download'), page.click('#btn-csv')]);
+  const contents = await readFile(await csv.path(), 'utf8');
+  await page.emulateMedia({ media: 'print' });
+  check('摘要对比：筛选后 CSV 仍含全部指标，打印保留筛选范围及变化项',
+    (await page.textContent('#btn-csv')).includes('全部指标') && contents.trimEnd().split('\r\n').length === total + 4 &&
+    await page.locator('#tables tbody tr:visible').count() === changed && !await page.locator('#changes-only:visible').count() &&
+    (await page.innerText('#change-summary')).includes(`已隐藏 ${total - changed} 项`));
+  check('摘要合集：CSV 和打印只包含当前两项', contents.includes(middle.exportedAt + ',' + first.exportedAt) &&
+    !contents.includes(last.exportedAt) && protectedText(contents) && !await page.locator('select:visible').count() &&
+    await page.locator('.source time:visible').count() === 2 &&
+    (await page.innerText('#meta-a')).includes('第 2 / 3 份') && (await page.innerText('#meta-b')).includes('第 1 / 3 份'));
+  await page.emulateMedia({ media: 'screen' });
+  await page.setInputFiles('#file-b', file(original));
+  await page.waitForSelector('#meta-b time');
+  check('摘要对比：更换文件时恢复全部指标', !await filter.isChecked() && await metrics.count() === total);
+  await page.setInputFiles('#file-a', file(collection));
+  await page.waitForSelector('#collection-a');
+  check('摘要合集：替换单侧后保留另一侧已有的单份摘要',
+    await selected('b') === JSON.parse(original).exportedAt && !await page.locator('#collection-b option').count());
+  const legacy = { ...first, version: 0, incomplete: true, frozen: null, slim: null,
+    truncatedFiles: null, droppedFiles: null, droppedFindings: null };
+  await page.setInputFiles('#file-b', file(JSON.stringify(legacy)));
+  await page.waitForSelector('#meta-b time');
+  await filter.press('Space');
+  check('摘要对比：筛选时保留旧版缺失项并解释无法比较的原因',
+    await page.locator('#tables table').count() === 1 && await metrics.count() === 3 &&
+    (await page.locator('#tables .delta').allTextContents()).every((text) => text === '—') &&
+    (await page.textContent('#change-summary')).includes('0 项有变化，3 项无法比较') &&
+    (await page.textContent('#warnings')).includes('旧版报告缺少部分统计'));
+  await page.click('#btn-clear');
+  check('摘要合集：清空时移除所有选项和时间并禁用导出',
+    !await page.locator('option, time').count() && await page.isDisabled('#btn-csv') && await page.isDisabled('#btn-print') &&
+    !await page.isChecked('#changes-only') && !await page.textContent('#change-summary'));
+  const large = (ok, ms) => ({ ...first, exportedAt: `2026-11-01T08:30:00.${ms}Z`, files: { ...first.files, ok } });
+  const bigCollection = exportSummaryCollection([large(123456789, 100), large(7000000000000123, 900)]);
+  await page.setInputFiles('#file-a', file(bigCollection));
+  await page.waitForSelector('#comparison');
+  const times = await page.locator('.source time').allTextContents();
+  check('摘要对比：同一秒的两份导出可用毫秒和 UTC 偏移分辨',
+    times[0].includes('.100') && times[1].includes('.900') && times.every((t) => t.includes('UTC')));
+  check('摘要对比：窄屏长整数单行完整显示，保持表格内和页面宽度',
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+      [...document.querySelectorAll('#tables td')].every((cell) => cell.scrollWidth <= cell.clientWidth &&
+        getComputedStyle(cell).whiteSpace === 'nowrap')) &&
+    await page.textContent('[data-metric="files.ok"] .delta') === '+6999999876543334');
+  await page.close();
+}

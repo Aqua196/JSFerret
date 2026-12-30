@@ -1,0 +1,453 @@
+import { readFile } from 'node:fs/promises';
+import { MSG, tabKey } from '../../src/shared/messages.js';
+import { parseSummaryFile } from '../../src/core/summary.js';
+
+async function checkDirectTransfer({ sessions, box, first, second, third, visible, hidden, check }) {
+  const compare = sessions.locator('#btn-compare-selected');
+  const trends = sessions.locator('#btn-trends-selected');
+  const status = sessions.locator('#summary-status');
+  const open = async (action) => {
+    const [tool] = await Promise.all([sessions.waitForEvent('popup'), action.press('Enter')]);
+    return tool;
+  };
+  const anonymous = async (tool) => {
+    const content = await tool.content();
+    return !content.includes(visible) && !content.includes(hidden) && await tool.evaluate(() =>
+      !opener && !location.search && !location.hash && !history.state &&
+      ![...Object.values(sessionStorage), ...Object.values(localStorage)].some((value) => value.includes('exportedAt')));
+  };
+  const baseline = await open(compare);
+  try {
+    await baseline.waitForSelector('#meta-a time');
+    check('会话直达：单选用作对比基准，趋势入口仍禁用', await trends.isDisabled() &&
+      await baseline.isHidden('#comparison') && await anonymous(baseline));
+  } finally {
+    await baseline.close();
+  }
+  await box(third).check();
+  await box(second).check();
+  await sessions.selectOption('#sort-order', 'updated');
+  await sessions.click('#btn-refresh');
+  await sessions.getByText('已刷新', { exact: true }).waitFor();
+  const order = await sessions.locator('.order:visible').evaluateAll((elements) =>
+    elements.sort((a, b) => Number(a.textContent) - Number(b.textContent)).map((el) => Number(el.closest('tr').dataset.tabId)));
+  await sessions.evaluate((type) => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    window.sampled = [];
+    chrome.runtime.sendMessage = (message) => {
+      if (message.type === type) window.sampled.push(message.tabId);
+      return send(message);
+    };
+  }, MSG.SESSION_SUMMARY);
+  const pair = await open(compare);
+  try {
+    await pair.waitForSelector('#comparison');
+    const sampled = await sessions.evaluate(() => window.sampled);
+    check('会话直达：排序与刷新保留勾选顺序，按编号取样并自动对比首尾',
+      order.join() === [first, third, second].join() && order.join() === sampled.join() && await anonymous(pair) &&
+      await pair.inputValue('#collection-a') === '0' && await pair.inputValue('#collection-b') === '2');
+  } finally {
+    await pair.close();
+  }
+  const timeline = await open(trends);
+  try {
+    await timeline.waitForSelector('#timeline');
+    check('会话直达：趋势仅包含所选的匿名统计，地址、历史和存储中省略报告',
+      await timeline.locator('#points tr').count() === 3 && await anonymous(timeline));
+  } finally {
+    await timeline.close();
+  }
+
+  await sessions.evaluate(() => {
+    const open = window.open;
+    window.open = () => {
+      window.open = open;
+      return null;
+    };
+  });
+  await compare.click();
+  check('会话直达：打开受阻时保留勾选和下载入口，并跳过取样', (await status.innerText()).includes('手动导入') &&
+    await sessions.isEnabled('#btn-summary') && await sessions.evaluate(() => window.sampled.length === 6));
+
+  const delaySample = () => sessions.evaluate((type) => {
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async (message) => {
+      const reply = await send(message);
+      if (message.type === type) {
+        chrome.runtime.sendMessage = send;
+        await new Promise((resolve) => { window.nextSample = resolve; });
+        delete window.nextSample;
+      }
+      return reply;
+    };
+  }, MSG.SESSION_SUMMARY);
+  await delaySample();
+  const cancelled = await open(trends);
+  try {
+    await sessions.waitForFunction(() => !!window.nextSample);
+    await box(third).uncheck();
+    await cancelled.locator('#error:not(:empty)').waitFor();
+    await sessions.evaluate(() => window.nextSample());
+    check('会话直达：改选立即取消旧取样并通知接收页', (await status.innerText()).includes('已变化') &&
+      await cancelled.isHidden('#timeline') && await anonymous(cancelled));
+  } finally {
+    await cancelled.close();
+  }
+  await delaySample();
+  const replacement = await open(compare);
+  try {
+    await sessions.waitForFunction(() => !!window.nextSample);
+    await replacement.setInputFiles('#file-a', { name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('{}') });
+    await replacement.locator('#error-a:not(:empty)').waitFor();
+    await status.filter({ hasText: '手动导入' }).waitFor();
+    await sessions.evaluate(() => window.nextSample());
+    check('会话直达：接收页先操作时断开交接，迟到的取样无法覆盖新内容',
+      await replacement.isHidden('#comparison') && !await replacement.locator('time').count() &&
+      await replacement.isVisible('#error-a') && await compare.isEnabled());
+  } finally {
+    await replacement.close();
+  }
+  await box(second).uncheck();
+}
+
+async function checkStatsMask({ sessions, controller, visible, hidden, first, check }) {
+  const mask = sessions.locator('#hide-origins');
+  const search = sessions.locator('#site-search');
+  const key = 'jsferret.statsOnly';
+  const setMode = (value) => controller.evaluate(([name, mode]) => {
+    if (mode === null) localStorage.removeItem(name);
+    else localStorage.setItem(name, mode);
+  }, [key, value]);
+  const previous = await controller.evaluate((name) => localStorage.getItem(name), key);
+  const hiddenSources = async () => {
+    const html = await sessions.content();
+    return !html.includes(visible) && !html.includes(hidden) && html.includes('标签页 ' + first);
+  };
+  try {
+    await sessions.check('#select-visible');
+    await sessions.click('#btn-clear-selected');
+    await setMode('1');
+    await sessions.waitForSelector('#hide-origins:disabled:checked');
+    check('统计模式：其他窗口开启后立即隐藏会话来源、移除筛选、勾选和清空确认',
+      await hiddenSources() && await search.isHidden() && !await search.inputValue() &&
+      !await sessions.locator('.select-session:checked').count() && await sessions.isHidden('#confirm') &&
+      (await sessions.innerText('#privacy-hint')).includes('仅显示统计'));
+    await sessions.reload();
+    await sessions.locator('#session-list tr').first().waitFor();
+    check('统计模式：重载后继续锁定来源遮蔽', await hiddenSources() && await mask.isDisabled());
+    await setMode('0');
+    await sessions.waitForSelector('#hide-origins:enabled');
+    check('统计模式：其他窗口退出后保持遮蔽，允许用户手动恢复',
+      await mask.isChecked() && await hiddenSources() && await sessions.isHidden('#privacy-hint'));
+    await mask.uncheck();
+    await sessions.click('#btn-compare');
+    await sessions.click('#session-a');
+    await sessions.locator('.candidate').first().waitFor();
+    const before = await sessions.innerText('#picker-list');
+    await setMode('1');
+    await sessions.locator('#session-picker').waitFor({ state: 'hidden' });
+    check('统计模式：清除已打开的对比候选及辅助标签', before.includes(visible) &&
+      !await sessions.locator('.candidate').count() && !(await sessions.content()).includes(visible));
+    await sessions.click('#session-b');
+    await sessions.locator('.candidate').first().waitFor();
+    check('统计模式：对比页重新选择时只显示标签页编号和统计', await hiddenSources());
+    await sessions.keyboard.press('Escape');
+    await setMode('0');
+    await sessions.click('#btn-sessions');
+    await sessions.locator('#session-list tr').first().waitFor();
+    await mask.uncheck();
+    await search.fill(visible);
+  } finally {
+    await setMode(previous);
+  }
+}
+
+async function checkSummaryDownload({ sessions, visible, hidden, master, selected, box, first, check }) {
+  const action = sessions.locator('#btn-summary');
+  const masking = sessions.locator('#hide-origins');
+  const search = sessions.locator('#site-search');
+  const status = sessions.locator('#summary-status');
+  const download = async () => {
+    const [file] = await Promise.all([sessions.waitForEvent('download'), action.press('Enter')]);
+    const text = await readFile(await file.path(), 'utf8');
+    const items = parseSummaryFile(text);
+    return { name: file.suggestedFilename(), items, text };
+  };
+  const single = await download();
+  await sessions.selectOption('#sort-order', 'updated');
+  check('会话导出：单选仅下载一份匿名摘要，保留勾选', single.name === 'jsferret-summary.json' &&
+    single.items?.length === 1 && single.items[0].files.ok === 1 && await box(first).isChecked() &&
+    (await status.innerText()).includes('已请求下载 1 份'));
+  await master.check();
+  const batch = await download();
+  check('会话导出：全选只导出筛选内的三份计数，文件名与内容省略来源和标识',
+    batch.items?.length === 3 && batch.items.every((item) => item.files.ok === 1) &&
+    batch.name === 'jsferret-collection.json' && ![visible, hidden, 'tabId', 'documentId', 'reportId'].some((word) =>
+      (single.text + batch.text).includes(word)));
+
+  // 暂停第二份响应，改变勾选。不得下载新旧选择混合的合集。
+  await sessions.evaluate((type) => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    let count = 0;
+    chrome.runtime.sendMessage = async (message) => {
+      const reply = await send(message);
+      if (message.type === type && ++count === 2) {
+        chrome.runtime.sendMessage = send;
+        await new Promise((resolve) => { window.continueSummary = resolve; });
+      }
+      return reply;
+    };
+  }, MSG.SESSION_SUMMARY);
+  let extra = 0;
+  const record = () => extra++;
+  sessions.on('download', record);
+  await action.click();
+  await sessions.waitForFunction(() => !!window.continueSummary);
+  await box(first).uncheck();
+  await status.filter({ hasText: '已变化' }).waitFor();
+  await sessions.evaluate(() => window.continueSummary());
+  check('会话导出：中途改选会取消下载，保留最新选择', !extra && await selected.count() === 2 && await action.isEnabled());
+
+  // 用已通过后台核对的回复复现界面到期定时器晚于下载回调的情形。
+  await sessions.evaluate((types) => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    const deadline = Date.now() + 30000;
+    chrome.runtime.sendMessage = async (message) => {
+      const reply = await send(message);
+      if (message.type === types.SESSIONS) {
+        for (const item of reply.sessions) item.expiresAt = deadline;
+      }
+      if (message.type === types.SESSION_SUMMARY) {
+        const now = Date.now;
+        Date.now = () => deadline;
+        window.restoreSessionClock = () => {
+          Date.now = now;
+          chrome.runtime.sendMessage = send;
+        };
+      }
+      return reply;
+    };
+  }, MSG);
+  await sessions.click('#btn-refresh');
+  await sessions.locator('.expires').first().waitFor();
+  await action.click();
+  await sessions.waitForFunction(() => !!window.restoreSessionClock);
+  await status.filter({ hasText: '已变化' }).waitFor();
+  await sessions.evaluate(() => window.restoreSessionClock());
+  check('会话导出：收到回复时恰好过期的记录无法下载', !extra && await action.isEnabled());
+  sessions.off('download', record);
+
+  await masking.check();
+  await sessions.click('#btn-refresh');
+  await sessions.getByText('已刷新', { exact: true }).waitFor();
+  const html = await sessions.content();
+  check('会话隐私：刷新后仍隐藏来源，清空搜索与勾选，站点从辅助标签移除',
+    !html.includes(visible) && !html.includes(hidden) && !await selected.count() &&
+    await search.isHidden() && !await search.inputValue() && await action.isDisabled() &&
+    await sessions.locator('#session-list tr').count() === 4);
+  await sessions.click('#btn-compare');
+  await sessions.click('#session-a');
+  await sessions.locator('.candidate').first().waitFor();
+  const picker = await sessions.content();
+  await sessions.keyboard.press('Escape');
+  await sessions.click('#btn-sessions');
+  await box(first).waitFor();
+  check('会话隐私：同一标签页的摘要选择器和返回后的列表沿用隐藏来源',
+    !picker.includes(visible) && !picker.includes(hidden) && picker.includes('标签页 ' + first) &&
+    await masking.isChecked() && await search.isHidden() && !(await sessions.content()).includes(visible));
+  await masking.uncheck();
+  await search.fill(visible);
+}
+
+export async function checkSelection({ context, extension, check, waitUntil }) {
+  const sessions = await context.newPage();
+  const popup = await context.newPage();
+  const targets = [];
+  await sessions.goto(extension + '/src/sessions/sessions.html');
+  const original = await sessions.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+  const settings = (value) => sessions.evaluate((settings) => chrome.storage.local.set({ settings }), value);
+  const visible = '127.0.0.2';
+  const hidden = '127.0.0.3';
+  try {
+    await settings({ whitelist: [visible, hidden], localOnly: true });
+    // 三份同站点报告和一份筛选外的报告。页面全部由 Playwright 在本地提供。
+    async function addPage(host) {
+      const page = await context.newPage();
+      targets.push(page);
+      await page.route('**/*', (route) => route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><script type="application/json">{"fixture":"session selection"}</script>',
+      }));
+      await page.goto(`http://${host}/test-${targets.length}`);
+    }
+    for (const host of [visible, visible, visible, hidden]) await addPage(host);
+    const ids = await sessions.evaluate(async (urls) => {
+      const tabs = await chrome.tabs.query({});
+      return urls.map((url) => tabs.find((tab) => tab.url === url).id);
+    }, targets.map((page) => page.url()));
+    const snapshot = (id) => sessions.evaluate(async (key) => (await chrome.storage.session.get(key))[key], tabKey(id));
+    const row = (id) => sessions.locator(`[data-tab-id="${id}"]`);
+    const box = (id) => row(id).locator('.select-session');
+    const master = sessions.locator('#select-visible');
+    const selected = sessions.locator('.select-session:checked');
+    const button = sessions.locator('#btn-clear-selected');
+    const [first, second, third, other] = ids;
+    for (const id of ids) await row(id).waitFor();
+    await sessions.fill('#site-search', visible);
+    await box(first).press('Space');
+    await sessions.selectOption('#sort-order', 'bytes');
+    await sessions.click('#btn-refresh');
+    await sessions.getByText('已刷新', { exact: true }).waitFor();
+    check('选择清理：键盘勾选、排序和刷新保留同一份报告，主复选框显示部分选中',
+      await box(first).isChecked() && await master.evaluate((el) => el.indeterminate) && await button.isEnabled());
+    await checkDirectTransfer({ sessions, box, first, second, third, visible, hidden, check });
+    await checkSummaryDownload({ sessions, visible, hidden, master, selected, box, first, check });
+    await popup.goto(extension + '/src/redact/redact.html');
+    await checkStatsMask({ sessions, controller: popup, visible, hidden, first, check });
+    await master.check();
+    await button.click();
+    check('选择清理：全选只覆盖当前筛选结果，确认显示实际数量并默认聚焦取消',
+      await selected.count() === 3 && (await sessions.innerText('#confirm-text')).includes('3 个标签页') &&
+      await sessions.evaluate(() => document.activeElement.id === 'btn-cancel'));
+    await sessions.keyboard.press('Escape');
+    check('选择清理：Esc 取消并恢复操作焦点', await sessions.isHidden('#confirm') &&
+      await sessions.evaluate(() => document.activeElement.id === 'btn-clear-selected'));
+    await button.click();
+    await sessions.fill('#site-search', hidden);
+    await sessions.fill('#site-search', visible);
+    check('选择清理：切换筛选词移除旧勾选和确认状态', !await selected.count() &&
+      await button.isDisabled() && await sessions.isHidden('#confirm'));
+
+    const old = await snapshot(first);
+    await box(first).check();
+    await button.click();
+    await popup.goto(`${extension}/src/popup/popup.html?tabId=${first}`);
+    await popup.click('#btn-rescan');
+    await waitUntil(async () => {
+      const latest = await snapshot(first);
+      return latest?.reportId !== old.reportId && latest?.files.length;
+    }, '重新扫描后生成新报告');
+    await sessions.click('#btn-refresh');
+    await sessions.waitForSelector('#confirm', { state: 'hidden' });
+    await row(first).waitFor();
+    check('选择清理：原文档重扫后旧勾选失效', await button.isDisabled() && !await box(first).isChecked());
+
+    // 让一条清理消息持有上一轮的标识，核对后台拒绝、部分成功和刷新后的真实报告。
+    await sessions.evaluate(({ type, tabId, reportId }) => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = (message) => {
+        if (message.type === type && message.tabId === tabId) {
+          chrome.runtime.sendMessage = send;
+          return send({ ...message, reportId });
+        }
+        return send(message);
+      };
+    }, { type: MSG.CLEAR, tabId: first, reportId: old.reportId });
+    await box(first).check();
+    await box(second).check();
+    await button.click();
+    await sessions.click('#btn-confirm');
+    await row(second).waitFor({ state: 'hidden' });
+    const feedback = await sessions.innerText('#feedback');
+    check('选择清理：旧报告被拒绝，显示成功和失败数量，刷新后保留新报告与未选项',
+      feedback.includes('已清空 1 个') && feedback.includes('1 个清空失败') && !await selected.count() &&
+      (await snapshot(first)).files.length === 1 && (await snapshot(second)).paused &&
+      !(await snapshot(third)).paused && !(await snapshot(other)).paused);
+
+    await sessions.emulateMedia({ colorScheme: 'dark' });
+    await sessions.setViewportSize({ width: 340, height: 740 });
+    await master.check();
+    await button.click();
+    check('选择清理：暗色窄屏确认可读，全选只覆盖剩下的两份报告',
+      await sessions.evaluate(() => document.documentElement.scrollWidth <= innerWidth) &&
+      (await sessions.innerText('#confirm-text')).includes('2 个标签页'));
+    await sessions.click('#btn-confirm');
+    await sessions.waitForSelector('#empty');
+    await sessions.fill('#site-search', '');
+    await row(other).waitFor();
+    check('选择清理：仅清空所选报告，筛选外的报告仍可用',
+      (await snapshot(first)).paused && (await snapshot(third)).paused && (await snapshot(other)).files.length === 1 &&
+      !await box(other).isChecked() && await button.isDisabled());
+
+    // 通信中断时，清理失败与刷新失败都应可见，并允许重新读取实际状态。
+    await sessions.evaluate(({ clear, list }) => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      let interrupted = false;
+      chrome.runtime.sendMessage = (message) => {
+        if (message.type === clear) {
+          interrupted = true;
+          throw new Error('清理请求中断');
+        }
+        if (interrupted && message.type === list) {
+          chrome.runtime.sendMessage = send;
+          throw new Error('读取请求中断');
+        }
+        return send(message);
+      };
+    }, { clear: MSG.CLEAR, list: MSG.SESSIONS });
+    await box(other).check();
+    await button.click();
+    await sessions.click('#btn-confirm');
+    await sessions.locator('#error:not(:empty)').waitFor();
+    check('选择清理：清理与刷新同时失败时保留操作反馈，移除旧站点和用量',
+      (await sessions.innerText('#feedback')).includes('清空未完成') && !await row(other).count() &&
+      !await sessions.innerText('#usage') && await sessions.evaluate(() => document.activeElement.id === 'btn-refresh'));
+    await sessions.click('#btn-refresh');
+    await row(other).waitFor();
+    check('选择清理：重试后显示保留的报告并清空勾选', !await box(other).isChecked() &&
+      !await sessions.innerText('#error') && await button.isDisabled());
+
+    await sessions.setViewportSize({ width: 900, height: 900 });
+    await Promise.all(targets.slice(0, 3).map((page) => page.reload()));
+    for (const id of ids) await row(id).waitFor();
+    await sessions.fill('#site-search', visible);
+    await sessions.click('#btn-clear-all');
+    const before = await sessions.innerText('#confirm-text');
+    await addPage(hidden);
+    await sessions.bringToFront();
+    await sessions.locator('#session-count').filter({ hasText: '3 / 5' }).waitFor();
+    check('全部清理：确认数量包含筛选外的报告，新增隐藏报告后撤销确认',
+      before.includes('4 份报告') && await sessions.isHidden('#confirm') &&
+      (await sessions.innerText('#feedback')).includes('报告列表已变化'));
+
+    await sessions.fill('#site-search', '');
+    await sessions.click('#btn-refresh');
+    await sessions.getByText('已刷新', { exact: true }).waitFor();
+    const rows = sessions.locator('#session-list tr');
+    const target = Number(await rows.nth(1).getAttribute('data-tab-id'));
+    await rows.nth(1).locator('.clear-session').dblclick({ delay: 95 });
+    await row(target).waitFor({ state: 'hidden' });
+    await sessions.waitForSelector('#btn-refresh:enabled');
+    check('单页清理：双击第 2 行只清空目标，上移的下一行保持可用',
+      await rows.count() === 4 && (await snapshot(target)).paused);
+
+    await sessions.click('#btn-clear-all');
+    await sessions.selectOption('#sort-order', 'updated');
+    await sessions.click('#btn-refresh');
+    await sessions.getByText('已刷新', { exact: true }).waitFor();
+    check('全部清理：只改变排序和刷新同一批报告时保留确认', await sessions.isVisible('#confirm'));
+    // 模拟列表刷新与提交之间有一个标识过期，核对后台实际拒绝旧的整批请求。
+    await sessions.evaluate((type) => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = (message) => {
+        if (message.type !== type) return send(message);
+        chrome.runtime.sendMessage = send;
+        return send({ ...message, expectedReports: [crypto.randomUUID(), ...message.expectedReports.slice(1)] });
+      };
+    }, MSG.CLEAR_ALL);
+    await sessions.click('#btn-confirm');
+    await sessions.locator('#feedback').filter({ hasText: '报告列表已变化' }).waitFor();
+    check('全部清理：过期确认被拒绝，报告数量相同时也须重新确认',
+      await sessions.isHidden('#confirm') && await rows.count() === 4);
+    await sessions.fill('#site-search', hidden);
+    await sessions.click('#btn-clear-all');
+    await sessions.click('#btn-confirm');
+    await sessions.waitForSelector('#empty');
+    check('全部清理：重新确认后清理当前全部报告，覆盖筛选外的站点',
+      await rows.count() === 0 && await sessions.isDisabled('#btn-clear-all') &&
+      (await sessions.innerText('#feedback')).includes('已清空 4 个'));
+  } finally {
+    await settings(original);
+    await Promise.all([sessions, popup, ...targets].map((page) => page.close()));
+  }
+}

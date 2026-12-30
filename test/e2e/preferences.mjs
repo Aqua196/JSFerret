@@ -1,0 +1,207 @@
+import { readFile } from 'node:fs/promises';
+
+async function focusVisible(opts, selector) {
+  return opts.locator(selector).evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const top = document.getElementById('section-nav').getBoundingClientRect().bottom;
+    const bottom = document.querySelector('.save-bar').getBoundingClientRect().top;
+    return element === document.activeElement && bounds.top >= top && bounds.bottom <= bottom;
+  });
+}
+
+async function checkSettingsNavigation(opts, check) {
+  const viewport = opts.viewportSize();
+  try {
+    await opts.press('#section-links a[href="#display"]', 'Enter');
+    check('设置分区：键盘跳转到标题并标出当前分区', await focusVisible(opts, '#display') &&
+      await opts.getAttribute('#section-links [aria-current="location"]', 'href') === '#display');
+    await opts.keyboard.press('Tab');
+    check('设置分区：按 Tab 后首个设置项在可视范围内', await focusVisible(opts, '[name="minConfidence"]'));
+
+    await opts.setViewportSize({ width: 780, height: 580 });
+    await opts.evaluate(() => scrollTo(0, 0));
+    await opts.press('[name="scopeMode"]:checked', 'Tab');
+    check('设置分区：Tab 进入多行输入框时，保存栏不遮挡输入区域', await focusVisible(opts, '[name="whitelist"]'));
+
+    await opts.press('#section-links a[href="#rules"]', 'Enter');
+    await opts.keyboard.press('Tab');
+    await opts.keyboard.press('Enter');
+    check('设置分区：键盘直接跳过长表，当前分区跟随输入焦点', await focusVisible(opts, '#custom-rules') &&
+      await opts.getAttribute('#section-links [aria-current="location"]', 'href') === '#rules');
+
+    await opts.setViewportSize({ width: 320, height: 640 });
+    await opts.selectOption('#section-select', 'backup');
+    await opts.evaluate(() => scrollTo(0, 0));
+    await opts.press('#btn-jump', 'Enter');
+    check('设置分区：窄屏滚动不改变待跳转目标，标题无遮挡', await focusVisible(opts, '#backup') &&
+      await opts.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+    await opts.emulateMedia({ media: 'print', colorScheme: 'dark' });
+    check('设置打印：深色主题使用浅色纸张，隐藏名单、地址、自定义内容和操作栏',
+      await opts.evaluate(() => getComputedStyle(document.documentElement).colorScheme === 'light') &&
+      await opts.locator('textarea:visible, #scope-preview:visible, #section-nav:visible, .save-bar:visible').count() === 0);
+  } finally {
+    await opts.emulateMedia({ media: 'screen', colorScheme: null });
+    await opts.setViewportSize(viewport);
+  }
+}
+
+async function checkDraftProtection(opts, check, original) {
+  const other = await opts.context().newPage();
+  const guarded = () => opts.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  const retention = opts.locator('[name="retentionMinutes"]');
+  const text = opts.locator('[name="customRules"]');
+  const unfinished = ' [\n  ';
+  const changed = original.minConfidence === 'high' ? 'medium' : 'high';
+  async function saveElsewhere(confidence) {
+    await other.selectOption('[name="minConfidence"]', confidence);
+    await other.click('#btn-save');
+    await other.waitForSelector('#save-status.ok');
+  }
+  try {
+    await other.goto(opts.url().split('#')[0] + '#backup');
+    await other.waitForSelector('#rule-table table');
+    check('设置分区：带锚点打开时，规则表加载后目标标题仍在可视范围内', await focusVisible(other, '#backup'));
+    check('设置草稿：还原到原值后解除离页提醒', !await guarded());
+    const number = opts.locator('[name="maxSourcemapSizeMB"]');
+    await number.fill('');
+    await number.pressSequentially('1e');
+    await opts.click('#btn-reset');
+    check('设置草稿：未输完的数字保留原文并定位输入框',
+      await focusVisible(opts, '[name="maxSourcemapSizeMB"]') && await number.evaluate((field) => field.validity.badInput));
+    await number.fill(String(original.maxSourcemapSizeMB));
+    await retention.selectOption('60');
+    await text.fill(unfinished);
+    opts.once('dialog', (dialog) => dialog.accept());
+    await opts.click('#btn-reset');
+    check('设置草稿：重置后可撤销，原设置未写入', await guarded() && await opts.isVisible('#btn-undo-reset') &&
+      await other.inputValue('[name="retentionMinutes"]') === String(original.retentionMinutes));
+    await retention.selectOption('15');
+    opts.once('dialog', (dialog) => dialog.dismiss());
+    await opts.click('#btn-undo-reset');
+    check('设置草稿：取消撤销时保留重置后的编辑', await retention.inputValue() === '15');
+    opts.once('dialog', (dialog) => dialog.accept());
+    await opts.click('#btn-undo-reset');
+    check('设置草稿：撤销重置完整恢复未完成的原文', await text.inputValue() === unfinished &&
+      await retention.inputValue() === '60' && await guarded());
+
+    await saveElsewhere(changed);
+    await opts.waitForSelector('#btn-reload');
+    opts.once('dialog', (dialog) => dialog.dismiss());
+    await opts.click('#btn-reload');
+    check('设置冲突：阻止旧页面覆盖新设置，取消载入后保留草稿', await opts.isDisabled('#btn-save') &&
+      await text.inputValue() === unfinished && await guarded());
+    await saveElsewhere(original.minConfidence);
+    await opts.waitForSelector('#btn-reload', { state: 'hidden' });
+    check('设置冲突：另一页还原保存值后可继续编辑', await opts.isEnabled('#btn-save') && await retention.inputValue() === '60');
+    await saveElsewhere(changed);
+    await opts.waitForSelector('#btn-reload');
+    opts.once('dialog', (dialog) => dialog.accept());
+    await opts.click('#btn-reload');
+    await opts.waitForSelector('#save-status.ok');
+    check('设置冲突：确认载入后采用新值并解除离页提醒', !await guarded() &&
+      await opts.inputValue('[name="minConfidence"]') === changed && await text.inputValue() === original.customRules);
+    await saveElsewhere(original.minConfidence);
+    await opts.waitForFunction((value) => document.querySelector('[name="minConfidence"]').value === value, original.minConfidence);
+    check('设置同步：未编辑的页面跟随另一页保存的值', await opts.isHidden('#btn-reload') && !await guarded());
+  } finally {
+    await other.close();
+    await opts.evaluate((settings) => chrome.storage.local.set({ settings }), original);
+  }
+}
+
+async function checkLegacyScope(opts, check, original) {
+  const whitelist = opts.locator('textarea[name="whitelist"]');
+  const preview = opts.locator('#scope-preview');
+  const setSettings = (settings) => opts.evaluate((settings) => chrome.storage.local.set({ settings }), settings);
+  const legacy = [...original.whitelist, 'first.invalid,second.invalid', 'third.invalid\nfourth.invalid'];
+  try {
+    await setSettings({ ...original, whitelist: legacy });
+    await opts.reload();
+    await opts.waitForSelector('#form:not([inert])');
+    await whitelist.fill((await whitelist.inputValue()) + '\nnew.invalid,added.invalid');
+    for (const host of ['first.invalid', 'third.invalid', 'fourth.invalid']) {
+      await preview.fill(host);
+      check(`旧名单：编辑相邻行不会为 ${host} 新增授权`,
+        await opts.getAttribute('#scope-preview-result', 'data-reason') === 'not-whitelisted');
+    }
+    await opts.click('#btn-save');
+    await opts.waitForSelector('#save-status.ok');
+    const saved = await opts.evaluate(async () => (await chrome.storage.local.get('settings')).settings.whitelist);
+    check('旧名单：保留原数组边界，只拆分新输入的主机',
+      JSON.stringify(saved) === JSON.stringify([...legacy, 'new.invalid', 'added.invalid']));
+    const invalid = 'https://invalid..test/private-path-marker';
+    await preview.fill(invalid);
+    check('授权预览：粘贴无效地址时清除私密路径', !(await preview.inputValue()).includes('private-path-marker'));
+    await preview.fill('');
+    await preview.pressSequentially(invalid);
+    await preview.blur();
+    check('授权预览：手动输入无效地址失焦后清除私密路径', !(await preview.inputValue()).includes('private-path-marker'));
+  } finally {
+    await setSettings(original);
+  }
+}
+
+export async function checkPreferences({ opts, check }) {
+  const retention = opts.locator('[name="retentionMinutes"]');
+  const whitelist = opts.locator('textarea[name="whitelist"]');
+  const backup = opts.locator('#backup-file');
+  const saved = () => opts.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+  const original = await saved();
+  const [download] = await Promise.all([opts.waitForEvent('download'), opts.click('#btn-backup-export')]);
+  const buffer = await readFile(await download.path());
+  const parsed = JSON.parse(buffer.toString());
+  check('备份：导出草稿中的偏好，排除站点、权限和规则', parsed.preferences.retentionMinutes === 0 &&
+    download.suggestedFilename() === 'jsferret-preferences.json' &&
+    !/localhost|jsferret-demo|whitelist|blacklist|fetchChunks|localOnly|customRules/.test(buffer.toString()));
+  const file = { name: 'backup.json', mimeType: 'application/json', buffer };
+  await retention.selectOption('60');
+  await backup.setInputFiles(file);
+  await opts.waitForSelector('#backup-preview');
+  check('备份：导入预览只显示有变化的偏好', await opts.locator('#backup-preview tbody tr').count() === 1 &&
+    await retention.inputValue() === '60');
+  await opts.click('#btn-backup-cancel');
+  check('备份：取消后保留编辑中的值', await retention.inputValue() === '60' && await opts.isHidden('#backup-preview'));
+  parsed.preferences.whitelist = ['private.invalid'];
+  await backup.setInputFiles({ ...file, buffer: Buffer.from(JSON.stringify(parsed)) });
+  await opts.waitForSelector('#backup-status.error');
+  check('备份：拒绝额外的授权字段', await opts.isHidden('#backup-preview') &&
+    await whitelist.inputValue() === original.whitelist.join('\n') && !(await opts.content()).includes('private.invalid'));
+  await backup.setInputFiles(file);
+  await opts.click('#btn-backup-apply');
+  check('备份：仅应用到草稿，原站点权限保持一致', await retention.inputValue() === '0' &&
+    await whitelist.inputValue() === original.whitelist.join('\n') &&
+    JSON.stringify(await saved()) === JSON.stringify(original));
+  await checkSettingsNavigation(opts, check);
+  await checkDraftProtection(opts, check, original);
+  await checkLegacyScope(opts, check, original);
+}
+
+export async function checkLocalOnly({ opts, popup, page, site, tabId, waitUntil, check }) {
+  const localOnly = opts.locator('[name="localOnly"]');
+  const inline = opts.locator('[name="analyzeInline"]');
+  await localOnly.check();
+  await opts.fill('#scope-preview', page.url());
+  check('仅本地处理：禁用网络相关选项并保留原值', await opts.isDisabled('[name="analyzeExternal"]') &&
+    await opts.isChecked('[name="analyzeExternal"]') && await opts.isDisabled('[name="fetchChunks"]') &&
+    await opts.isChecked('[name="fetchChunks"]') && await opts.isDisabled('[name="guessSourcemap"]') &&
+    await opts.isEnabled('[name="parseSourcemap"]') && await opts.getAttribute('#scope-preview-result', 'data-reason') === 'local-only');
+  await inline.uncheck();
+  check('仅本地处理：没有可处理内容时给出提示', await opts.isVisible('#local-only-warning') &&
+    await opts.getAttribute('#scope-preview-result', 'data-reason') === 'local-empty');
+  await inline.check();
+  await opts.selectOption('[name="retentionMinutes"]', '60');
+  await opts.click('#btn-save');
+  const snapshot = () => popup.evaluate(async (key) => (await chrome.storage.session.get(key))[key], 'tab:' + tabId);
+  await waitUntil(async () => (await snapshot())?.paused, '保存仅本地模式后清空旧结果并暂停');
+  site.log.length = 0;
+  await page.reload();
+  await waitUntil(async () => (await snapshot())?.findings.some((f) => f.value === '/api/spa/late-endpoint'), '本地模式已处理延迟内联内容');
+  const state = await snapshot();
+  check('仅本地处理：内联脚本和内联 map 正常处理', state.files.length > 0 &&
+    state.files.every((file) => file.kind === 'inline' || file.inlineMap) && state.files.some((file) => file.inlineMap));
+  check('仅本地处理：页面正常加载外链，扩展对站点的请求数为零', site.log.some((e) => e.dest === 'script') &&
+    !site.log.some((e) => e.dest === 'empty') && !state.stats.loaded && !state.stats.active);
+  await popup.waitForFunction(() => document.getElementById('retention').textContent.includes('自动清理'));
+  check('仅本地处理：弹窗同步权限和自动清理时间', (await popup.textContent('#scope-pill')).includes('仅本地'));
+}

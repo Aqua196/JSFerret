@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { exportJSON, exportSummary } from '../../src/core/export.js';
+import { appendSummaries, MAX_TREND_SUMMARIES, summaryTrend, trendRange } from '../../src/core/trends.js';
+import { SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
+
+function sample(day, count, minConfidence = 'low') {
+  const now = new Date(Date.UTC(2026, 3, day));
+  const findings = Array.from({ length: count }, (_, index) => ({
+    category: 'api', confidence: 'high', value: '/item/' + index,
+  }));
+  return exportSummary({ findings, files: [{ url: '/app.js', status: 'ok' }] }, { now, minConfidence });
+}
+
+test('先按导出时间排序，同一时刻保留选择顺序，追加保留原列表', () => {
+  const initial = appendSummaries([], [sample(3, 5), sample(2, 8)]);
+  const combined = appendSummaries(initial, [sample(1, 2), sample(2, 3, 'high')]);
+  assert.deepEqual(initial.map((item) => item.counts.api), [8, 5]);
+  const trend = summaryTrend(combined, 'counts.total');
+  assert.deepEqual(trend.points.map((item) => item.value), [2, 8, 3, 5]);
+  assert.deepEqual(trend.points.map((item) => item.delta), [null, 6, -5, 2]);
+  assert.equal(trend.change, 3);
+  assert.equal(trend.latest, 5);
+  assert.equal(trend.minimum, 2);
+  assert.equal(trend.peak, 8);
+  assert.equal(trend.knownCount, 4);
+  assert.equal(trend.thresholdMismatch, true);
+  assert.equal(trend.incompleteCount, 0);
+  assert.equal(trend.missingCount, 0);
+});
+
+test('首次导入 2 至 30 份，混有超限文件、完整报告或非法字段时整批拒绝', () => {
+  const valid = sample(2, 1);
+  assert.equal(MAX_TREND_SUMMARIES, 30);
+  assert.equal(appendSummaries([], []), null);
+  assert.equal(appendSummaries([], [valid]), null);
+  const initial = appendSummaries([], Array(29).fill(valid));
+  assert.equal(appendSummaries(initial, [valid]).length, 30);
+  for (const invalid of [valid.padEnd(SUMMARY_MAX_BYTES + 1), exportJSON({}), '{',
+    JSON.stringify({ ...JSON.parse(valid), host: 'private.test' })]) {
+    assert.equal(appendSummaries([], [valid, invalid]), null);
+    assert.equal(appendSummaries(initial, [invalid]), null);
+  }
+  assert.equal(appendSummaries(initial, [valid, valid]), null);
+  assert.equal(initial.length, 29);
+});
+
+test('旧版缺失的计数及相邻差值为未知，首末已知时可比较两端', () => {
+  const legacy = JSON.stringify({
+    ...JSON.parse(sample(2, 4)), version: 0, incomplete: true, frozen: null, slim: null,
+    truncatedFiles: null, droppedFiles: null, droppedFindings: null,
+  });
+  const newer = JSON.stringify({ ...JSON.parse(sample(3, 1)), incomplete: true, droppedFiles: 2 });
+  const entries = appendSummaries([], [newer, sample(1, 2), legacy, sample(4, 0)]);
+  const trend = summaryTrend(entries, 'losses.droppedFiles');
+  assert.equal(trend.knownCount, 3);
+  assert.equal(trend.missingCount, 1);
+  assert.equal(trend.incompleteCount, 1);
+  assert.equal(trend.unknownCompletenessCount, 1);
+  assert.equal(trend.change, 0);
+  assert.deepEqual(trend.points.map((item) => item.value), [0, null, 2, 0]);
+  assert.deepEqual(trend.points.map((item) => item.delta), [null, null, null, -2]);
+  assert.equal(summaryTrend(entries.slice(1), 'losses.droppedFiles').change, null);
+  assert.equal(summaryTrend(entries.slice(0, 2), 'losses.droppedFiles').change, null);
+  assert.equal(summaryTrend(entries, 'confidence.high').change, -2);
+  assert.equal(summaryTrend(entries, 'files.total').peak, 1);
+});
+
+test('旧版计数缺失时按已知值求最小和最大，末份缺失时保留未知的最新值', () => {
+  const legacy = JSON.stringify({
+    ...JSON.parse(sample(4, 3)), version: 0, incomplete: true, frozen: null, slim: null,
+    truncatedFiles: null, droppedFiles: null, droppedFindings: null,
+  });
+  const recorded = [12, 5, 19].map((droppedFiles, index) => JSON.stringify({
+    ...JSON.parse(sample(index + 1, 3)), incomplete: true, droppedFiles,
+  }));
+  const mixed = summaryTrend(appendSummaries([], [legacy, ...recorded]), 'losses.droppedFiles');
+  assert.equal(mixed.latest, null);
+  assert.equal(mixed.change, null);
+  assert.equal(mixed.knownCount, 3);
+  assert.equal(mixed.minimum, 5);
+  assert.equal(mixed.peak, 19);
+  const unknown = summaryTrend(appendSummaries([], [legacy, legacy]), 'losses.droppedFiles');
+  assert.equal(unknown.knownCount, 0);
+  assert.equal(unknown.missingCount, 2);
+  assert.equal(unknown.incompleteCount, 0);
+  assert.equal(unknown.unknownCompletenessCount, 2);
+  assert.equal(unknown.minimum, null);
+  assert.equal(unknown.peak, null);
+});
+
+test('全零、单份和清空状态不产生虚假的增减', () => {
+  const entries = appendSummaries([], [sample(3, 0), sample(4, 0)]);
+  assert.equal(summaryTrend(entries, 'counts.api').change, 0);
+  assert.equal(summaryTrend(entries, 'counts.api').minimum, 0);
+  assert.equal(summaryTrend(entries, 'files.error').peak, 0);
+  assert.equal(summaryTrend(entries.slice(1), 'files.ok').change, null);
+  assert.deepEqual(summaryTrend([], 'counts.total'), {
+    points: [], latest: null, minimum: null, peak: null, knownCount: 0, missingCount: 0,
+    change: null, thresholdMismatch: false, incompleteCount: 0, unknownCompletenessCount: 0,
+  });
+});
+
+test('按排序后序号选取闭区间，同一时间的记录可分别选择，差值和提示从范围首份重算', () => {
+  const entries = appendSummaries([], [sample(3, 7), sample(2, 3, 'high'), sample(2, 4), sample(5, 1)]);
+  const selected = trendRange(entries, 1, 2);
+  assert.deepEqual(selected.map((item) => item.counts.api), [4, 7]);
+  const trend = summaryTrend(selected, 'counts.total');
+  assert.deepEqual(trend.points.map(({ delta }) => delta), [null, 3]);
+  assert.equal(trend.thresholdMismatch, false);
+  assert.equal(trend.minimum, 4);
+  assert.equal(trend.peak, 7);
+  assert.equal(trend.change, 3);
+  assert.deepEqual(entries.map((item) => item.counts.api), [3, 4, 7, 1]);
+  assert.deepEqual(trendRange(entries, 0, 3), entries);
+});
+
+test('范围须包含至少两份有效摘要，非法端点不会扩大导出范围', () => {
+  const entries = appendSummaries([], [sample(1, 2), sample(2, 4), sample(3, 7)]);
+  for (const [start, end] of [[1, 1], [2, 0], [-1, 2], [0, 3], [0.5, 2], [0, NaN], ['0', 2]]) {
+    assert.deepEqual(trendRange(entries, start, end), []);
+  }
+});

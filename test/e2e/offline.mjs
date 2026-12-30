@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { chromium, firefox, webkit } from 'playwright';
+import { buildReports } from '../../tools/build-reports.mjs';
+import { exportJSON, exportSummary } from '../../src/core/export.js';
+import { parseSummary, parseSummaryFile } from '../../src/core/summary.js';
+
+const marker = 'private-report-marker';
+const now = new Date('2026-07-16T09:00:00.000Z');
+const first = exportJSON({
+  pageUrl: 'https://private-report-marker.test/',
+  files: [{ status: 'ok', url: marker }],
+  findings: [{ category: 'api', value: '/' + marker, confidence: 'high' }],
+}, { now });
+const second = exportSummary({ files: [], findings: [] }, { now: new Date('2026-07-17T09:00:00Z') });
+const previous = exportJSON({ files: [], findings: [] }, { now: new Date('2026-07-15T09:00:00Z') });
+const { tool, exportedAt, page: origin, minConfidence, counts, findings, files } = JSON.parse(first);
+const legacy = { tool, exportedAt, page: origin, minConfidence, counts, findings, files };
+const failedLegacy = { ...legacy, files: [{ status: 'error' }] };
+
+function input(text) {
+  return { name: marker + '.json', mimeType: 'application/json', buffer: Buffer.from(text) };
+}
+
+async function drop(page, selector, ...texts) {
+  const accepted = await page.locator(selector).evaluate((area, texts) => {
+    const dataTransfer = new DataTransfer();
+    for (const text of texts) dataTransfer.items.add(new File([text], 'private-report-marker.json'));
+    const trigger = (type) => area.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+    trigger('dragenter');
+    const active = area.classList.contains('dragging');
+    return active && !trigger('dragover') && !trigger('drop') && !area.classList.contains('dragging');
+  }, texts);
+  assert.equal(accepted, true);
+}
+
+async function downloadCsv(page, name) {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-csv')]);
+  assert.equal(download.suggestedFilename(), 'jsferret-' + name + '.csv');
+  const text = await readFile(await download.path(), 'utf8');
+  assert.equal(text.includes(marker), false);
+  assert.equal(text.charCodeAt(0), 0xfeff);
+  return text.slice(1).trimEnd().split('\r\n');
+}
+
+async function getCollection(page) {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-collection')]);
+  assert.equal(download.suggestedFilename(), 'jsferret-collection.json');
+  const text = await readFile(await download.path(), 'utf8');
+  assert.ok(!text.includes(marker));
+  return text;
+}
+
+async function checkPage(page) {
+  assert.equal(await page.locator('.extension-only, #session-picker').count(), 0);
+  assert.ok(!(await page.content()).includes(marker));
+  assert.ok(!page.url().includes(marker));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await page.evaluate(() => [...document.querySelectorAll('input[type=file]')].every((e) => !e.value)), true);
+  await page.emulateMedia({ media: 'print' });
+  assert.equal(await page.locator('button:visible, nav:visible, input:visible, select:visible, a:visible').count(), 0);
+  assert.ok(await page.locator('table').first().isVisible());
+  await page.emulateMedia({ media: 'screen' });
+}
+
+async function checkNavigation(page, view) {
+  await page.waitForSelector(`nav [data-view="${view}"][aria-current="page"]`);
+  await page.waitForSelector('h1:focus');
+  // 等浏览器完成历史记录的滚动恢复，聚焦的标题应仍在页首。
+  const top = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(scrollY))));
+  assert.equal(top, 0);
+  assert.equal(await page.locator('.dragging').count(), 0);
+}
+
+test('单文件离线工具', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'jsferret-reports-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const output = await buildReports(directory);
+  const artifact = await readFile(output, 'utf8');
+  assert.doesNotMatch(artifact, /chrome\.|session-picker\.js|fetch\(|XMLHttpRequest|localStorage|indexedDB/);
+  assert.match(artifact, /connect-src 'none'/);
+  assert.equal(await readFile(await buildReports(directory), 'utf8'), artifact);
+
+  for (const engine of [chromium, firefox, webkit]) {
+    await t.test(engine.name(), async (t) => {
+      const browser = await engine.launch();
+      t.after(() => browser.close());
+      const context = await browser.newContext({ offline: true, viewport: { width: 320, height: 760 } });
+      const issues = [];
+      context.on('request', (request) => {
+        if (/^https?:/.test(request.url())) issues.push('发生网络请求');
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      page.on('pageerror', (error) => issues.push(error.message));
+      page.on('console', (message) => {
+        if (message.type() === 'error' || message.text().includes(marker)) issues.push(message.text());
+      });
+      await page.goto(pathToFileURL(output).href);
+      const initialLength = await page.evaluate(() => history.length);
+      await page.click('[data-view=redact]');
+      assert.equal(page.url(), pathToFileURL(output).href);
+      assert.equal(await page.evaluate(() => history.length), initialLength);
+      await drop(page, '#source', first, second);
+      await page.waitForSelector('#error:not(:empty)');
+      assert.equal(await page.locator('#result').isHidden(), true);
+      assert.match(await page.innerText('#error'), /第 2 份/);
+      await drop(page, '#source', previous, first);
+      await page.waitForSelector('#result:visible, #error:not(:empty)');
+      assert.equal(await page.textContent('#error'), '', issues.join('\n'));
+      const collection = await getCollection(page);
+      assert.deepEqual(parseSummaryFile(collection).map((s) => s.counts.api), [0, 1]);
+      assert.equal(await page.locator('#summary option').count(), 2);
+      await page.selectOption('#summary', '1');
+      assert.equal(await page.getAttribute('#meta time', 'datetime'), now.toISOString());
+      await checkPage(page);
+      const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-download')]);
+      const saved = await readFile(await download.path(), 'utf8');
+      assert.equal(parseSummary(saved)?.counts.api, 1);
+      assert.equal((download.suggestedFilename() + saved).includes(marker), false);
+      await page.check('#print-all');
+      assert.equal(await page.isVisible('#print-batch'), false);
+      await page.emulateMedia({ media: 'print' });
+      assert.equal(await page.locator('#print-batch article:visible').count(), 2);
+      assert.equal(await page.locator('table:visible').count(), 8);
+      assert.ok((await page.innerText('body')).includes('第 2 / 2 份'));
+      assert.equal(await page.locator('input:visible, button:visible, select:visible').count(), 0);
+      await page.emulateMedia({ media: 'screen' });
+
+      await page.click('#btn-compare');
+      await page.waitForURL('**#view=compare');
+      await page.waitForSelector('#comparison');
+      assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '+1');
+      assert.equal(await page.inputValue('#collection-a'), '0');
+      assert.equal(await page.inputValue('#collection-b'), '1');
+      await page.check('#changes-only');
+      assert.equal(await page.locator('#tables tbody tr').count(), 5);
+      await page.setInputFiles('#file-b', input('{'));
+      await page.waitForSelector('#error-b:not(:empty)');
+      assert.match(await page.innerText('#error-b'), /保留原摘要/);
+      assert.equal(await page.isChecked('#changes-only'), true);
+      assert.equal(await page.inputValue('#collection-b'), '1');
+      assert.equal(await page.locator('#tables tbody tr').count(), 5);
+      assert.equal(await page.isEnabled('#btn-csv'), true);
+      await page.uncheck('#changes-only');
+      assert.equal(await page.evaluate(() => history.state), null);
+      await checkPage(page);
+      await page.click('#btn-clear');
+      await drop(page, '.source:first-child', saved, second);
+      assert.match(await page.innerText('#error-a'), /一份/);
+      await page.setInputFiles('#file-a', input(saved));
+      await drop(page, '.source:last-child', second);
+      await page.waitForSelector('#comparison');
+      assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-1');
+      const comparison = await downloadCsv(page, 'compare');
+      assert.ok(comparison.includes('发现类别,合计,1,0,-1'));
+      await checkPage(page);
+
+      await page.click('[data-view=trends]');
+      await page.waitForSelector('#timeline', { state: 'attached' });
+      assert.ok(await page.isHidden('#timeline'));
+      await drop(page, '#source', second, collection);
+      await page.waitForSelector('#timeline');
+      assert.deepEqual(await page.locator('#points .value').allTextContents(), ['0', '1', '0']);
+      assert.match(await page.innerText('#feedback'), /3 份/);
+      await page.click('#btn-range');
+      await page.selectOption('#range-start', '2');
+      assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0']);
+      assert.deepEqual(parseSummaryFile(await getCollection(page)), [parseSummary(saved), parseSummary(second)]);
+      await page.press('#btn-compare', 'Enter');
+      await page.waitForSelector('#comparison');
+      await checkNavigation(page, 'compare');
+      assert.equal(await page.locator('.source option').count(), 4);
+      assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-1');
+      await page.goBack();
+      await page.waitForSelector('#timeline', { state: 'attached' });
+      assert.ok(await page.isHidden('#timeline'));
+      await drop(page, '#source', second, collection);
+      await page.waitForSelector('#timeline');
+      await page.click('#btn-range');
+      await page.selectOption('#range-start', '2');
+      await page.click('#btn-range-clear');
+      await page.locator('#points button').first().click();
+      assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0']);
+      const trimmed = await getCollection(page);
+      assert.deepEqual(parseSummaryFile(trimmed), [parseSummary(saved), parseSummary(second)]);
+      await page.click('#btn-clear');
+      await drop(page, '#source', trimmed);
+      await page.waitForSelector('#timeline');
+      const rows = await downloadCsv(page, 'trends');
+      assert.equal(rows.length, 3);
+      const total = rows[0].split(',').indexOf('发现总数');
+      assert.deepEqual(rows.slice(1).map((row) => row.split(',')[total]), ['1', '0']);
+      await checkPage(page);
+      await page.click('[data-view=redact]');
+      await page.waitForSelector('#result', { state: 'attached' });
+      assert.equal(await page.locator('#result').isHidden(), true);
+      assert.equal(await page.locator('#tables tr').count(), 0);
+      assert.equal(await page.locator('#print-batch article').count(), 0);
+      assert.equal(await page.isChecked('#print-all'), false);
+      await page.setViewportSize({ width: 320, height: 280 });
+      await drop(page, '#source', JSON.stringify(legacy), previous, JSON.stringify(failedLegacy));
+      await page.waitForSelector('#result');
+      assert.match(await page.innerText('#warning'), /完整性未知/);
+      await page.selectOption('#summary', '2');
+      assert.match(await page.innerText('#warning'), /结果不完整/);
+      await page.locator('#source').evaluate((area) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File(['{}'], 'test.json'));
+        area.dispatchEvent(new DragEvent('dragenter', { dataTransfer }));
+      });
+      assert.equal(await page.locator('.dragging').count(), 1);
+      await page.press('#btn-trends', 'Enter');
+      await page.waitForSelector('#timeline');
+      await checkNavigation(page, 'trends');
+      assert.deepEqual(await page.locator('#points .value').allTextContents(), ['0', '1', '1']);
+      assert.deepEqual(await page.locator('#points .state').allTextContents(), ['完整', '完整性未知 · 旧版', '不完整 · 旧版']);
+      assert.match(await page.innerText('#warnings'), /1 份摘要的结果不完整.*1 份旧版摘要的完整性未知/);
+      await page.click('#btn-range');
+      await page.selectOption('#range-end', '2');
+      assert.doesNotMatch(await page.innerText('#warnings'), /不完整/);
+      assert.match(await page.innerText('#warnings'), /完整性未知/);
+      await page.click('#btn-compare');
+      await page.waitForSelector('#comparison');
+      assert.match(await page.innerText('#meta-b'), /完整性未知/);
+      assert.match(await page.innerText('#warnings'), /完整性未知/);
+      assert.doesNotMatch(await page.innerText('#warnings'), /不完整/);
+      assert.ok((await downloadCsv(page, 'compare')).includes('摘要,报告状态,完整,完整性未知 · 旧版,'));
+      await page.goBack();
+      await checkNavigation(page, 'trends');
+      await drop(page, '#source', second, collection);
+      await page.waitForSelector('#timeline');
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      assert.ok(await page.evaluate(() => scrollY > 0));
+      await page.goBack();
+      await page.waitForSelector('#result', { state: 'attached' });
+      await checkNavigation(page, 'redact');
+      assert.equal(await page.locator('#summary option').count(), 0);
+      await page.goForward();
+      await page.waitForSelector('#timeline', { state: 'attached' });
+      await checkNavigation(page, 'trends');
+      assert.equal(await page.locator('#points tr').count(), 0);
+      await page.click('[data-view=compare]');
+      await page.waitForSelector('#comparison', { state: 'attached' });
+      assert.equal(await page.locator('option, #tables tr').count(), 0);
+      const legacyURL = pathToFileURL(output).href + '?view=compare';
+      await page.goto(legacyURL);
+      await page.press('[data-view=compare]', 'Enter');
+      assert.equal(page.url(), legacyURL);
+      assert.deepEqual(issues, []);
+    });
+  }
+});

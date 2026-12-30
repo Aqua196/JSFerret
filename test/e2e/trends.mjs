@@ -1,0 +1,316 @@
+import path from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { exportJSON, exportSummary } from '../../src/core/export.js';
+import { parseSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
+
+async function captureTimeline(page, filename) {
+  const viewport = page.viewportSize();
+  const height = await page.evaluate(() => Math.ceil(document.body.getBoundingClientRect().height));
+  await page.setViewportSize({ width: viewport.width, height: height + 128 });
+  // 等待新视口完成布局和绘制，避免长截图底部出现上一帧的页首。
+  const clip = await page.evaluate(async () => {
+    scrollTo(0, 0);
+    await document.fonts.ready;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return { x: 0, y: 0, width: innerWidth, height: Math.ceil(document.body.getBoundingClientRect().bottom) };
+  });
+  await page.screenshot({ path: filename, clip });
+  await page.setViewportSize(viewport);
+}
+
+async function downloadText(page, selector) {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.press(selector, 'Enter')]);
+  return readFile(await download.path(), 'utf8');
+}
+
+function file(text) {
+  return { name: 'private-query-marker.json', mimeType: 'application/json', buffer: Buffer.from(text) };
+}
+
+function sample(count, day, millis = 0) {
+  const now = new Date(Date.UTC(2026, 4, day + 1, 6, 30, 0, millis));
+  const settings = { now, minConfidence: day === 1 ? 'high' : 'low' };
+  const state = { files: [{ status: 'ok', truncated: day === 3 }], stats: { droppedFiles: day === 1 ? 3 : 0 } };
+  const summary = JSON.parse(exportSummary(state, settings));
+  summary.counts.api = count;
+  summary.confidence.high = count;
+  if (day === 2) Object.assign(summary, {
+    version: 0, incomplete: true, slim: null, frozen: null,
+    truncatedFiles: null, droppedFiles: null, droppedFindings: null,
+  });
+  return file(JSON.stringify(summary));
+}
+
+export async function checkTrends({ context, extension, shots, check, protectedText }) {
+  const page = await context.newPage();
+  const requests = [];
+  const logs = [];
+  try {
+    await page.goto(extension + '/src/trends/trends.html');
+    page.on('request', (request) => requests.push(request.url()));
+    page.on('console', (message) => logs.push(message.text()));
+    page.on('pageerror', (error) => logs.push(error.message));
+    const amounts = [20, 47, 35, 60, 75, 59, 82, 94];
+    const batch = amounts.map((count, day) => sample(count, day));
+    const rows = page.locator('#points tr');
+    const undo = page.getByRole('button', { name: '撤销移除' });
+    const chart = page.locator('#trend-chart');
+    const paper = page.locator('#trend-print-chart');
+    const chartsCleared = () => page.locator('#timeline canvas').evaluateAll((charts) =>
+      charts.every((canvas) => canvas.hidden && !canvas.width && !canvas.hasAttribute('aria-label')));
+    const overview = () => page.locator('#overview dd').allTextContents();
+    const values = () => page.locator('#points .value').allTextContents();
+    const deltas = () => page.locator('#points .delta').allTextContents();
+    const importFiles = async (files) => {
+      await page.setInputFiles('#files', files);
+      await page.waitForSelector('#timeline:not([inert]):visible, #error:not(:empty)');
+    };
+    await importFiles([batch[0]]);
+    check('摘要趋势：首批至少两份，文件控件随即清空', await page.isVisible('#error') &&
+      await page.isHidden('#timeline') && !await page.inputValue('#files'));
+    await importFiles(Array(31).fill(batch[0]));
+    check('摘要趋势：拒绝超过 30 份的批次', await page.isVisible('#error') && !await rows.count());
+    await importFiles([batch[0], file('x'.repeat(SUMMARY_MAX_BYTES + 1))]);
+    check('摘要趋势：拒绝超过 32 KiB 的文件', (await page.innerText('#error')).includes('32 KiB') && !await rows.count());
+
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.press('#btn-pick', 'Enter')]);
+    await chooser.setFiles([...batch].reverse());
+    await rows.nth(batch.length - 1).waitFor();
+    const warning = await page.innerText('#warnings');
+    check('摘要趋势：按导出时间排序，计算相邻和首末差值，显示阈值及完整性提示',
+      (await values()).join() === amounts.join() && (await deltas()).join() === '—,+27,-12,+25,+15,-16,+23,+12' &&
+      (await overview()).join() === '94,+74,20,94,8 份,0 份' && warning.includes('最低置信度不同') && warning.includes('不完整'));
+    check('摘要趋势：键盘导入后焦点回到追加按钮', await page.evaluate(() => document.activeElement.id === 'btn-pick'));
+    await page.setViewportSize({ width: 980, height: 1080 });
+    check('摘要趋势：折线图关联明细表并提供可读的指标和峰值',
+      await page.getByRole('img', { name: /发现总数.*最高 94/ }).isVisible() && await chart.getAttribute('aria-details') === 'results');
+    await captureTimeline(page, path.join(shots, 'trends.png'));
+    const full = exportJSON({ pageUrl: 'https://private-route-marker.test' });
+    await importFiles([batch[0], file(full)]);
+    check('摘要趋势：混有完整报告时拒绝整批追加，保留有效时间线',
+      await page.isVisible('#error') && (await values()).join() === amounts.join() && protectedText(await page.content()));
+    await page.click('#btn-clear');
+    await importFiles(batch);
+    check('摘要趋势：各组指标均可切换，统计值对应当前指标', await page.locator('#metric').evaluate((select) => {
+      const expected = { 'counts.total': 94, 'counts.api': 94, 'confidence.high': 94, 'files.total': 1, 'files.ok': 1 };
+      return select.options.length === 21 && [...select.options].every((option) => {
+        select.value = option.value;
+        select.dispatchEvent(new Event('change'));
+        return document.getElementById('metric-title').textContent === option.textContent &&
+          document.querySelector('#points tr:last-child .value').textContent === String(expected[option.value] ?? 0);
+      });
+    }));
+    await page.press('#metric', 'i');
+    check('摘要趋势：键盘切换指标同步更新区间统计并保留焦点',
+      await page.inputValue('#metric') === 'counts.ip' && (await overview()).join() === '0,0,0,0,8 份,0 份' &&
+      await page.evaluate(() => document.activeElement.id === 'metric'));
+    await page.selectOption('#metric', 'losses.droppedFiles');
+    check('摘要趋势：旧版缺失值与前后差值均未知，零计数保留',
+      (await overview()).join() === '0,0,0,3,7 份,1 份' &&
+      (await values()).slice(0, 4).join() === '0,3,—,0' && (await deltas()).slice(0, 5).join() === '—,+3,—,—,0' &&
+      (await page.innerText('#warnings')).includes('缺少此指标') && await page.locator('#points meter').count() === 7);
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.waitForFunction(() => {
+      const canvas = document.getElementById('trend-chart');
+      return canvas.width === Math.round(canvas.getBoundingClientRect().width * devicePixelRatio);
+    });
+    check('摘要趋势：折线图随指标和视口更新，旧版缺失项不计入已知值',
+      await page.getByRole('img', { name: /丢弃文件.*7 个已知值.*最高 3/ }).isVisible());
+    check('摘要趋势：320px 深色布局无横向滚动', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await captureTimeline(page, path.join(shots, 'trends-dark.png'));
+    await page.evaluate(() => {
+      window.printCalls = 0;
+      window.print = () => { window.printCalls++; };
+    });
+    await page.press('#btn-print', 'Enter');
+    // 从窄屏深色页面直接打印，提前切换媒体会掩盖第一次打印来不及重绘的问题。
+    const pdf = await page.pdf({ format: 'A4' });
+    const width = await paper.evaluate((canvas) => canvas.width);
+    check('摘要趋势：首次打印嵌入高分辨率图，返回窄屏时仅显示深色屏幕图',
+      width >= 1400 && pdf.includes('/Width ' + width) && await paper.isHidden() && await chart.isVisible() &&
+      await chart.evaluate((canvas) => getComputedStyle(canvas).colorScheme === 'dark' &&
+        canvas.getContext('2d').strokeStyle === getComputedStyle(canvas).getPropertyValue('--accent').trim()));
+    await page.emulateMedia({ media: 'print' });
+    const printed = await page.innerText('body');
+    check('摘要趋势：键盘打印沿用所选指标，PDF 保留时间线和提示并隐藏控件',
+      await page.evaluate(() => window.printCalls === 1 && getComputedStyle(document.body).colorScheme === 'light') &&
+      pdf.subarray(0, 5).toString() === '%PDF-' && printed.includes('丢弃文件') && printed.includes('缺少此指标') &&
+      printed.includes('最小值') && printed.includes('最大值') && printed.includes('7 份') &&
+      protectedText(printed) && !await page.locator('button:visible, select:visible, a:visible').count());
+    check('摘要趋势：打印图与明细等宽，沿用当前指标及已知数量并独立于屏幕配色',
+      await chart.isHidden() && await paper.isVisible() && (await paper.getAttribute('aria-label')).includes('7 个已知值，最高 3') &&
+      await paper.evaluate((canvas) => canvas.clientWidth === document.getElementById('results').clientWidth &&
+        canvas.getContext('2d').strokeStyle === getComputedStyle(document.body).getPropertyValue('--accent').trim()));
+    await page.emulateMedia({ media: 'screen' });
+    await page.press('#btn-range', 'Enter');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('3');
+    check('摘要趋势：键盘展开范围并选择起点，末份起点和逆序终点不可选',
+      await page.getAttribute('#btn-range', 'aria-expanded') === 'true' && await page.inputValue('#range-start') === '3' &&
+      await page.locator('#range-start option:disabled').count() === 1 &&
+      await page.locator('#range-end option:disabled').count() === 3);
+    await page.selectOption('#range-end', '6');
+    check('摘要趋势：区间内缺失的首份保持未知，独立重算提示、统计、图表及相邻差值',
+      (await overview()).join() === '0,—,0,0,3 份,1 份' && (await deltas()).join() === '—,—,0,0' &&
+      !(await page.innerText('#warnings')).includes('最低置信度不同') &&
+      await page.getByRole('img', { name: /丢弃文件.*3 个已知值.*最高 0/ }).isVisible());
+    await page.focus('#metric');
+    await page.selectOption('#metric', 'counts.total');
+    check('摘要趋势：切换指标保留所选范围，320px 下完整显示分区',
+      (await values()).join() === '35,60,75,59' && (await deltas()).join() === '—,+25,+15,-16' &&
+      (await overview()).join() === '59,+24,35,75,4 份,0 份' && await page.evaluate(() =>
+        document.documentElement.scrollWidth <= innerWidth && document.activeElement.id === 'metric'));
+    await page.press('#btn-range', 'Enter');
+    await importFiles([file(full)]);
+    check('摘要趋势：折叠面板及无效追加保留筛选，并标明实际下载范围',
+      await page.isHidden('#range-panel') && await page.isVisible('#error') && await rows.count() === 4 &&
+      (await page.innerText('#range-note')).includes('第 3 至 6 份'));
+    const collection = parseSummaryFile(await downloadText(page, '#btn-collection'));
+    const csv = (await downloadText(page, '#btn-csv')).trim().split('\r\n').slice(1);
+    check('摘要趋势：CSV 和匿名合集只含范围内的有序记录',
+      collection?.map((item) => item.counts.api).join() === '35,60,75,59' && csv.length === 4 &&
+      csv.every((row, i) => row.split(',')[0] === collection[i].exportedAt && Number(row.split(',')[3]) === collection[i].counts.api));
+    await page.emulateMedia({ media: 'print' });
+    check('摘要趋势：打印仅包含所选记录并隐藏范围控件',
+      await page.locator('#points tr:visible').count() === 4 && (await values()).join() === '35,60,75,59' &&
+      await paper.isVisible() && (await paper.getAttribute('aria-label')).includes('4 个已知值，最高 75') &&
+      await page.isHidden('#range-note') && await page.isHidden('#btn-range'));
+    await page.emulateMedia({ media: 'screen' });
+    await page.press('#btn-range', 'Enter');
+    await page.press('#btn-range-clear', 'Enter');
+    check('摘要趋势：显示全部后恢复完整序列并聚焦起点', (await values()).join() === amounts.join() &&
+      await page.isDisabled('#btn-range-clear') && await page.evaluate(() => document.activeElement.id === 'range-start'));
+    await page.selectOption('#metric', 'losses.droppedFiles');
+    await page.selectOption('#range-start', '3');
+    await rows.first().getByRole('button').press('Enter');
+    check('摘要趋势：移除旧版摘要后重算相邻差值并保留键盘焦点',
+      await rows.count() === 7 && (await deltas())[2] === '-3' && (await overview()).join() === '0,0,0,3,7 份,0 份' &&
+      (await page.innerText('#feedback')).includes('恢复全部时间范围') &&
+      await rows.nth(2).getByRole('button').evaluate((el) => document.activeElement === el));
+    check('摘要趋势：窄屏显示撤销入口和已移除的序号，操作栏不遮挡焦点', await undo.isVisible() &&
+      (await page.innerText('#removed-summary')).includes('第 3 份') && await page.evaluate(() => {
+        const bar = document.getElementById('undo-removal').getBoundingClientRect();
+        return document.documentElement.scrollWidth <= innerWidth && document.activeElement.getBoundingClientRect().bottom <= bar.top;
+      }));
+    await page.emulateMedia({ media: 'print' });
+    check('摘要趋势：打印排除撤销操作和已移除记录', await page.isHidden('#undo-removal') &&
+      await page.locator('#points tr:visible').count() === 7 && !(await page.innerText('body')).includes('已移除'));
+    await page.emulateMedia({ media: 'screen' });
+    await importFiles([file(full)]);
+    check('摘要趋势：追加失败仍可撤销', await page.isVisible('#error') && await undo.isEnabled());
+    await undo.press('Enter');
+    check('摘要趋势：键盘撤销恢复原区间、缺失值及行焦点', await undo.isHidden() && await page.isHidden('#error') &&
+      await page.inputValue('#range-start') === '3' && await page.inputValue('#range-end') === '8' &&
+      (await values()).join() === '—,0,0,0,0,0' && (await page.innerText('#feedback')).includes('已恢复第 3 份') &&
+      await rows.first().getByRole('button').evaluate((el) => document.activeElement === el));
+    await rows.first().getByRole('button').press('Enter');
+    await page.selectOption('#range-end', '3');
+    await importFiles([batch[2]]);
+    check('摘要趋势：成功追加后明确恢复全部时间范围', await rows.count() === 8 &&
+      await undo.isHidden() && await page.isDisabled('#btn-range-clear') && (await page.innerText('#feedback')).includes('恢复全部时间范围'));
+    await page.click('#btn-clear');
+    await importFiles([sample(4, 6, 900), sample(2, 6, 7), sample(1, 6)]);
+    await page.press('#btn-range', 'Enter');
+    const times = await page.locator('#points time').allTextContents();
+    const options = await page.locator('#range-start option').allTextContents();
+    check('摘要趋势：同一秒按毫秒排序，时间与下拉选项保留本地 UTC 偏移',
+      (await values()).join() === '1,2,4' && !times[0].includes('.000') && times[1].includes('.007') &&
+      times[2].includes('.900') && times.every((time, i) => / UTC[+-]\d{2}:\d{2}$/.test(time) && options[i].endsWith(time)) &&
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.emulateMedia({ media: 'print' });
+    check('摘要趋势：打印保留同秒内不同时间和 UTC 偏移',
+      (await page.locator('#points time:visible').allTextContents()).join() === times.join());
+    await page.emulateMedia({ media: 'screen' });
+    await page.click('#btn-clear');
+    await importFiles([batch[2], batch[2]]);
+    await page.selectOption('#metric', 'losses.droppedFiles');
+    check('摘要趋势：全部未知时隐藏折线图，极值及差值均保留空缺',
+      await chartsCleared() && await page.isHidden('#btn-range') &&
+      (await values()).join() === '—,—' && (await overview()).join() === '—,—,—,—,0 份,2 份');
+    await page.selectOption('#metric', 'counts.ip');
+    check('摘要趋势：同一时刻的零值保留', await chart.isVisible() &&
+      (await chart.getAttribute('aria-label')).includes('最高 0') && (await values()).join() === '0,0' &&
+      (await overview()).join() === '0,0,0,0,2 份,0 份');
+    await page.emulateMedia({ media: 'print' });
+    check('摘要趋势：同一时刻的零值可打印，使用紧凑的零基线图',
+      await paper.isVisible() && await paper.evaluate((canvas) => canvas.width > canvas.height * 10));
+    await page.emulateMedia({ media: 'screen' });
+    await importFiles([sample(42, 2)]);
+    await page.press('#btn-range', 'Enter');
+    await page.selectOption('#range-start', '2');
+    await page.selectOption('#metric', 'counts.total');
+    check('摘要趋势：同一时刻的记录按原序号选取和标注',
+      (await values()).join() === '35,42' && (await page.locator('#points .ordinal').allTextContents()).join() === '2 · ,3 · ' &&
+      await page.locator('#range-start option').evaluateAll((options) => new Set(options.map((o) => o.text)).size === 3));
+    await rows.first().getByRole('button').press('Enter');
+    await page.keyboard.press('Control+z');
+    check('摘要趋势：快捷键按原序号插回同一时刻的记录，恢复折叠前的范围控件',
+      (await values()).join() === '35,42' && await page.isVisible('#range-panel') &&
+      await page.inputValue('#range-start') === '2' && await undo.isHidden());
+    await rows.last().getByRole('button').press('Enter');
+    await page.click('#btn-clear');
+    await page.keyboard.press('Control+z');
+    check('摘要趋势：清空后画布和标签均已擦除，旧记录无法撤销',
+      await undo.isHidden() && !await rows.count() && !await page.textContent('#removed-summary') &&
+      await page.locator('#range-panel option').count() === 0 && !await page.textContent('#range-note') &&
+      await chartsCleared());
+    await importFiles(batch.slice(0, 2));
+    await rows.first().getByRole('button').click();
+    check('摘要趋势：仅剩一份时保留计数并隐藏折线图及区间统计',
+      await rows.count() === 1 && await chartsCleared() && !(await overview()).length);
+    await page.emulateMedia({ media: 'print' });
+    check('摘要趋势：移除到单份时停用打印，直接打印也隐藏内容',
+      await page.isDisabled('#btn-print') && await page.isHidden('body'));
+    await page.emulateMedia({ media: 'screen' });
+    await rows.first().getByRole('button').press('Enter');
+    check('摘要趋势：移除最后一份聚焦撤销按钮，仍可主动清空', await page.isHidden('#timeline') &&
+      await page.isEnabled('#btn-clear') && await undo.evaluate((el) => document.activeElement === el));
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Meta+z');
+    check('摘要趋势：连续移除只允许撤销一次', (await values()).join() === '47' && await undo.isHidden() &&
+      await rows.first().getByRole('button').evaluate((el) => document.activeElement === el));
+    await page.waitForSelector('#btn-pick:visible');
+    const [append] = await Promise.all([page.waitForEvent('filechooser'), page.press('#btn-pick', 'Enter')]);
+    await append.setFiles(Array.from({ length: 29 }, (_, i) => sample(i === 28 ? Number.MAX_SAFE_INTEGER : i + 1, i + 2)));
+    await rows.nth(29).waitFor();
+    check('摘要趋势：追加至 30 份时停用导入，焦点转向指标选择', await rows.count() === 30 &&
+      await page.isDisabled('#btn-pick') && await page.evaluate(() => document.activeElement.id === 'metric'));
+    check('摘要趋势：320px 下完整显示最大安全整数及差值', (await values()).at(-1) === String(Number.MAX_SAFE_INTEGER) &&
+      (await deltas()).at(-1) === '+' + (Number.MAX_SAFE_INTEGER - 28) && await page.evaluate(() =>
+        document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll('#points tr:last-child :is(.value, .delta)')].every((el) => el.scrollWidth <= el.clientWidth)));
+    await page.emulateMedia({ media: null });
+    const multiPage = (await page.pdf({ format: 'A4' })).toString('latin1');
+    check('摘要趋势：30 份记录跨页打印，图表和最大安全整数峰值同步更新',
+      multiPage.match(/\/Type\s*\/Page\b/g)?.length > 1 && multiPage.includes('/Width ' + width) &&
+      (await paper.getAttribute('aria-label')).includes('最高 ' + Number.MAX_SAFE_INTEGER));
+    await page.click('#btn-clear');
+    check('摘要趋势：清空后移除记录并归还焦点', !await rows.count() && await page.isEnabled('#btn-pick') &&
+      await page.evaluate(() => document.activeElement.id === 'btn-pick'));
+
+    // 阻塞第一份的读取，确认用户清空后，迟到的整批结果不会重新显示。
+    await page.evaluate(() => {
+      const read = Blob.prototype.arrayBuffer;
+      Blob.prototype.arrayBuffer = async function () {
+        Blob.prototype.arrayBuffer = read;
+        await new Promise((resolve) => { window.finishRead = resolve; });
+        return read.call(this);
+      };
+    });
+    await page.setInputFiles('#files', batch.slice(0, 2));
+    await page.click('#btn-clear');
+    await page.evaluate(() => window.finishRead());
+    await importFiles(batch.slice(3, 5));
+    check('摘要趋势：取消读取后只保留最新批次', (await values()).join() === '60,75');
+    await rows.last().getByRole('button').press('Enter');
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    await page.press('#btn-pick', 'Control+z');
+    check('摘要趋势：离开清空、处理全程无网络访问，页面和日志省略文件名与来源',
+      !await rows.count() && await undo.isHidden() && await page.isHidden('#timeline') && !requests.length && !logs.length &&
+      protectedText(await page.content() + page.url()) && await page.getAttribute('#btn-sessions', 'href') === '../sessions/sessions.html');
+  } finally {
+    await page.close();
+  }
+}

@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { exportSummary } from '../../src/core/export.js';
+import { compareSummaries, parseSummary } from '../../src/core/summary.js';
+import { appendSummaries } from '../../src/core/trends.js';
+import { exportComparisonCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
+
+const first = exportSummary({
+  findings: [
+    { category: 'api', value: '/private-marker', confidence: 'high' },
+    { category: 'url', value: 'https://private-marker.test', confidence: 'medium' },
+  ],
+  files: [{ status: 'ok', truncated: true }, { status: 'skipped' }],
+  stats: { droppedFiles: 1, droppedFindings: 3 },
+  frozen: true, slim: true,
+}, { now: new Date('2026-01-01T10:20:30Z') });
+const second = exportSummary({}, { minConfidence: 'high', now: new Date('2026-01-02T10:20:30Z') });
+const [a, b] = appendSummaries([], [second, first]);
+
+function rows(csv) {
+  assert.ok(csv.startsWith('\uFEFF') && csv.endsWith('\r\n'));
+  assert.doesNotMatch(csv.replaceAll('\r\n', ''), /[\r\n]/);
+  assert.doesNotMatch(csv, /private-marker|https:|sources/);
+  const table = csv.slice(1, -2).split('\r\n').map((line) => line.split(','));
+  for (const row of table) assert.equal(row.length, table[0].length);
+  return table;
+}
+
+test('对比 CSV 与界面四组指标同序，交换 A 和 B 后所有差值反向', () => {
+  const table = rows(exportComparisonCSV(a, b));
+  assert.deepEqual(table.slice(0, 4), [
+    ['分组', '指标', '基准 A', '对比 B', '差值（B−A）'],
+    ['摘要', '导出时间（UTC）', a.exportedAt, b.exportedAt, ''],
+    ['摘要', '最低置信度', '低', '高', ''],
+    ['摘要', '报告状态', '不完整 · 只读 · 已精简', '完整', ''],
+  ]);
+  const diff = compareSummaries(a, b);
+  const metrics = [diff.counts, diff.files, diff.confidence, diff.losses].flatMap(Object.values);
+  const reverse = rows(exportComparisonCSV(b, a));
+  assert.equal(table.length, metrics.length + 4);
+  for (const [index, { a, b, delta }] of metrics.entries()) {
+    assert.deepEqual(table[index + 4].slice(2), [a, b, delta].map(String));
+    assert.deepEqual(reverse[index + 4].slice(2), [b, a, -delta].map(String));
+  }
+});
+
+test('趋势 CSV 保留时间顺序、同一时刻的重复项与完整数值列', () => {
+  const [headers, left, duplicate, right] = rows(exportTrendsCSV(appendSummaries([], [second, first, first])));
+  assert.equal(new Set(headers).size, headers.length);
+  assert.deepEqual(headers.slice(0, 4), ['导出时间（UTC）', '最低置信度', '报告状态', '发现总数']);
+  assert.deepEqual(left, duplicate);
+  assert.deepEqual([left[0], right[0]], [a.exportedAt, b.exportedAt]);
+  assert.ok(right.slice(3).every((value) => value === '0'));
+  const item = Object.fromEntries(headers.map((header, i) => [header, left[i]]));
+  assert.equal(item['发现总数'], '2');
+  assert.equal(item['文件总数'], '2');
+  for (const key of ['接口', 'URL', '文件状态 · 跳过', '高置信度发现', '中置信度发现', '截断文件', '丢弃文件']) {
+    assert.equal(item[key], '1');
+  }
+  assert.equal(item['丢弃发现'], '3');
+});
+
+test('旧版摘要只留空未知计数及相应差值，保留已知的零', () => {
+  const { version, frozen, slim, truncatedFiles, ...legacy } = b;
+  const original = parseSummary(JSON.stringify(legacy));
+  const converted = { ...original, version: 0, incomplete: true, droppedFiles: null, droppedFindings: null };
+  const compare = rows(exportComparisonCSV(original, converted));
+  assert.deepEqual(compare[3], ['摘要', '报告状态', '完整 · 旧版', '完整性未知 · 旧版', '']);
+  assert.deepEqual(compare.at(-3), ['截断与丢弃', '截断文件', '', '', '']);
+  assert.deepEqual(compare.at(-2), ['截断与丢弃', '丢弃文件', '0', '', '']);
+  const failed = { ...converted, files: { ...converted.files, error: 1 } };
+  const [, left, right, last] = rows(exportTrendsCSV([original, converted, failed]));
+  assert.deepEqual([left[2], right[2], last[2]], ['完整 · 旧版', '完整性未知 · 旧版', '不完整 · 旧版']);
+  assert.deepEqual(left.slice(-3), ['', '0', '0']);
+  assert.deepEqual(right.slice(-3), ['', '', '']);
+});
+
+test('固定列排除外部文本，扩展年份和非数值不会变成公式', () => {
+  const marker = '=private-marker,\r\n@private-marker';
+  const invalid = {
+    ...a, exportedAt: marker, minConfidence: marker, page: { url: marker },
+    counts: { ...a.counts, api: marker, [marker]: 4 }, droppedFiles: marker,
+  };
+  const future = { ...a, exportedAt: '+010000-01-01T00:00:00.000Z' };
+  const past = { ...b, exportedAt: '-000001-01-01T00:00:00.000Z' };
+  for (const csv of [exportComparisonCSV(invalid, future), exportTrendsCSV([invalid, future, past])]) {
+    for (const cell of rows(csv).flat()) assert.doesNotMatch(cell, /^[=+@\t]|^-(?!\d+$)/);
+    assert.ok(csv.includes('UTC ' + future.exportedAt));
+  }
+});

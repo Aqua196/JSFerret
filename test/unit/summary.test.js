@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { exportJSON, exportSummary } from '../../src/core/export.js';
+import {
+  compareSummaries, exportSummaryCollection, MAX_SUMMARIES, parseSummary, parseSummaryFile, summaryCompleteness, SUMMARY_MAX_BYTES,
+} from '../../src/core/summary.js';
+import { appendSummaries } from '../../src/core/trends.js';
+
+const now = new Date('2026-01-02T03:04:05.000Z');
+const sample = {
+  findings: [
+    { category: 'api', value: '/one', confidence: 'high' },
+    { category: 'domain', value: 'page.test', confidence: 'low' },
+  ],
+  files: [{ url: 'https://page.test/file.js', status: 'ok' }],
+};
+const text = exportSummary(sample, { now });
+const valid = JSON.parse(text);
+
+test('合集兼容各版本摘要，保留同一时刻的原始顺序和旧版未知值', () => {
+  const { version, frozen, slim, truncatedFiles, ...original } = valid;
+  const legacy = parseSummary(JSON.stringify(original));
+  const converted = { ...legacy, version: 0, incomplete: true, droppedFiles: null, droppedFindings: null };
+  const items = [converted, valid, legacy];
+  const collection = exportSummaryCollection(items);
+  assert.deepEqual(parseSummaryFile(collection), items);
+  assert.deepEqual(parseSummaryFile(text), [valid]);
+  assert.equal(parseSummary(collection), null);
+  assert.deepEqual(appendSummaries([], [collection]), items);
+  assert.deepEqual(appendSummaries([], [text, collection]), [valid, ...items]);
+  assert.deepEqual(appendSummaries([converted], [collection]), [converted, ...items]);
+  assert.deepEqual(JSON.parse(collection).summaries.at(-1), original);
+});
+
+test('合集拒绝正文、未知字段、嵌套、非法头部和混合无效条目', () => {
+  const current = JSON.parse(exportSummaryCollection([valid, valid]));
+  for (const patch of [
+    { tool: 'other' }, { format: 'other' }, { version: '1' }, { page: {} },
+    { summaries: null }, { summaries: [] }, { summaries: [valid] },
+    { summaries: [valid, { ...valid, host: 'private-marker' }] },
+    { summaries: [valid, current] }, { summaries: [valid, JSON.parse(exportJSON(sample))] },
+  ]) {
+    const corrupt = JSON.stringify({ ...current, ...patch });
+    assert.equal(parseSummaryFile(corrupt), null);
+    assert.equal(appendSummaries([], [text, corrupt]), null);
+  }
+  assert.equal(exportSummaryCollection([{ ...valid, page: { url: 'private-marker' } }, valid]), null);
+  assert.equal(exportSummaryCollection([valid]), null);
+  assert.equal(exportSummaryCollection(null), null);
+});
+
+test('合集按展开后的条数和实际文件大小设限，最大计数的 30 项可再次导入', () => {
+  const maximum = {
+    ...valid, incomplete: true, droppedFindings: Number.MAX_SAFE_INTEGER,
+    droppedFiles: Number.MAX_SAFE_INTEGER, exportedAt: '+010000-01-01T00:00:00.000Z',
+  };
+  const full = Array(MAX_SUMMARIES).fill(maximum);
+  const collection = exportSummaryCollection(full);
+  assert.ok(Buffer.byteLength(collection) <= SUMMARY_MAX_BYTES);
+  assert.deepEqual(appendSummaries([], [collection]), full);
+  assert.equal(appendSummaries([], [text, collection]), null);
+  assert.equal(appendSummaries([valid], [collection]), null);
+  assert.equal(exportSummaryCollection([...full, valid]), null);
+  assert.equal(parseSummaryFile(collection.padEnd(SUMMARY_MAX_BYTES + 1)), null);
+  assert.deepEqual(parseSummaryFile(collection.padEnd(SUMMARY_MAX_BYTES)), full);
+});
+
+test('接受本扩展的当前与旧版匿名摘要，未知截断数量不产生差值', () => {
+  assert.equal(valid.version, 1);
+  assert.deepEqual(parseSummary(text), valid);
+  const old = JSON.parse(text);
+  delete old.version;
+  assert.deepEqual(parseSummary(JSON.stringify(old)), valid);
+  delete old.frozen;
+  delete old.slim;
+  delete old.truncatedFiles;
+  const legacy = parseSummary(JSON.stringify(old));
+  assert.equal(legacy.frozen, null);
+  assert.equal(legacy.slim, null);
+  assert.equal(legacy.truncatedFiles, null);
+  assert.equal(summaryCompleteness(legacy), 'complete');
+  assert.equal(summaryCompleteness({ ...legacy, incomplete: true }), 'incomplete');
+  const result = compareSummaries(legacy, valid);
+  assert.deepEqual(result.losses.truncatedFiles, { a: null, b: 0, delta: null });
+  assert.equal(result.counts.total.delta, 0);
+  assert.equal(result.thresholdMismatch, false);
+  assert.equal(result.incomplete, false);
+  assert.equal(result.unknownCompleteness, false);
+});
+
+test('由旧版完整报告生成的摘要仅在有文件未成功处理时判定为不完整', () => {
+  const converted = {
+    ...valid, version: 0, incomplete: true, frozen: null, slim: null,
+    truncatedFiles: null, droppedFiles: null, droppedFindings: null,
+  };
+  for (const files of [{ ok: 0 }, { ok: 1 }, { ok: 0, cached: 3 }]) {
+    const item = parseSummary(JSON.stringify({ ...converted, files: { ...converted.files, ...files } }));
+    assert.equal(item.incomplete, true);
+    assert.equal(summaryCompleteness(item), 'unknown');
+    const diff = compareSummaries(valid, item);
+    assert.equal(diff.incomplete, false);
+    assert.equal(diff.unknownCompleteness, true);
+  }
+  for (const status of ['queued', 'running', 'skipped', 'blocked', 'error']) {
+    const item = parseSummary(JSON.stringify({
+      ...converted, files: { ...converted.files, [status]: 1 },
+    }));
+    assert.equal(summaryCompleteness(item), 'incomplete');
+    const mixed = compareSummaries(item, converted);
+    assert.equal(mixed.incomplete, true);
+    assert.equal(mixed.unknownCompleteness, true);
+    assert.equal(compareSummaries(item, valid).unknownCompleteness, false);
+  }
+});
+
+test('拒绝越界、错误格式、完整报告、偏好设置和多余字段', () => {
+  assert.deepEqual(parseSummary(text.padEnd(SUMMARY_MAX_BYTES)), valid);
+  for (const input of [
+    text.padEnd(SUMMARY_MAX_BYTES + 1), null, valid, 'null', '[]', '{', 'alert(1)',
+    exportJSON(sample), '{"settings":{"enabled":true}}', text + text,
+    '{"__proto__":{},' + text.slice(1),
+  ]) assert.equal(parseSummary(input), null);
+  for (const patch of [
+    { tool: 'other' }, { format: 'report' }, { version: '1' }, { version: 2 }, { version: null },
+    { exportedAt: '2026-02-30T03:04:05.000Z' }, { exportedAt: 0 }, { minConfidence: 'constructor' },
+    { frozen: 0 }, { slim: null }, { incomplete: 'false' }, { truncatedFiles: undefined },
+    { page: {} }, { counts: { ...valid.counts, path: '/ignored' } },
+    { confidence: { ...valid.confidence, other: 0 } }, { files: { ...valid.files, status: 'error' } },
+    { files: [] }, { counts: null }, { version: undefined, frozen: undefined },
+  ]) assert.equal(parseSummary(JSON.stringify({ ...valid, ...patch })), null);
+});
+
+test('拒绝非法数字、求和溢出、分类和置信度不一致、矛盾的完成状态', () => {
+  for (const count of [-1, 1.1, '2', true, null, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const group of ['confidence', 'counts', 'files']) {
+      const invalid = JSON.parse(text);
+      invalid[group][Object.keys(invalid[group])[0]] = count;
+      assert.equal(parseSummary(JSON.stringify(invalid)), null);
+    }
+    assert.equal(parseSummary(JSON.stringify({ ...valid, incomplete: true, droppedFiles: count })), null);
+  }
+  for (const patch of [
+    { files: { ...valid.files, cached: Number.MAX_SAFE_INTEGER } },
+    { counts: { ...valid.counts, api: 4 } }, { minConfidence: 'medium' },
+    { incomplete: true, truncatedFiles: 2 }, { truncatedFiles: 1 }, { slim: true },
+    { droppedFindings: 1 }, { files: { ...valid.files, queued: 1 } },
+  ]) assert.equal(parseSummary(JSON.stringify({ ...valid, ...patch })), null);
+});
+
+test('按 B 减 A 比较，交换时差值反向，截断文件不重复计数', () => {
+  const second = parseSummary(exportSummary({
+    ...sample,
+    files: [
+      { url: 'a', status: 'cached', truncated: true },
+      { url: 'b', status: 'blocked' },
+    ],
+    stats: { droppedFindings: 4, droppedFiles: 1 },
+  }, { now, minConfidence: 'high' }));
+  const result = compareSummaries(valid, second);
+  assert.equal(result.thresholdMismatch, true);
+  assert.equal(result.incomplete, true);
+  assert.deepEqual(result.counts.total, { a: 2, b: 1, delta: -1 });
+  assert.equal(result.counts.domain.delta, -1);
+  assert.equal(result.confidence.low.delta, -1);
+  assert.equal(result.files.total.delta, 1);
+  assert.equal(result.files.ok.delta, -1);
+  assert.equal(result.files.cached.delta, 1);
+  assert.equal(result.losses.truncatedFiles.delta, 1);
+  assert.equal(result.losses.droppedFiles.delta, 1);
+  assert.equal(result.losses.droppedFindings.delta, 4);
+  assert.deepEqual(compareSummaries(second, valid).counts.total, { a: 1, b: 2, delta: 1 });
+});

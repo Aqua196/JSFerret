@@ -1,0 +1,156 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { parseSummary } from '../../src/core/summary.js';
+import { MSG } from '../../src/shared/messages.js';
+
+const toggle = '#btn-stats-only';
+const key = 'jsferret.statsOnly';
+const anonymous = (text) => !/localhost|private-display-marker|\/api\//i.test(text);
+
+async function concealed(page) {
+  return anonymous(await page.content()) && await page.evaluate(() =>
+    !document.querySelector('.row, #tabs button, #notice button') &&
+    !document.getElementById('site-host').title && !document.getElementById('site-host').textContent &&
+    !document.getElementById('search').value && !document.getElementById('export-base').value &&
+    document.getElementById('btn-copy').disabled && document.getElementById('btn-export').disabled &&
+    document.getElementById('export-menu').hidden && document.getElementById('btn-rescan').hidden);
+}
+
+// 只替换当前测试窗口的回复，避免修改共用的授权设置和原标签页。
+async function checkRevalidation(page, tabId, check) {
+  await page.evaluate((type) => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = async (message) => {
+      if (message.type !== type) return send(message);
+      const reply = await send(message);
+      return new Promise((resolve) => { window.finishVerification = () => resolve(reply); });
+    };
+  }, MSG.VERIFY_REPORT);
+  await page.press(toggle, 'Enter');
+  await page.waitForFunction(() => !!window.finishVerification);
+  check('仅显示统计：恢复明细前重新核验，等待期间不显示旧站点及详情',
+    await page.isHidden('#statistics') && !await page.locator('.row').count() &&
+    anonymous(await page.content()) && !await page.inputValue('#export-base'));
+  await page.evaluate(({ type, tabId }) => {
+    chrome.webNavigation.getFrame = async () => ({
+      documentId: 'new-document', documentLifecycle: 'active', url: 'about:blank',
+    });
+    const channel = new BroadcastChannel(type);
+    channel.postMessage(tabId);
+    channel.close();
+  }, { type: MSG.TAB_NAVIGATED, tabId });
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('HTTP'));
+  await page.evaluate(() => window.finishVerification());
+  check('仅显示统计：换页后迟到的核验回复无法重新显示旧报告',
+    await page.isHidden('#list') && !await page.locator('.row').count() &&
+    anonymous(await page.content()) && await page.isDisabled('#btn-export'));
+
+  await page.press(toggle, 'Enter');
+  await page.reload();
+  await page.waitForSelector('#statistics');
+  await page.evaluate(() => {
+    chrome.storage.local.get = async () => ({ settings: { enabled: false } });
+  });
+  await page.press(toggle, 'Enter');
+  await page.waitForFunction(() => document.getElementById('notice').textContent.includes('已停用'));
+  check('仅显示统计：撤权后退出统计模式不恢复原报告',
+    await page.isHidden('#list') && !await page.locator('.row').count() && await page.isDisabled('#btn-export') &&
+    !await page.inputValue('#export-base') && anonymous(await page.content()));
+}
+
+export async function checkPopupPrivacy({ context, extension, tabId, popup, shots, check }) {
+  const url = `${extension}/src/popup/popup.html?tabId=${tabId}`;
+  const original = await popup.evaluate((key) => localStorage.getItem(key), key);
+  const existing = context.pages().filter((p) => p.url() === url);
+  const page = await context.newPage();
+  const reopened = await context.newPage();
+  try {
+    await page.setViewportSize({ width: 780, height: 580 });
+    await page.goto(url);
+    await page.waitForSelector('.row');
+    const counts = await page.locator('#tabs .count').allTextContents();
+    await page.locator('.row-main').first().click();
+    await page.fill('#search', 'private-display-marker');
+    await page.click('#btn-export');
+    await page.fill('#export-base', 'https://private-display-marker.invalid');
+    await popup.focus('#btn-rescan');
+    await page.press(toggle, 'Space');
+    await page.waitForSelector('#statistics');
+    await popup.waitForSelector('#statistics');
+    check('仅显示统计：其他窗口中聚焦的控件隐藏后，焦点回到隐私开关',
+      await popup.evaluate(() => document.activeElement.id === 'btn-stats-only'));
+    check('仅显示统计：清空搜索、导出前缀、站点、明细及辅助标签，其他窗口同步遮蔽',
+      await concealed(page) && await concealed(popup) && await page.getAttribute(toggle, 'aria-pressed') === 'true' &&
+      await page.evaluate(() => document.activeElement.id === 'btn-stats-only'));
+    const shown = await page.locator('.stats-group:first-child dd').allTextContents();
+    check('仅显示统计：分类计数与正常视图一致，停用复制',
+      shown.join() === counts.slice(0, -1).join() &&
+      await page.evaluate(() => !document.dispatchEvent(new Event('copy', { cancelable: true }))));
+    await page.keyboard.press('/');
+    check('仅显示统计：快捷键不会移入隐藏控件', await page.evaluate(() => document.activeElement.id === 'btn-stats-only'));
+    await page.screenshot({ path: path.join(shots, 'popup-statistics.png') });
+    const [file] = await Promise.all([page.waitForEvent('download'), page.press('#btn-summary', 'Enter')]);
+    const text = await readFile(await file.path(), 'utf8');
+    const summary = parseSummary(text);
+    check('仅显示统计：下载的匿名 JSON 与屏幕计数一致，文件名和内容均无站点',
+      summary && anonymous(file.suggestedFilename() + text) && Object.values(summary.counts).join() === shown.join() &&
+      Object.values(summary.files).reduce((sum, value) => sum + value, 0) === Number(counts.at(-1)));
+
+    await reopened.addInitScript(() => {
+      window.detailsShown = false;
+      new MutationObserver(() => {
+        if (document.querySelector('.row, #site-host[title]:not([title=""])') ||
+            document.getElementById('export-base')?.value) window.detailsShown = true;
+      }).observe(document, { childList: true, subtree: true, attributes: true });
+    });
+    await reopened.setViewportSize({ width: 320, height: 540 });
+    await reopened.emulateMedia({ colorScheme: 'dark' });
+    await reopened.goto(url);
+    await reopened.waitForSelector('#statistics');
+    check('仅显示统计：新窗口首次加载没有明细闪回，320 像素宽度下可用',
+      await concealed(reopened) && await reopened.evaluate(() =>
+        !window.detailsShown && document.documentElement.scrollWidth <= innerWidth));
+    await reopened.screenshot({ path: path.join(shots, 'popup-statistics-dark.png') });
+    await checkRevalidation(reopened, tabId, check);
+    check('仅显示统计：其他窗口关闭开关后，共享中的窗口继续隐藏',
+      await page.isVisible('#statistics') && await concealed(page));
+    await page.press(toggle, 'Enter');
+    await page.waitForSelector('.row');
+    await page.focus('#btn-sessions');
+    await reopened.evaluate((key) => {
+      localStorage.setItem(key, '1');
+      localStorage.setItem(key, '0');
+    }, key);
+    await page.waitForSelector('#statistics');
+    check('仅显示统计：其他窗口快速开关仍能遮住已打开的报告',
+      await concealed(page) && await page.isHidden('#btn-sessions') &&
+      await page.evaluate(() => document.activeElement.id === 'btn-stats-only'));
+
+    // 仅在这个窗口模拟清空后的暂停快照，不动后续测试共用的报告。
+    await page.evaluate((type) => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = async (message) => {
+        if (message.type !== type) return send(message);
+        chrome.storage.session.get = async (key) => ({
+          [key]: { tabId: message.tabId, documentId: message.documentId, paused: true, privacyLimited: true },
+        });
+        return { ok: true };
+      };
+    }, MSG.CLEAR);
+    await page.press('#btn-clear', 'Enter');
+    await page.waitForFunction(() => document.getElementById('scope-pill').textContent === '已暂停');
+    check('仅显示统计：清空暂停后移除计数和匿名下载，保留隐私开关',
+      await concealed(page) && !await page.locator('#stats-counts dd').count() && await page.isDisabled('#btn-summary') &&
+      await page.getAttribute(toggle, 'aria-pressed') === 'true');
+  } finally {
+    await Promise.all([page.close(), reopened.close()]);
+    for (const previous of existing) {
+      if (await previous.getAttribute(toggle, 'aria-pressed') === 'true') await previous.press(toggle, 'Enter');
+      await previous.waitForSelector('#btn-export:enabled');
+    }
+    await popup.evaluate(({ key, original }) => {
+      if (original === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, original);
+    }, { key, original });
+  }
+}

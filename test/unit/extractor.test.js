@@ -31,6 +31,17 @@ import("./chunk-abc123.js");
 }();
 `;
 
+test('扩展后台跳过来源片段的生成，同时保留文件和行号', () => {
+  const eng = createEngine({ rules: RULES, filters: FILTERS, snippets: false });
+  const { findings } = eng.analyze(APP, { file: 'app.js' });
+  assert.ok(findings.length);
+  for (const f of findings) {
+    assert.equal(f.sources[0].file, 'app.js');
+    assert.ok(f.sources[0].line > 0);
+    assert.ok(!Object.hasOwn(f.sources[0], 'snippet'));
+  }
+});
+
 test('综合样本：找到应找到的', () => {
   const r = engine().analyze(APP, { file: 'app.js' });
   const f = r.findings;
@@ -102,6 +113,30 @@ test('normalizeEscapes / 行号 / 片段', () => {
   assert.deepEqual([lineOf(0), lineOf(2), lineOf(4)], [1, 2, 3]);
   const s = makeSnippet('x'.repeat(100) + 'KEY' + 'y'.repeat(100), 100, 103);
   assert.ok(s.startsWith('…') && s.endsWith('…') && s.includes('KEY'));
+});
+
+test('Unicode 空匹配跨过完整代理对，每次匹配都受次数和时间限制', () => {
+  const rule = { id: 'empty-test', name: '本地空匹配', category: 'api', pattern: '(?:)', flags: 'u', confidence: 'low' };
+  const eng = createEngine({ rules: [rule] });
+  const sample = '🌲X';
+  const full = eng.analyze(sample, { maxMatchesPerRule: 3 });
+  assert.equal(full.truncated, false);
+  assert.equal(full.findings.length, 0);
+  assert.equal(eng.analyze(sample, { maxMatchesPerRule: 2 }).truncated, true);
+  let time = 0;
+  const short = eng.analyze(sample, { deadline: 3, now: () => ++time });
+  assert.ok(short.truncated);
+});
+
+test('单文件匹配超限或敏感项被丢弃时，向后台传递隐私保护标记', () => {
+  const rule = { id: 'test-label', name: '匿名样本', category: 'pii', pattern: 'sample[0-9]', confidence: 'high' };
+  const eng = createEngine({ rules: [rule] });
+  const sample = 'sample1 sample2';
+  const dropped = eng.analyze(sample, { maxFindings: 1 });
+  assert.equal(dropped.stats.droppedFindings, 1);
+  assert.ok(dropped.privacyLimited && dropped.truncated);
+  const capped = eng.analyze(sample, { maxMatchesPerRule: 1 });
+  assert.ok(capped.privacyLimited && capped.truncated);
 });
 
 test('2MB 压缩代码在 3 秒内完成', () => {
