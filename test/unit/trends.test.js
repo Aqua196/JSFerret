@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
-import { appendSummaries, MAX_TREND_SUMMARIES, summaryTrend, trendRange } from '../../src/core/trends.js';
+import { appendSummaries, MAX_TREND_SUMMARIES, summaryTrend, trendOverview, trendRange } from '../../src/core/trends.js';
 import { SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
 
 function sample(day, count, minConfidence = 'low') {
@@ -87,6 +87,50 @@ test('旧版计数缺失时按已知值求最小和最大，末份缺失时保�
   assert.equal(unknown.unknownCompletenessCount, 2);
   assert.equal(unknown.minimum, null);
   assert.equal(unknown.peak, null);
+});
+
+test('指标概览保留区间中途的波动，排除已知且始终不变的指标', () => {
+  const entries = appendSummaries([], [sample(1, 5), sample(2, 1), sample(3, 5), sample(4, 5)]);
+  const metrics = ['counts.total', 'files.total', 'confidence.high', 'files.error'];
+  const rows = trendOverview(entries, metrics);
+  assert.deepEqual(rows.map((row) => row.metric), ['counts.total', 'confidence.high']);
+  for (const row of rows) {
+    assert.equal(row.changed, true);
+    assert.equal(row.change, 0);
+    assert.equal(row.minimum, 1);
+    assert.equal(row.peak, 5);
+  }
+  assert.deepEqual(trendOverview(trendRange(entries, 2, 3), metrics), []);
+  assert.deepEqual(trendOverview(entries.slice(0, 1), metrics), []);
+  assert.deepEqual(trendOverview([], metrics), []);
+});
+
+test('指标概览将缺失与波动分别标记，单一已知值、全未知和大整数均沿用明细口径', () => {
+  const legacy = JSON.stringify({
+    ...JSON.parse(sample(2, 4)), version: 0, incomplete: true, frozen: null, slim: null,
+    truncatedFiles: null, droppedFiles: null, droppedFindings: null,
+  });
+  const end = JSON.stringify({
+    ...JSON.parse(sample(3, 4)), incomplete: true, droppedFiles: Number.MAX_SAFE_INTEGER,
+  });
+  const entries = appendSummaries([], [sample(1, 4), legacy, end]);
+  const metrics = ['losses.droppedFiles', 'losses.droppedFindings'];
+  const [varied, same] = trendOverview(entries, metrics);
+  assert.equal(varied.changed, true);
+  assert.equal(varied.missingCount, 1);
+  assert.equal(varied.change, Number.MAX_SAFE_INTEGER);
+  assert.equal(same.changed, false);
+  assert.equal(same.minimum, 0);
+  assert.equal(same.missingCount, 1);
+  const [single] = trendOverview(entries.slice(1), metrics);
+  assert.equal(single.changed, false);
+  assert.equal(single.minimum, Number.MAX_SAFE_INTEGER);
+  assert.equal(single.change, null);
+  const [missing] = trendOverview([entries[1], entries[1]], metrics);
+  assert.equal(missing.changed, false);
+  assert.equal(missing.knownCount, 0);
+  assert.equal(missing.missingCount, 2);
+  assert.equal(missing.peak, null);
 });
 
 test('全零、单份和清空状态不产生虚假的增减', () => {

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { parseSummary, parseSummaryFile } from '../../src/core/summary.js';
+import { exportSummaryCollection, parseSummary, parseSummaryFile } from '../../src/core/summary.js';
+import { exportTrendsCSV } from '../../src/shared/report-csv.js';
 
 export async function checkRedaction({ context, popup, report, shots, check, protectedText }) {
   const [page] = await Promise.all([context.waitForEvent('page'), popup.click('#btn-sessions')]);
@@ -22,6 +23,9 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     !document.querySelector('#tables tr') && !document.querySelector('#meta').textContent &&
     !document.querySelector('#print-batch article') && !document.querySelector('#print-all').checked &&
     document.querySelector('#btn-download').disabled && document.querySelector('#btn-print').disabled &&
+    document.querySelector('#btn-csv').disabled && document.querySelector('#btn-trends').hidden &&
+    document.querySelector('#btn-csv').textContent === '下载 CSV' &&
+    document.querySelector('#btn-download').textContent === '下载摘要 JSON' &&
     document.querySelector('#btn-collection').hidden && !document.querySelector('#summary option') &&
     !document.querySelector('#file').value);
   const openTool = async (tool) => {
@@ -61,7 +65,20 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await page.setViewportSize({ width: 980, height: 920 });
 
     await load(saved.text);
-    check('报告脱敏：拒绝重复转入统计摘要，替换时移除上一份报告', await cleared() && await page.isVisible('#error'));
+    const reopened = await save();
+    check('报告预览：单份统计摘要可单独打开、打印和下载', reopened.text === saved.text &&
+      await page.isEnabled('#btn-print') && await page.isHidden('#preview') && safe(await page.content()));
+    const { version, frozen, slim, truncatedFiles, ...early } = saved.summary;
+    await load(JSON.stringify(early));
+    check('报告预览：无版本号摘要保留旧格式和未知计数', (await page.innerText('#warning')).includes('旧版摘要') &&
+      (await save()).summary?.truncatedFiles === null && await page.locator('td').getByText('—').count() === 1);
+    await load(saved.text.padEnd(32769));
+    check('报告预览：摘要超过 32 KiB 时禁止下载', await cleared() && (await page.innerText('#error')).includes('32 KiB'));
+    const full = exportSummaryCollection(Array(30).fill(saved.summary));
+    await page.setInputFiles('#file', [file(full), file(saved.text)]);
+    await page.waitForSelector('#error:not(:empty)');
+    check('报告预览：按合集展开后的总份数检查上限，整批取消',
+      await cleared() && (await page.innerText('#error')).includes('第 2 份文件') && (await page.innerText('#error')).includes('30 份'));
     await load(`{"tool":"JSFerret","page":"${marker}",bad}`);
     check('报告脱敏：格式错误提示省略输入原文和文件名', await cleared() && safe(await page.content()));
     const invalid = Buffer.from(JSON.stringify({ ...current, page: { url: marker } }));
@@ -113,6 +130,10 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       before.text === saved.text && after.text === converted.text && batch?.length === 2 &&
       batch[0].version === 1 && batch[1].version === 0 && batch[1].counts.api === batch[0].counts.api + 1 &&
       collection.suggestedFilename() === 'jsferret-collection.json' && safe(content + await page.content()));
+    const [csv] = await Promise.all([page.waitForEvent('download'), page.press('#btn-csv', 'Enter')]);
+    const rows = await readFile(await csv.path(), 'utf8');
+    check('报告预览：批量 CSV 与命令行共用统计口径并按导入顺序保留两份报告',
+      csv.suggestedFilename() === 'jsferret-summaries.csv' && rows === exportTrendsCSV(batch) && safe(rows));
     const trends = await openTool('trends');
     try {
       await trends.locator('#points tr').nth(1).waitFor();

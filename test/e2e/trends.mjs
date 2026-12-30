@@ -56,6 +56,11 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     const undo = page.getByRole('button', { name: '撤销移除' });
     const chart = page.locator('#trend-chart');
     const paper = page.locator('#trend-print-chart');
+    const metrics = page.locator('#metric-overview');
+    const expandMetrics = metrics.locator('summary');
+    const choices = metrics.locator('button');
+    const metricsCleared = () => metrics.evaluate((panel) => panel.hidden && !panel.open &&
+      !panel.querySelector('#metric-counts').textContent && !panel.querySelector('#metric-list').textContent);
     const chartsCleared = () => page.locator('#timeline canvas').evaluateAll((charts) =>
       charts.every((canvas) => canvas.hidden && !canvas.width && !canvas.hasAttribute('aria-label')));
     const overview = () => page.locator('#overview dd').allTextContents();
@@ -85,6 +90,21 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：折线图关联明细表并提供可读的指标和峰值',
       await page.getByRole('img', { name: /发现总数.*最高 94/ }).isVisible() && await chart.getAttribute('aria-details') === 'results');
     await captureTimeline(page, path.join(shots, 'trends.png'));
+    check('摘要趋势：概览默认收起，变化和缺失分别计数，跳过完整且不变的指标',
+      await metrics.isVisible() && !await metrics.evaluate((panel) => panel.open) &&
+      (await expandMetrics.innerText()).includes('5 项变化 · 3 项有缺失') && await choices.count() === 6);
+    await expandMetrics.press('Enter');
+    const dropped = metrics.getByRole('button', { name: /丢弃文件.*最大 3.*波动后持平.*缺 1 份/ });
+    check('摘要趋势：中途波动、存在缺失与当前指标均可辨认', await dropped.isVisible() &&
+      await metrics.getByRole('button', { name: /丢弃发现.*已知值 0.*缺 1 份/ }).isVisible() &&
+      await metrics.locator('[aria-current="true"]').getAttribute('value') === 'counts.total');
+    await captureTimeline(page, path.join(shots, 'trends-overview.png'));
+    await dropped.press('Enter');
+    check('摘要趋势：概览选择后收起，聚焦指标并定位到对应趋势图',
+      await page.inputValue('#metric') === 'losses.droppedFiles' && await choices.first().isHidden() &&
+      await page.evaluate(() => document.activeElement.id === 'metric' &&
+        document.getElementById('trend-chart').getBoundingClientRect().top < innerHeight));
+    await page.selectOption('#metric', 'counts.total');
     const full = exportJSON({ pageUrl: 'https://private-route-marker.test' });
     await importFiles([batch[0], file(full)]);
     check('摘要趋势：混有完整报告时拒绝整批追加，保留有效时间线',
@@ -120,6 +140,8 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.getByRole('img', { name: /丢弃文件.*7 个已知值.*最高 3/ }).isVisible());
     check('摘要趋势：320px 深色布局无横向滚动', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await captureTimeline(page, path.join(shots, 'trends-dark.png'));
+    await expandMetrics.press('Space');
+    await captureTimeline(page, path.join(shots, 'trends-overview-dark.png'));
     await page.evaluate(() => {
       window.printCalls = 0;
       window.print = () => { window.printCalls++; };
@@ -138,7 +160,8 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.evaluate(() => window.printCalls === 1 && getComputedStyle(document.body).colorScheme === 'light') &&
       pdf.subarray(0, 5).toString() === '%PDF-' && printed.includes('丢弃文件') && printed.includes('缺少此指标') &&
       printed.includes('最小值') && printed.includes('最大值') && printed.includes('7 份') &&
-      protectedText(printed) && !await page.locator('button:visible, select:visible, a:visible').count());
+      !printed.includes('指标概览') && await metrics.isHidden() && protectedText(printed) &&
+      !await page.locator('button:visible, select:visible, a:visible').count());
     check('摘要趋势：打印图与明细等宽，沿用当前指标及已知数量并独立于屏幕配色',
       await chart.isHidden() && await paper.isVisible() && (await paper.getAttribute('aria-label')).includes('7 个已知值，最高 3') &&
       await paper.evaluate((canvas) => canvas.clientWidth === document.getElementById('results').clientWidth &&
@@ -156,6 +179,16 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await overview()).join() === '0,—,0,0,3 份,1 份' && (await deltas()).join() === '—,—,0,0' &&
       !(await page.innerText('#warnings')).includes('最低置信度不同') &&
       await page.getByRole('img', { name: /丢弃文件.*3 个已知值.*最高 0/ }).isVisible());
+    check('摘要趋势：概览跟随选区重算，起点缺失时保留已知值和未知差值',
+      (await expandMetrics.innerText()).includes('4 项变化 · 3 项有缺失') && await dropped.count() === 0 &&
+      await metrics.getByRole('button', { name: /截断文件.*最大 1.*首尾差未知/ }).isVisible());
+    await metrics.getByRole('button', { name: /截断文件/ }).press('Enter');
+    await expandMetrics.press('Enter');
+    await metrics.getByRole('button', { name: /接口/ }).click();
+    check('摘要趋势：连续选择指标保留起止范围与展开的范围面板', await page.isVisible('#range-panel') &&
+      await page.inputValue('#range-start') === '3' && await page.inputValue('#range-end') === '6' &&
+      await page.inputValue('#metric') === 'counts.api' && (await values()).join() === '35,60,75,59' &&
+      await metrics.locator('[aria-current="true"]').getAttribute('value') === 'counts.api');
     await page.focus('#metric');
     await page.selectOption('#metric', 'counts.total');
     check('摘要趋势：切换指标保留所选范围，320px 下完整显示分区',
@@ -198,8 +231,11 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：打印排除撤销操作和已移除记录', await page.isHidden('#undo-removal') &&
       await page.locator('#points tr:visible').count() === 7 && !(await page.innerText('body')).includes('已移除'));
     await page.emulateMedia({ media: 'screen' });
+    await expandMetrics.press('Enter');
+    await metrics.getByRole('button', { name: /丢弃文件/ }).press('Enter');
     await importFiles([file(full)]);
-    check('摘要趋势：追加失败仍可撤销', await page.isVisible('#error') && await undo.isEnabled());
+    check('摘要趋势：概览选择及追加失败后仍可撤销，移除旧版后缺失数为零',
+      await page.isVisible('#error') && await undo.isEnabled() && (await expandMetrics.innerText()).includes('0 项有缺失'));
     await undo.press('Enter');
     check('摘要趋势：键盘撤销恢复原区间、缺失值及行焦点', await undo.isHidden() && await page.isHidden('#error') &&
       await page.inputValue('#range-start') === '3' && await page.inputValue('#range-end') === '8' &&
@@ -224,8 +260,16 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await page.locator('#points time:visible').allTextContents()).join() === times.join());
     await page.emulateMedia({ media: 'screen' });
     await page.click('#btn-clear');
+    await importFiles([batch[0], batch[0]]);
+    await expandMetrics.press('Enter');
+    check('摘要趋势：指标完全一致时显示空状态', !await choices.count() && (await metrics.innerText()).includes('均保持不变'));
+    await page.click('#btn-clear');
     await importFiles([batch[2], batch[2]]);
-    await page.selectOption('#metric', 'losses.droppedFiles');
+    await expandMetrics.press('Enter');
+    check('摘要趋势：全部未知的三个计数可选择，缺失不会记作变化',
+      (await expandMetrics.innerText()).includes('0 项变化 · 3 项有缺失') &&
+      await metrics.getByRole('button', { name: /全部未知.*缺 2 份/ }).count() === 3);
+    await metrics.getByRole('button', { name: /丢弃文件/ }).press('Enter');
     check('摘要趋势：全部未知时隐藏折线图，极值及差值均保留空缺',
       await chartsCleared() && await page.isHidden('#btn-range') &&
       (await values()).join() === '—,—' && (await overview()).join() === '—,—,—,—,0 份,2 份');
@@ -255,11 +299,11 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：清空后画布和标签均已擦除，旧记录无法撤销',
       await undo.isHidden() && !await rows.count() && !await page.textContent('#removed-summary') &&
       await page.locator('#range-panel option').count() === 0 && !await page.textContent('#range-note') &&
-      await chartsCleared());
+      await chartsCleared() && await metricsCleared());
     await importFiles(batch.slice(0, 2));
     await rows.first().getByRole('button').click();
     check('摘要趋势：仅剩一份时保留计数并隐藏折线图及区间统计',
-      await rows.count() === 1 && await chartsCleared() && !(await overview()).length);
+      await rows.count() === 1 && await chartsCleared() && await metricsCleared() && !(await overview()).length);
     await page.emulateMedia({ media: 'print' });
     check('摘要趋势：移除到单份时停用打印，直接打印也隐藏内容',
       await page.isDisabled('#btn-print') && await page.isHidden('body'));
@@ -281,6 +325,11 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await deltas()).at(-1) === '+' + (Number.MAX_SAFE_INTEGER - 28) && await page.evaluate(() =>
         document.documentElement.scrollWidth <= innerWidth &&
         [...document.querySelectorAll('#points tr:last-child :is(.value, .delta)')].every((el) => el.scrollWidth <= el.clientWidth)));
+    await expandMetrics.press('Enter');
+    check('摘要趋势：窄屏概览完整显示最大安全整数，数字不重叠',
+      (await metrics.innerText()).includes(String(Number.MAX_SAFE_INTEGER)) && await metrics.evaluate((panel) =>
+        document.documentElement.scrollWidth <= innerWidth &&
+        [...panel.querySelectorAll('button, button span')].every((el) => el.scrollWidth <= el.clientWidth)));
     await page.emulateMedia({ media: null });
     const multiPage = (await page.pdf({ format: 'A4' })).toString('latin1');
     check('摘要趋势：30 份记录跨页打印，图表和最大安全整数峰值同步更新',
@@ -304,11 +353,13 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.evaluate(() => window.finishRead());
     await importFiles(batch.slice(3, 5));
     check('摘要趋势：取消读取后只保留最新批次', (await values()).join() === '60,75');
+    await importFiles([batch[5]]);
     await rows.last().getByRole('button').press('Enter');
+    await expandMetrics.press('Enter');
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
     await page.press('#btn-pick', 'Control+z');
     check('摘要趋势：离开清空、处理全程无网络访问，页面和日志省略文件名与来源',
-      !await rows.count() && await undo.isHidden() && await page.isHidden('#timeline') && !requests.length && !logs.length &&
+      !await rows.count() && await undo.isHidden() && await metricsCleared() && await page.isHidden('#timeline') && !requests.length && !logs.length &&
       protectedText(await page.content() + page.url()) && await page.getAttribute('#btn-sessions', 'href') === '../sessions/sessions.html');
   } finally {
     await page.close();

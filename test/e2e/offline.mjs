@@ -105,7 +105,7 @@ test('单文件离线工具', async (t) => {
       await page.click('[data-view=redact]');
       assert.equal(page.url(), pathToFileURL(output).href);
       assert.equal(await page.evaluate(() => history.length), initialLength);
-      await drop(page, '#source', first, second);
+      await drop(page, '#source', first, '{}');
       await page.waitForSelector('#error:not(:empty)');
       assert.equal(await page.locator('#result').isHidden(), true);
       assert.match(await page.innerText('#error'), /第 2 份/);
@@ -122,6 +122,17 @@ test('单文件离线工具', async (t) => {
       const saved = await readFile(await download.path(), 'utf8');
       assert.equal(parseSummary(saved)?.counts.api, 1);
       assert.equal((download.suggestedFilename() + saved).includes(marker), false);
+      await drop(page, '#source', second, collection, first);
+      await page.waitForSelector('#result');
+      assert.equal(await page.locator('#summary option').count(), 4);
+      assert.deepEqual(parseSummaryFile(await getCollection(page)).map((item) => item.counts.api), [0, 0, 1, 1]);
+      const summariesCsv = await downloadCsv(page, 'summaries');
+      assert.equal(summariesCsv.length, 5);
+      assert.deepEqual(summariesCsv.slice(1).map((row) => row.split(',')[3]), ['0', '0', '1', '1']);
+      await drop(page, '#source', collection);
+      await page.waitForSelector('#result');
+      assert.equal(await page.locator('#summary option').count(), 2);
+      await page.selectOption('#summary', '1');
       await page.check('#print-all');
       assert.equal(await page.isVisible('#print-batch'), false);
       await page.emulateMedia({ media: 'print' });
@@ -159,6 +170,12 @@ test('单文件离线工具', async (t) => {
       const comparison = await downloadCsv(page, 'compare');
       assert.ok(comparison.includes('发现类别,合计,1,0,-1'));
       await checkPage(page);
+      await page.click('#btn-clear');
+      await drop(page, '#pair', second, saved);
+      await page.waitForSelector('#comparison');
+      assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-1');
+      assert.equal(await page.locator('.source option').count(), 0);
+      assert.equal(await page.getAttribute('#meta-a time', 'datetime'), now.toISOString());
 
       await page.click('[data-view=trends]');
       await page.waitForSelector('#timeline', { state: 'attached' });
@@ -167,6 +184,11 @@ test('单文件离线工具', async (t) => {
       await page.waitForSelector('#timeline');
       assert.deepEqual(await page.locator('#points .value').allTextContents(), ['0', '1', '0']);
       assert.match(await page.innerText('#feedback'), /3 份/);
+      await page.click('#metric-overview summary');
+      assert.match(await page.innerText('#metric-list [value="counts.total"]'), /波动后持平/);
+      await page.click('#metric-list [value="files.total"]');
+      assert.equal(await page.inputValue('#metric'), 'files.total');
+      await page.selectOption('#metric', 'counts.total');
       await page.click('#btn-range');
       await page.selectOption('#range-start', '2');
       assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0']);

@@ -1,5 +1,5 @@
 label { color: var(--fg-2); font-size: 12px; }
-#metric { min-width: 0; max-width: 100%; }
+#metric { min-width: 0; max-width: 100%; scroll-margin-top: 12px; }
 #btn-range[aria-expanded="true"], #btn-range.filtered {
   color: var(--accent);
   border-color: var(--accent);
@@ -15,6 +15,30 @@ label { color: var(--fg-2); font-size: 12px; }
 #range-panel label { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 #range-panel select { min-width: 0; font-size: 13px; color: var(--fg); }
 #range-note, .ordinal { color: var(--fg-2); font-size: 12px; }
+#metric-overview { margin-top: 12px; border-block: 1px solid var(--border); }
+#metric-overview summary { cursor: pointer; padding-block: 8px; font-weight: 600; }
+#metric-overview summary::marker { color: var(--accent); }
+#metric-counts { margin-left: 12px; color: var(--fg-2); font-weight: 400; font-size: 12px; }
+#metric-list p { margin: 0 0 8px; color: var(--fg-2); }
+#metric-list button {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) repeat(3, 1fr) 5em;
+  align-items: baseline;
+  gap: 3px 10px;
+  width: 100%;
+  padding: 7px 8px;
+  text-align: right;
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+  border: 0;
+  border-radius: 0;
+}
+#metric-list button + button { border-top: 1px solid var(--border); }
+#metric-list button[aria-current], #metric-list button:hover { background: var(--accent-bg); }
+#metric-list button[aria-current] { box-shadow: inset 3px 0 var(--accent); }
+#metric-list strong { color: var(--accent); text-align: left; }
+#metric-list .missing { grid-column: -2; color: var(--med); }
+#metric-list button:focus-visible { outline-offset: -2px; }
 #undo-removal {
   position: sticky;
   bottom: 0;
@@ -80,6 +104,17 @@ meter::-moz-meter-bar { background: var(--accent); }
   --accent: #163d77;
 }
 
+@media screen and (max-width: 860px) {
+  #metric-list button {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    text-align: left;
+    font-size: 12px;
+  }
+  #metric-list strong { grid-column: 1 / 3; font-size: 13px; }
+  #metric-list span:first-of-type { grid-column: 1; }
+  #metric-list .missing { grid-row: 1; text-align: right; }
+}
+
 @media screen and (max-width: 740px) {
   #source-title { flex-basis: 100%; }
   #source .heading .heading { margin-inline-start: auto; }
@@ -111,6 +146,10 @@ meter::-moz-meter-bar { background: var(--accent); }
   .wide-values .delta::before { display: inline; margin-right: 6px; }
 }
 
+@media screen and (max-width: 630px) {
+  #metric-list .wide-values span:not(.missing) { grid-column: 1 / -1; }
+}
+
 @media screen and (max-width: 560px) {
   #source .heading .heading { flex-basis: 100%; }
   #source button { flex: 1; padding: 4px 7px; }
@@ -126,6 +165,7 @@ meter::-moz-meter-bar { background: var(--accent); }
 }
 
 @media print {
+  #metric-overview { display: none; }
   .action, label, select, #range-panel, #range-note, #undo-removal, #trend-chart { display: none; }
   body { font-size: 9pt; }
   #overview { margin-top: 2mm; break-inside: avoid; }

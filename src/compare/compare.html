@@ -26,7 +26,13 @@
           <button type="button" id="btn-print" class="primary" disabled>打印 / 保存 PDF</button>
         </div>
       </div>
-      <p class="hint">拖入统计摘要或合集 JSON，每个文件最多 32 KiB。两侧都为空时，导入合集会自动对比最早和最新的摘要。<span class="extension-only">选择会话会取当时的统计，重新选择即可更新。</span>离开时自动清空。</p>
+      <div id="pair" class="drop-area">
+        <input id="file-pair" type="file" accept=".json,application/json" autocomplete="off" multiple hidden>
+        <button id="pick-pair" type="button" aria-describedby="pair-hint error-pair">同时导入两份摘要</button>
+        <p class="hint" id="pair-hint">将两个摘要 JSON 拖到这里。较早导出的作为基准 A，时间相同按文件顺序。</p>
+      </div>
+      <p id="error-pair" role="alert"></p>
+      <p class="hint">每个文件最多 32 KiB。下方可分别导入摘要或合集。两侧为空时，自动对比合集中最早和最新的摘要。<span class="extension-only">会话按选择时的统计生成摘要。</span>离开时自动清空。</p>
       <div class="sources">
         <div class="source drop-area">
           <div class="heading">

@@ -1,6 +1,6 @@
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { exportSummaryCollection, SUMMARY_MAX_BYTES } from '../core/summary.js';
-import { appendSummaries, MAX_TREND_SUMMARIES, summaryTrend, trendRange } from '../core/trends.js';
+import { appendSummaries, MAX_TREND_SUMMARIES, summaryTrend, trendOverview, trendRange } from '../core/trends.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
@@ -12,6 +12,8 @@ const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
 const input = $('files');
 const metric = $('metric');
+const metricOverview = $('metric-overview');
+const metricList = $('metric-list');
 const pick = $('btn-pick');
 const rangeButton = $('btn-range');
 const rangePanel = $('range-panel');
@@ -34,10 +36,47 @@ metric.append(
   metricGroup('files', '文件状态', { total: '文件总数', ...FILE_STATUS_TEXT }),
   metricGroup('losses', '截断与丢弃', LOSS_LABELS),
 );
+const metricLabels = new Map(Array.from(metric.options, (option) => {
+  const status = option.value.startsWith('files.') && option.value !== 'files.total';
+  return [option.value, (status ? '文件 · ' : '') + option.textContent];
+}));
 
 function change(value) {
   if (value === null) return '—';
   return value > 0 ? '+' + value : String(value);
+}
+
+function metricButton({ metric: key, changed, minimum, peak, change: delta, missingCount }) {
+  const button = h('button', {
+    type: 'button', value: key, 'aria-controls': metric.getAttribute('aria-controls'),
+  }, h('strong', {}, metricLabels.get(key)));
+  if (peak >= 10000) button.className = 'wide-values';
+  if (changed) {
+    let endpoints = '较首份 ' + change(delta);
+    if (delta === 0) endpoints = '波动后持平';
+    if (delta === null) endpoints = '首尾差未知';
+    button.append(h('span', {}, '最小 ' + minimum), h('span', {}, '最大 ' + peak), h('span', {}, endpoints));
+  } else {
+    button.append(h('span', {}, minimum === null ? '全部未知' : '已知值 ' + minimum));
+  }
+  if (missingCount) button.append(h('span', { class: 'missing' }, `缺 ${missingCount} 份`));
+  return button;
+}
+
+function renderMetricList(selected) {
+  metricOverview.hidden = selected.length < 2;
+  if (metricOverview.hidden) {
+    metricOverview.open = false;
+    $('metric-counts').textContent = '';
+    metricList.replaceChildren();
+    return;
+  }
+  const rows = trendOverview(selected, metricLabels.keys());
+  const changed = rows.filter((row) => row.changed).length;
+  const missing = rows.filter((row) => row.missingCount).length;
+  $('metric-counts').textContent = `${changed} 项变化 · ${missing} 项有缺失`;
+  metricList.replaceChildren(...rows.map(metricButton));
+  if (!rows.length) metricList.append(h('p', {}, `所选区间内的 ${metricLabels.size} 项指标均保持不变。`));
 }
 
 function overview(trend, label) {
@@ -138,6 +177,15 @@ function render() {
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
   $('timeline').hidden = !summaries.length;
   $('timeline-title').textContent = `时间线（${selected.length} 份）`;
+  renderMetricList(selected);
+  renderMetric(selected);
+}
+
+function renderMetric(selected) {
+  for (const button of metricList.querySelectorAll('button')) {
+    if (button.value === metric.value) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
   const label = metric.selectedOptions[0].textContent;
   $('metric-title').textContent = label;
   const trend = summaryTrend(selected, metric.value);
@@ -278,7 +326,16 @@ page.addEventListener('keydown', (event) => {
   event.preventDefault();
   undoRemoval();
 });
-metric.addEventListener('change', render);
+metric.addEventListener('change', () => renderMetric(selectedSummaries()));
+metricList.addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  metric.value = button.value;
+  metricOverview.open = false;
+  renderMetric(selectedSummaries());
+  metric.focus({ preventScroll: true });
+  metric.scrollIntoView({ block: 'start' });
+});
 rangeButton.addEventListener('click', () => showRangePanel(rangePanel.hidden));
 rangePanel.addEventListener('change', () => {
   $('feedback').textContent = '';

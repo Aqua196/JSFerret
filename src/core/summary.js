@@ -79,7 +79,7 @@ function validateSummary(summary) {
   return legacy ? { ...summary, frozen: null, slim: null, truncatedFiles: null } : summary;
 }
 
-/** 单份接口用于会话和 Worker 的回传值，拒绝合集。 */
+/** 单份接口用于会话取样，拒绝合集。 */
 export function parseSummary(text) {
   return validateSummary(decode(text));
 }
@@ -106,6 +106,12 @@ function restoreLegacyFields(summary) {
     return legacy;
   }
   return summary;
+}
+
+/** 单份下载与跨页传递也要还原旧版字段，避免补出的 null 被当作新版计数。 */
+export function exportSingleSummary(summary) {
+  const text = JSON.stringify(restoreLegacyFields(summary), null, 2);
+  return parseSummary(text) ? text : null;
 }
 
 /** 合集按输入顺序保存，单文件仍遵守 32 KiB 限制。下载前重新验证全部字段。 */

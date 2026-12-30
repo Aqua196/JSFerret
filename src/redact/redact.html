@@ -18,12 +18,12 @@
   <main>
     <section id="source" class="drop-area" aria-labelledby="source-title">
       <div class="heading">
-        <h2 id="source-title">将完整报告转为匿名摘要</h2>
+        <h2 id="source-title">打开报告与匿名摘要</h2>
         <input id="file" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
-        <button id="btn-pick" type="button" class="primary" aria-describedby="hint">选择完整报告</button>
+        <button id="btn-pick" type="button" class="primary" aria-describedby="hint">选择 JSON 文件</button>
         <button id="btn-clear" type="button" disabled>清空</button>
       </div>
-      <p id="hint" class="hint">拖入 1 至 30 份 JSFerret 完整报告 JSON，支持旧版，每份最多 16 MiB。<br>在本地移除站点和明细，仅保留导出时间、置信度、状态和计数。</p>
+      <p id="hint" class="hint">可一起拖入 JSFerret 完整报告（每份最多 16 MiB）、摘要或合集（每份最多 32 KiB），共 1 至 30 份摘要。<br>在本地移除站点和明细，仅保留导出时间、置信度、状态和计数。</p>
       <p id="feedback" role="status"></p>
       <p id="error" role="alert"></p>
     </section>
@@ -31,6 +31,7 @@
       <div class="heading">
         <h2 id="result-title">匿名统计摘要</h2>
         <button id="btn-print" type="button" disabled>打印 / 保存 PDF</button>
+        <button id="btn-csv" type="button" disabled>下载 CSV</button>
         <button id="btn-download" type="button" class="primary" disabled>下载摘要 JSON</button>
         <button id="btn-collection" type="button" class="primary" hidden>下载合集 JSON</button>
       </div>
@@ -42,7 +43,7 @@
       <p id="meta"></p>
       <p id="warning" hidden></p>
       <div id="tables"></div>
-      <p class="hint" id="next"><span>将匿名摘要送到新标签页</span><a id="btn-compare" href="../compare/compare.html">摘要对比</a><a id="btn-trends" href="../trends/trends.html">摘要趋势</a><span>离开本页会清空预览。</span></p>
+      <p class="hint" id="next"><span>将匿名摘要送到新标签页</span><a id="btn-compare" href="../compare/compare.html">摘要对比</a><a id="btn-trends" href="../trends/trends.html" hidden>摘要趋势</a><span>离开本页会清空预览。</span></p>
     </section>
     <div id="print-batch"></div>
   </main>

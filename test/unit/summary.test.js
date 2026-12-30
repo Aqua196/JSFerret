@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
 import {
-  compareSummaries, exportSummaryCollection, MAX_SUMMARIES, parseSummary, parseSummaryFile, summaryCompleteness, SUMMARY_MAX_BYTES,
+  compareSummaries, exportSingleSummary, exportSummaryCollection, MAX_SUMMARIES, parseSummary, parseSummaryFile,
+  summaryCompleteness, SUMMARY_MAX_BYTES,
 } from '../../src/core/summary.js';
 import { appendSummaries } from '../../src/core/trends.js';
 
@@ -30,6 +31,10 @@ test('合集兼容各版本摘要，保留同一时刻的原始顺序和旧版�
   assert.deepEqual(appendSummaries([], [text, collection]), [valid, ...items]);
   assert.deepEqual(appendSummaries([converted], [collection]), [converted, ...items]);
   assert.deepEqual(JSON.parse(collection).summaries.at(-1), original);
+  assert.deepEqual(JSON.parse(exportSingleSummary(legacy)), original);
+  for (const item of items) assert.deepEqual(parseSummary(exportSingleSummary(item)), item);
+  assert.equal(exportSingleSummary({ ...legacy, site: 'private-marker' }), null);
+  assert.equal(exportSingleSummary({ ...valid, droppedFiles: -1 }), null);
 });
 
 test('合集拒绝正文、未知字段、嵌套、非法头部和混合无效条目', () => {

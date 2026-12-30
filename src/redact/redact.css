@@ -9,10 +9,15 @@
 #print-all { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
 #print-batch { display: none; }
 
-@media screen and (max-width: 590px) {
+@media screen and (max-width: 720px) {
   #result-title { flex-basis: 100%; }
   #result button { flex: 1; }
   #summary { flex: 1 0 100%; }
+}
+@media screen and (max-width: 520px) {
+  #result .heading { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #result-title, #btn-download.primary { grid-column: 1 / -1; }
+  #result button { white-space: normal; padding-inline: 4px; }
 }
 @media screen and (max-width: 460px) {
   #summary { padding-inline: 2px; font-size: 12px; letter-spacing: -0.15px; }

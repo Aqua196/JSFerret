@@ -9,6 +9,29 @@ async function captureComparison(page, destination, width) {
   await page.screenshot({ path: destination, clip: { x: 0, y: 0, width, height } });
 }
 
+async function delayPair(page, files) {
+  // 让两份文件都读完，再一起放行，稳定复现读取过程中改选或清空。
+  await page.evaluate(() => {
+    const read = Blob.prototype.arrayBuffer;
+    const pending = [];
+    Blob.prototype.arrayBuffer = async function () {
+      const bytes = await read.call(this);
+      return new Promise((resolve) => {
+        pending.push(() => resolve(bytes));
+        if (pending.length === 2) {
+          Blob.prototype.arrayBuffer = read;
+          window.finishPair = () => {
+            delete window.finishPair;
+            for (const finish of pending) finish();
+          };
+        }
+      });
+    };
+  });
+  await page.setInputFiles('#file-pair', files);
+  await page.waitForFunction(() => !!window.finishPair);
+}
+
 export async function checkComparison({ context, popup, original, report, shots, check, protectedText }) {
   await popup.click('#tab-api');
   await popup.selectOption('#min-conf', 'high');
@@ -113,6 +136,13 @@ export async function checkComparison({ context, popup, original, report, shots,
     await selected('a') === middle.exportedAt && await selected('b') === first.exportedAt &&
     await page.inputValue('#collection-a') === '1' && await page.inputValue('#collection-b') === '0' &&
     await filter.isChecked() && await metrics.count() === changed && await page.isEnabled('#btn-csv'));
+  const pair = [file(JSON.stringify(last)), file(JSON.stringify(first))];
+  await page.setInputFiles('#file-pair', [pair[0], file(collection)]);
+  await page.waitForSelector('#error-pair:not(:empty)');
+  check('同时导入：拒绝混入合集，保留两侧原选项、差值和筛选',
+    await page.inputValue('#collection-a') === '1' && await page.inputValue('#collection-b') === '0' &&
+    await filter.isChecked() && Number(await value()) === -delta && await page.isEnabled('#btn-csv') &&
+    (await page.textContent('#error-pair')).includes('已保留原摘要') && protectedText(await page.content()));
   const [csv] = await Promise.all([page.waitForEvent('download'), page.click('#btn-csv')]);
   const contents = await readFile(await csv.path(), 'utf8');
   await page.emulateMedia({ media: 'print' });
@@ -146,6 +176,27 @@ export async function checkComparison({ context, popup, original, report, shots,
   check('摘要合集：清空时移除所有选项和时间并禁用导出',
     !await page.locator('option, time').count() && await page.isDisabled('#btn-csv') && await page.isDisabled('#btn-print') &&
     !await page.isChecked('#changes-only') && !await page.textContent('#change-summary'));
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.press('#pick-pair', 'Enter')]);
+  await chooser.setFiles(pair);
+  await page.waitForSelector('#comparison');
+  check('同时导入：键盘多选按导出时间排序，文件名和输入控件已清空',
+    chooser.isMultiple() && await selected('a') === first.exportedAt && await selected('b') === last.exportedAt &&
+    Number(await value()) === delta && !await page.inputValue('#file-pair') && protectedText(await page.content()) &&
+    !await page.locator('.source option').count() && !requests.length);
+  await page.setInputFiles('#file-pair', [file(JSON.stringify({ ...last, exportedAt: first.exportedAt })), pair[1]]);
+  await page.waitForSelector('#comparison');
+  check('同时导入：时间相同按文件顺序对比', Number(await value()) === -delta);
+  await delayPair(page, pair);
+  await page.setInputFiles('#file-b', file(JSON.stringify(middle)));
+  await page.waitForSelector('#comparison');
+  await page.evaluate(() => window.finishPair());
+  check('同时导入：随后替换单侧时，先前的异步读取不会覆盖任一侧',
+    await selected('b') === middle.exportedAt && Number(await value()) === 0);
+  await delayPair(page, pair);
+  await page.press('#btn-clear', 'Enter');
+  await page.evaluate(() => window.finishPair());
+  check('同时导入：读取时清空，迟到的结果无法恢复计数',
+    await page.isHidden('#comparison') && !await page.locator('time').count() && await page.isDisabled('#btn-csv'));
   const large = (ok, ms) => ({ ...first, exportedAt: `2026-11-01T08:30:00.${ms}Z`, files: { ...first.files, ok } });
   const bigCollection = exportSummaryCollection([large(123456789, 100), large(7000000000000123, 900)]);
   await page.setInputFiles('#file-a', file(bigCollection));

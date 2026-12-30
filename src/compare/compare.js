@@ -1,4 +1,4 @@
-import { compareSummaries, parseSummaryFile, SUMMARY_MAX_BYTES } from '../core/summary.js';
+import { compareSummaries, parseSummary, parseSummaryFile, SUMMARY_MAX_BYTES } from '../core/summary.js';
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { downloadText, h } from '../shared/dom.js';
@@ -9,7 +9,9 @@ import { exportComparisonCSV, LOSS_LABELS, reportStatus } from '../shared/report
 const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
 const entries = { a: null, b: null };
+let pendingPair = null;
 const changesOnly = $('changes-only');
+const byExportTime = (a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt);
 const groups = [
   ['发现类别', 'counts', CATEGORY_LABELS],
   ['文件状态', 'files', FILE_STATUS_TEXT],
@@ -28,17 +30,18 @@ function summaryDetails({ summary, collection }) {
 
 function renderSource(side) {
   const entry = entries[side];
+  const loading = pendingPair || entry?.loading;
   const select = $(`collection-${side}`);
   const items = entry?.collection || [];
   select.hidden = !items.length;
-  select.disabled = !!entry?.loading;
+  select.disabled = !!loading;
   select.replaceChildren(...items.map((item, index) =>
     h('option', { value: index }, `${index + 1}/${items.length} · ${formatReportTime(item.exportedAt)}`)));
   if (items.length) select.selectedIndex = items.indexOf(entry.summary);
   $(`error-${side}`).textContent = entry?.error || '';
   const meta = $(`meta-${side}`);
-  if (entry?.summary && !entry.loading) meta.replaceChildren(...summaryDetails(entry));
-  else meta.textContent = entry?.loading ? '正在读取…' : '';
+  if (entry?.summary && !loading) meta.replaceChildren(...summaryDetails(entry));
+  else meta.textContent = loading ? '正在读取…' : '';
 }
 
 function table(title, group, values, labels) {
@@ -85,16 +88,17 @@ function renderTables(diff) {
   $('tables').replaceChildren(...tables);
 }
 
-function render() {
+function render(pairError = '') {
+  $('error-pair').textContent = pairError;
   $('error').textContent = '';
   $('feedback').textContent = '';
   renderSource('a');
   renderSource('b');
   const a = entries.a?.summary;
   const b = entries.b?.summary;
-  const loading = entries.a?.loading || entries.b?.loading;
+  const loading = pendingPair || entries.a?.loading || entries.b?.loading;
   const ready = Boolean(a && b) && !loading;
-  $('btn-clear').disabled = !entries.a && !entries.b;
+  $('btn-clear').disabled = !entries.a && !entries.b && !pendingPair && !pairError;
   $('btn-swap').disabled = !ready;
   $('btn-csv').disabled = !ready;
   $('btn-print').disabled = !ready;
@@ -126,6 +130,7 @@ changesOnly.addEventListener('change', () => {
 });
 
 export async function readSummaries(side, read, failure, { replaceFile = false } = {}) {
+  pendingPair = null;
   // 文件替换先校验新内容。只有主动清空或会话核验失败时才丢弃已有取样。
   const previous = replaceFile ? entries[side] : null;
   const entry = { loading: true, summary: previous?.summary, collection: previous?.collection };
@@ -150,7 +155,7 @@ export async function readSummaries(side, read, failure, { replaceFile = false }
     entries[side] = { summary: items[0] };
   } else {
     // 两侧独立选择，保留另一侧已选或正在读取的摘要。
-    items.sort((a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt));
+    items.sort(byExportTime);
     if (side === 'a' || (!entries.a?.summary && !entries.a?.loading)) entries.a = { collection: items, summary: items[0] };
     if (side === 'b' || (!entries.b?.summary && !entries.b?.loading)) entries.b = { collection: items, summary: items.at(-1) };
   }
@@ -161,17 +166,52 @@ export function importSummaryText(text) {
   return readSummaries('a', () => parseSummaryFile(text), '摘要无效，请重新导入。');
 }
 
+async function readText(file) {
+  // 拖放结束后浏览器会清空文件列表，在第一次等待前取得数据片段。
+  const bytes = await file.slice().arrayBuffer();
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+async function readPair(files) {
+  // 使两侧之前挂起的读取失效，只保留已经校验过的选择。
+  pendingPair = null;
+  for (const side of ['a', 'b']) {
+    const entry = entries[side];
+    entries[side] = entry?.summary ? { summary: entry.summary, collection: entry.collection } : null;
+  }
+  const retained = entries.a || entries.b ? ' 已保留原摘要。' : '';
+  if (files.length !== 2) return render('请一次选择两个单独的摘要 JSON 文件。' + retained);
+  const inputs = [...files];
+  if (inputs.some((file) => file.size > SUMMARY_MAX_BYTES)) {
+    return render('每个摘要文件最多 32 KiB。' + retained);
+  }
+
+  const request = Promise.all(inputs.map(async (file) => parseSummary(await readText(file))));
+  pendingPair = request;
+  render();
+  const pair = await request.catch(() => null);
+  // 读取期间清空、重新选择任意一侧或再次双选，都应放弃这次整组替换。
+  if (pendingPair !== request) return;
+  pendingPair = null;
+  if (!pair || pair.includes(null)) {
+    return render('请检查两份匿名摘要的格式。合集请在下方单独导入。' + retained);
+  }
+  pair.sort(byExportTime);
+  entries.a = { summary: pair[0] };
+  entries.b = { summary: pair[1] };
+  changesOnly.checked = false;
+  render();
+}
+
+bindFileInput($('file-pair'), $('pick-pair'), readPair);
+
 for (const side of ['a', 'b']) {
   const input = $(`file-${side}`);
   bindFileInput(input, $(`pick-${side}`), (files) => {
     const failure = files.length !== 1 ? '每侧一次只能导入一份摘要或合集。'
       : files[0].size > SUMMARY_MAX_BYTES ? '文件超过 32 KiB，请选择较小的摘要或合集。' : '';
-    const file = failure ? null : files[0].slice();
-    readSummaries(side, async () => {
-      if (!file) return null;
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-      return parseSummaryFile(text);
-    }, failure || '读取失败或格式无效，请选择 JSFerret 导出的统计摘要或合集 JSON。', { replaceFile: true });
+    readSummaries(side, async () => failure ? null : parseSummaryFile(await readText(files[0])),
+      failure || '读取失败或格式无效，请选择 JSFerret 导出的统计摘要或合集 JSON。', { replaceFile: true });
   });
   const select = $(`collection-${side}`);
   select.addEventListener('change', () => {
@@ -204,6 +244,7 @@ $('btn-csv').addEventListener('click', () => {
 $('btn-print').addEventListener('click', () => window.print());
 
 export function clear() {
+  pendingPair = null;
   entries.a = null;
   entries.b = null;
   render();

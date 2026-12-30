@@ -41,11 +41,15 @@
         <button type="button" id="btn-range" aria-expanded="false" aria-controls="range-panel" hidden>时间范围</button>
       </div>
       <div id="range-panel" role="group" aria-label="时间范围" hidden>
-        <label>起始摘要<select id="range-start" aria-controls="overview warnings trend-chart results"></select></label>
-        <label>结束摘要<select id="range-end" aria-controls="overview warnings trend-chart results"></select></label>
+        <label>起始摘要<select id="range-start" aria-controls="metric-overview overview warnings trend-chart results"></select></label>
+        <label>结束摘要<select id="range-end" aria-controls="metric-overview overview warnings trend-chart results"></select></label>
         <button type="button" id="btn-range-clear" disabled>显示全部</button>
       </div>
       <p id="range-note" role="status"></p>
+      <details id="metric-overview" hidden>
+        <summary>指标概览 <span id="metric-counts"></span></summary>
+        <div id="metric-list"></div>
+      </details>
       <div id="overview" role="status" aria-atomic="true"></div>
       <div id="warnings" role="note" hidden></div>
       <table id="results" aria-labelledby="timeline-title">

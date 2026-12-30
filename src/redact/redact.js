@@ -1,11 +1,13 @@
 import { MAX_REPORT_BYTES, STRUCTURE_LIMIT_MESSAGE } from '../core/anonymize.js';
 import { exportFileName } from '../core/export.js';
 import { CATEGORY_LABELS } from '../core/findings.js';
-import { exportSummaryCollection, MAX_SUMMARIES, parseSummary, summaryCompleteness } from '../core/summary.js';
+import {
+  exportSingleSummary, exportSummaryCollection, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness,
+} from '../core/summary.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
-import { LOSS_LABELS } from '../shared/report-csv.js';
+import { exportTrendsCSV, LOSS_LABELS } from '../shared/report-csv.js';
 import { formatReportTime } from '../shared/report-time.js';
 
 const page = document.querySelector('main');
@@ -46,8 +48,9 @@ function summaryContent(summary) {
       ? '旧版报告完整性未知，也未记录只读和精简状态。'
       : '旧版报告中有文件未成功处理，结果不完整。';
     warning += '缺失的截断与丢弃计数以「—」表示。';
-  } else if (completeness === 'incomplete') {
-    warning = '原报告结果不完整，处理中、截断或丢弃的内容可能影响计数。';
+  } else {
+    if (completeness === 'incomplete') warning = '原报告结果不完整，处理中、截断或丢弃的内容可能影响计数。';
+    if (summary.truncatedFiles === null) warning += '旧版摘要未记录只读、精简和截断状态，截断数量以「—」表示。';
   }
   const tables = [
     table('发现类别', CATEGORY_LABELS, summary.counts, true),
@@ -85,7 +88,7 @@ function renderPrintBatch() {
   }
 }
 
-function showResults(results) {
+function showResults(results, converted) {
   summaries = results;
   const batch = summaries.length > 1;
   preview.replaceChildren(...summaries.map((item, i) =>
@@ -99,10 +102,13 @@ function showResults(results) {
   $('btn-download').classList.toggle('primary', !batch);
   $('btn-download').textContent = batch ? '下载本份 JSON' : '下载摘要 JSON';
   $('btn-download').disabled = false;
+  $('btn-csv').disabled = false;
+  $('btn-csv').textContent = batch ? '下载全部 CSV' : '下载 CSV';
   $('btn-print').disabled = false;
   renderSummary();
   $('result').hidden = false;
-  $('feedback').textContent = batch ? `已生成 ${summaries.length} 份匿名摘要，按选择顺序排列。` : '已生成匿名摘要';
+  const note = converted ? `已脱敏 ${converted} 份完整报告。` : '';
+  $('feedback').textContent = note + (batch ? `共 ${summaries.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。');
 }
 
 function stopWorker() {
@@ -122,17 +128,23 @@ export function clear() {
   preview.replaceChildren();
   $('preview').hidden = true;
   $('btn-collection').hidden = true;
+  $('btn-trends').hidden = true;
   input.value = '';
   $('result').hidden = true;
   $('tables').replaceChildren();
   $('meta').replaceChildren();
   $('warning').textContent = '';
+  $('warning').hidden = true;
   $('feedback').textContent = '';
   $('error').textContent = '';
   $('btn-print').disabled = true;
   $('btn-download').disabled = true;
+  $('btn-download').textContent = '下载摘要 JSON';
+  $('btn-download').classList.add('primary');
+  $('btn-csv').disabled = true;
+  $('btn-csv').textContent = '下载 CSV';
   $('btn-clear').disabled = true;
-  $('btn-pick').textContent = '选择完整报告';
+  $('btn-pick').textContent = '选择 JSON 文件';
   $('btn-pick').classList.add('primary');
 }
 
@@ -159,15 +171,17 @@ function readReports(selected) {
   const files = selected.length <= MAX_SUMMARIES ? Array.from(selected, (file) => file.slice()) : [];
   clear();
   $('btn-clear').disabled = false;
-  if (!files.length) return fail('一次最多处理 30 份完整报告。');
+  if (!files.length) return fail('一次最多处理 30 份摘要。');
   const large = files.findIndex((file) => file.size > MAX_REPORT_BYTES);
   if (large >= 0) return fail(`第 ${large + 1} 份报告超过 16 MiB，请选择较小的文件。`);
   const unavailable = '暂时无法处理报告，请重新选择文件或刷新页面。';
   const results = [];
+  let index = 0;
+  let converted = 0;
 
   // 逐份读取，上一份完成后才分配下一份的缓冲区。整批成功前不开放预览和下载。
   function readNext() {
-    $('feedback').textContent = `正在本地处理第 ${results.length + 1} / ${files.length} 份报告…`;
+    $('feedback').textContent = `正在本地处理第 ${index + 1} / ${files.length} 个文件…`;
     try {
       reader = new FileReader();
       reader.onload = () => {
@@ -182,9 +196,9 @@ function readReports(selected) {
         }
       };
       reader.onerror = () => {
-        if (worker === task) fail(`第 ${results.length + 1} 份文件读取失败，请重新选择报告。`);
+        if (worker === task) fail(`第 ${index + 1} 份文件读取失败，请重新选择报告。`);
       };
-      reader.readAsArrayBuffer(files[results.length]);
+      reader.readAsArrayBuffer(files[index]);
     } catch {
       fail(unavailable);
     }
@@ -199,13 +213,18 @@ function readReports(selected) {
   worker = task;
   task.onmessage = ({ data }) => {
     if (worker !== task) return;
-    if (data?.error === 'structure') return fail(`第 ${results.length + 1} 份报告的 ${STRUCTURE_LIMIT_MESSAGE}`);
-    const summary = parseSummary(JSON.stringify(data));
-    if (!summary) return fail(`第 ${results.length + 1} 份报告无效，请重新选择 JSFerret 完整 JSON 报告。`);
-    results.push(summary);
-    if (results.length < files.length) return readNext();
+    if (data?.error === 'structure') return fail(`第 ${index + 1} 份报告的 ${STRUCTURE_LIMIT_MESSAGE}`);
+    const items = parseSummaryFile(data?.text);
+    if (!items) return fail(`第 ${index + 1} 份文件无效，请检查报告格式与大小。摘要和合集上限为 32 KiB。`);
+    if (results.length + items.length > MAX_SUMMARIES) {
+      return fail(`展开第 ${index + 1} 份文件后摘要总数超过 30 份，请减少文件后重试。`);
+    }
+    results.push(...items);
+    if (data.converted) converted++;
+    index++;
+    if (index < files.length) return readNext();
     stopWorker();
-    showResults(results);
+    showResults(results, converted);
   };
   task.onerror = task.onmessageerror = (event) => {
     event.preventDefault();
@@ -221,13 +240,13 @@ $('btn-clear').addEventListener('click', () => {
   $('feedback').textContent = '已清空';
   $('btn-pick').focus();
 });
-function download(filename, text) {
+function download(filename, text, type = 'application/json') {
   if (!text) {
     $('error').textContent = '未能生成摘要文件，请重新选择报告。';
     return;
   }
   try {
-    downloadText(filename, text, 'application/json');
+    downloadText(filename, text, type);
     $('error').textContent = '';
   } catch {
     $('error').textContent = '下载失败，请重试。';
@@ -235,14 +254,17 @@ function download(filename, text) {
 }
 $('btn-download').addEventListener('click', () => {
   const summary = summaries[preview.selectedIndex];
-  if (summary) download(exportFileName('', 'summary.json'), JSON.stringify(summary, null, 2));
+  if (summary) download(exportFileName('', 'summary.json'), exportSingleSummary(summary));
+});
+$('btn-csv').addEventListener('click', () => {
+  if (summaries.length) download('jsferret-summaries.csv', exportTrendsCSV(summaries), 'text/csv');
 });
 $('btn-collection').addEventListener('click', () => {
   if (summaries.length >= 2) download('jsferret-collection.json', exportSummaryCollection(summaries));
 });
 // 供扩展页和离线工具的显式跳转使用。仅交接通过校验的摘要。
 export function summaryText() {
-  if (summaries.length === 1) return JSON.stringify(summaries[0]);
+  if (summaries.length === 1) return exportSingleSummary(summaries[0]);
   return exportSummaryCollection(summaries);
 }
 // 即使下次选取完全相同的文件，前一批的交接也已结束。

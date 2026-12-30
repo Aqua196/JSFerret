@@ -22,6 +22,35 @@ export function trendRange(summaries, first, last) {
   return summaries.slice(first, last + 1);
 }
 
+function intervalStats(values) {
+  const first = values[0] ?? null;
+  const latest = values.at(-1) ?? null;
+  const known = values.filter((value) => value !== null);
+  return {
+    latest,
+    knownCount: known.length,
+    missingCount: values.length - known.length,
+    minimum: known.length ? Math.min(...known) : null,
+    peak: known.length ? Math.max(...known) : null,
+    // 首末差值固定以第一份和最后一份为准，端点缺失时不能替换成最近的已知值。
+    change: values.length > 1 && first !== null && latest !== null ? latest - first : null,
+  };
+}
+
+/** 各指标共享一组计数。即使首末相同，只要中途有起伏也要列入概览。 */
+export function trendOverview(summaries, metrics) {
+  if (summaries.length < 2) return [];
+  const counts = summaries.map((item) => compareSummaries(item, item));
+  const rows = [];
+  for (const metric of metrics) {
+    const [group, key] = metric.split('.');
+    const stats = intervalStats(counts.map((record) => record[group][key].b));
+    const changed = stats.minimum !== stats.peak;
+    if (changed || stats.missingCount) rows.push({ metric, changed, ...stats });
+  }
+  return rows;
+}
+
 /** 沿用摘要对比中的计数口径。遇到未知值时保留空缺，避免跨过该份计算相邻差值。 */
 export function summaryTrend(summaries, metric) {
   const [group, key] = metric.split('.');
@@ -30,19 +59,10 @@ export function summaryTrend(summaries, metric) {
     const { b, delta } = compareSummaries(previous, summary)[group][key];
     return { summary, value: b, delta: index ? delta : null };
   });
-  const first = points[0]?.value ?? null;
-  const latest = points.at(-1)?.value ?? null;
-  const known = points.map((point) => point.value).filter((value) => value !== null);
   const states = summaries.map(summaryCompleteness);
   return {
     points,
-    latest,
-    knownCount: known.length,
-    missingCount: points.length - known.length,
-    minimum: known.length ? Math.min(...known) : null,
-    peak: known.length ? Math.max(...known) : null,
-    // 首末差值固定以第一份和最后一份为准，端点缺失时不能替换成最近的已知值。
-    change: points.length > 1 && first !== null && latest !== null ? latest - first : null,
+    ...intervalStats(points.map((point) => point.value)),
     thresholdMismatch: summaries.some((item) => item.minConfidence !== summaries[0].minConfidence),
     incompleteCount: states.filter((state) => state === 'incomplete').length,
     unknownCompletenessCount: states.filter((state) => state === 'unknown').length,
