@@ -3,8 +3,8 @@
 
 export const MSG = {
   // content script → service worker
-  PAGE_INIT: 'jsf:page-init', // 新文档开始：{ token, isTop, url } → 回复 { enabled, analyzeInline, analyzeExternal }
-  SCRIPTS: 'jsf:scripts', // 一批脚本：{ token, isTop, frameUrl, inline: [{hash,text,type}], external: [url] }
+  PAGE_INIT: 'jsf:page-init', // 新文档开始：{ token } → 回复 { enabled, analyzeInline, analyzeExternal }
+  SCRIPTS: 'jsf:scripts', // 一批脚本：{ token, inline: [{hash,text,type}], external: [url] }
 
   // service worker → content script
   RESEND: 'jsf:resend', // 清空已发送记录，重新收集并发送

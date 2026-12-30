@@ -58,7 +58,7 @@
       <h2>增强功能 <span class="chip medium">会产生新请求 · 仅白名单站点</span></h2>
       <label class="switch-row">
         <input type="checkbox" name="fetchChunks">
-        <span><b>拉取页面尚未加载的分包</b><small>从 webpack 运行时还原 chunk 地址，以及代码中引用的 .js 文件（Vite / Next.js 等），拉取并分析。只请求 .js，且必须与页面或引用它的脚本同站点（或在白名单中）。</small></span>
+        <span><b>拉取页面尚未加载的分包</b><small>从 webpack 运行时和代码引用发现分包。只请求 .js 或 .mjs，跨源地址须加入白名单。</small></span>
       </label>
       <label class="field inline">
         <span>分包递归深度</span>
@@ -101,7 +101,7 @@
       </label>
       <label class="switch-row">
         <input type="checkbox" name="accumulateAcrossPages">
-        <span><b>同一标签页内跨页面累积结果</b><small>跳转到同站点的新页面时不清空之前的结果（SPA 内部路由本来就不会清空）。</small></span>
+        <span><b>同一标签页内跨页面累积结果</b><small>跳转到同源的新页面时保留结果（SPA 内部路由也会保留）。</small></span>
       </label>
     </section>
 

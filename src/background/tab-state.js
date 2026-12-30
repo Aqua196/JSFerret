@@ -23,9 +23,10 @@ export class TabState {
   }
 
   /** 清空，开始一个新页面。generation 递增，旧页面排队中的任务据此作废。 */
-  reset({ token = null, pageUrl = '', scope = null } = {}) {
+  reset({ token = null, documentId = null, pageUrl = '', scope = null } = {}) {
     this.generation++;
     this.token = token;
+    this.documentId = documentId;
     this.pageUrl = pageUrl;
     this.scope = scope || { enabled: false, active: false, reason: 'unknown', host: '' };
     this.startedAt = Date.now();
@@ -37,6 +38,7 @@ export class TabState {
     this.chunkTemplates = []; // [{ parts（已序列化）, baseUrl, key }]
     this.chunkIds = new Set();
     this.inlineCount = 0;
+    this.inlineChars = 0;
     this.stats = { loaded: 0, active: 0, pending: 0, droppedFiles: 0, droppedFindings: 0 };
   }
 
@@ -66,6 +68,7 @@ export class TabState {
       v: 1,
       tabId: this.tabId,
       token: this.token,
+      documentId: this.documentId,
       pageUrl: this.pageUrl,
       scope: this.scope,
       startedAt: this.startedAt,
@@ -77,12 +80,14 @@ export class TabState {
       chunkIds: [...this.chunkIds],
       seen: [...this.seen],
       inlineCount: this.inlineCount,
+      inlineChars: this.inlineChars,
     };
   }
 
   static fromJSON(obj) {
     const t = new TabState(obj.tabId);
     t.token = obj.token || null;
+    t.documentId = obj.documentId || null;
     t.pageUrl = obj.pageUrl || '';
     t.scope = obj.scope || t.scope;
     t.startedAt = obj.startedAt || Date.now();
@@ -102,6 +107,7 @@ export class TabState {
     t.chunkIds = new Set(obj.chunkIds || []);
     t.seen = new Set(obj.seen || []);
     t.inlineCount = obj.inlineCount || 0;
+    t.inlineChars = obj.inlineChars || 0;
     return t;
   }
 }

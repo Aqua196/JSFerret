@@ -112,7 +112,6 @@ tools/build-icons.mjs          从 SVG 生成图标
 │              │                                     │      (串行+间隔+预算)    │
 │              │                                     └→ sourceMappingURL      │
 │              │                                          → 闸门 → activeLane  │
-│              └── LRU 缓存（URL → 分析结果）                                 │
 │ tab-state.js  标签页状态 ⇄ chrome.storage.session（防抖写入）               │
 │ badge.js      角标                                                        │
 └──────────────┬───────────────────────────────────────────────────────────┘
@@ -143,6 +142,7 @@ tools/build-icons.mjs          从 SVG 生成图标
 | `host_permissions: http://*/*, https://*/*` | content script 注入；service worker 跨域读取 CDN 上的 JS / map（有 host 权限的扩展请求不受 CORS 限制） |
 | `storage` | 设置（local）与结果（session） |
 | `scripting` | 弹窗"重新扫描"时，给插件安装之前就打开的页面补注入 collector |
+| `webNavigation` | 核对消息与队列任务的来源文档，导航时中止失效的下载 |
 
 没有申请 `webRequest`、`debugger`、`downloads`、`tabs`。`tabs` 不需要，因为有 host 权限就能读到标签页的 URL。
 
@@ -153,22 +153,21 @@ tools/build-icons.mjs          从 SVG 生成图标
 以"在白名单站点上打开一个页面"为例：
 
 1. **document_start**：collector 注入，生成一个随机 `token`，代表"这个文档"。如果页面处于预渲染状态，先等 `prerenderingchange`。
-2. collector 发送 `PAGE_INIT {token, url}`。后台（`service-worker.js`）收到后：
-   - 计算作用域 `evaluateScope(url, settings)`，得到 `{enabled, active}`。
-   - 如果来自顶层 frame（`sender.frameId === 0`），并且 token 和标签页状态里记录的不同，说明换了页面：作废旧任务（`pipeline.cancelTab`），并清空状态（`tab.reset`，`generation++`）。开启了"跨页面累积"并且是同站点时则保留结果。
+2. collector 发送 `PAGE_INIT {token}`。后台（`service-worker.js`）收到后：
+   - 使用浏览器提供的 URL 和 `documentId` 核对顶层与消息来源文档，再计算作用域。
+   - 顶层文档变化时作废旧任务。启用跨页面累积时，只在两个同源页面均在作用域内时保留结果。
    - 回复 `{enabled, analyzeInline, analyzeExternal}`。
 3. 如果 `enabled` 为 false，collector 什么都不做，只保留 `RESEND` 监听（以后加入白名单时可以被唤醒）。否则开始收集：
-   - 立即注册 `PerformanceObserver({type:'resource', buffered:true})`，拿到之前和之后加载的所有脚本资源；
-   - `DOMContentLoaded` 时扫描 DOM：内联脚本文本、`script[src]`、`link[rel=modulepreload|preload|prefetch][as=script]`；
+   - 外链脚本通过可信的 `load` 事件或成功的 Resource Timing 记录收集；
+   - `DOMContentLoaded` 时扫描内联脚本文本；
    - `MutationObserver` 只处理 `DOMContentLoaded` 之后新插入的节点（原因见 D2）。
-4. 收集到的内容每隔约 600ms 批量通过 `SCRIPTS {token, inline:[{hash,text}], external:[url]}` 发给后台。顶层 frame 的消息如果 token 过期，就丢弃。
+4. 收集到的内容每隔约 600ms 批量通过 `SCRIPTS {token, inline:[{hash,text}], external:[url]}` 发给后台。后台检查发送者文档、当前设置及顶层 token。
 5. 后台 `pipeline.handleScripts`：
-   - **外链 URL**：按 URL 去重（`tab.seen`），然后用闸门检查（`kind: 'loaded'`，见 D10）。命中缓存就直接用缓存，不发请求；否则检查每页上限，放入 `loadedLane`。
+   - **外链 URL**：在标签页的来源 origin 内去重，检查策略和预算后进入 `loadedLane`。真正发请求前再次验证文档和当前策略。
    - **内联脚本**：按哈希去重后直接分析，不需要网络。
 6. 下载完成（`fetcher.fetchText`：大小上限、HTML 识别）后进入 `analyzeText`：
    - `extractor.analyze()` 跑两层提取（第 6 节）；
    - 同时跑 `analyzeWebpack()` 和 `findSourceMapRef()`；
-   - 结果写入 LRU 缓存。
 7. `applyResult`：
    - 把发现合并进标签页（`mergeFindings`），更新文件记录，防抖写入 `storage.session`，更新角标；
    - 如果开了分包功能并且 `scope.active`：把 webpack 模板和 chunkId 累积到标签页，展开出 chunk URL；JS 引用解析成候选 URL；全部经闸门检查后放入 `activeLane`；
@@ -183,7 +182,7 @@ tools/build-icons.mjs          从 SVG 生成图标
 | `jsf:page-init` | collector → 后台 | `{token, isTop, url}` | `{enabled, analyzeInline, analyzeExternal}` |
 | `jsf:scripts` | collector → 后台 | `{token, isTop, frameUrl, inline:[{hash,text,type}], external:[url]}` | `{ok}` |
 | `jsf:resend` | 后台 → collector（所有 frame） | — | `{ok}`；collector 清空已发送记录、换新 token、重新开始 |
-| `jsf:rescan` | 弹窗 → 后台 | `{tabId}` | `{ok, error?}`；清空状态与缓存，发 `resend`，失败就注入 collector |
+| `jsf:rescan` | 弹窗 → 后台 | `{tabId}` | `{ok, error?}`；清空状态，发 `resend`，失败就注入 collector |
 | `jsf:clear` | 弹窗 → 后台 | `{tabId}` | `{ok}`；只清空结果 |
 
 后台只处理 `sender.id === chrome.runtime.id` 的消息。网页本身无法向扩展发送 `runtime` 消息：清单里没有声明 `externally_connectable`，content script 又运行在隔离环境中。
@@ -214,17 +213,17 @@ tools/build-icons.mjs          从 SVG 生成图标
 **已知局限**：
 - 每个外链 JS 会多出一次请求。地址和页面刚请求过的一样，不会产生新的 URL。
 - 请求头和浏览器的原始请求不同：`Sec-Fetch-Site: none`、`Sec-Fetch-Mode: cors`、`Sec-Fetch-Dest: empty`（E2E 中实测），并且不带页面的 Referer。WAF 或日志可以识别出来。
-- HTTP 缓存按顶层站点分区，扩展的请求通常命中不了页面的缓存。代码里写了 `cache: 'force-cache'`，但实际效果有限。
-- Cookie：与页面同站点的请求带 `credentials: 'include'`，跨站的 CDN 请求用 `omit`。需要特殊鉴权（比如签名 URL 已过期）的 JS 可能拿不到。
+- 下载使用 `cache: 'no-store'`，分析结果限定在当前标签页。
+- 目标与顶层页面、来源 frame 都同源时使用 `credentials: 'include'`。跨源请求使用 `omit`。
 - 如果用户不能接受这一点，可以在设置里关闭"分析页面已加载的外链 JS"，只分析内联脚本。
 
 ### D2. 收集脚本 URL：DOM + Resource Timing + MutationObserver
 
-**决策**：三种来源都用，按 URL 去重。
+**决策**：外链脚本按 URL 去重，加载依据来自可信的 `load` 事件，或状态码可见且为 2xx 的 Resource Timing 记录。DOM 扫描和 MutationObserver 用于收集内联脚本。
 
 **为什么**：
 - **只看 DOM 不够**。webpack 和 Vite 加载完 chunk 后会把 `<script>` 标签删掉，`import()` 加载的模块脚本也不出现在 DOM 里。
-- **Resource Timing**（`PerformanceObserver` 的 `resource` 类型，`initiatorType === 'script'` 或路径是 `.js`）能看到所有已经加载的脚本资源。设置 `buffered: true` 可以拿到注册之前的记录。
+- **Resource Timing** 能补充发现动态模块。跨源资源可能隐藏响应状态，此时需要可信的脚本 `load` 事件作为依据。
 - **MutationObserver** 负责后续插入的内联脚本。
 
 **内联脚本的读取时机**：解析器插入 `<script>` 元素时，元素的文本可能还没写完整，MutationObserver 的回调可能读到一半。所以在 `DOMContentLoaded` 之前一律不读，等它触发时统一扫描。之后新插入的脚本才由 MutationObserver 处理。
@@ -244,11 +243,10 @@ tools/build-icons.mjs          从 SVG 生成图标
 
 **为什么**：
 - 不占用被测页面的主线程。几 MB 的 bundle 跑几十条正则可能要几百毫秒，放在页面里会卡顿。
-- 同一个 CDN 脚本在多个标签页之间只分析一次（LRU 缓存）。
 - 网络请求本来就必须在后台做（D1），分析放在一起可以少传一次大文本。
 
 **备选方案**：
-- 在 content script 里分析：页面会卡，而且没办法跨标签页缓存。
+- 在 content script 里分析：计算会占用页面主线程。
 - offscreen document + Web Worker：可以多线程，service worker 本身不能创建 Worker。但需要额外的 `offscreen` 权限和一层消息转发，复杂度明显更高，留作以后的改进。
 
 **已知局限**：service worker 是单线程。处理一个大文件时，其他标签页的分析要排队。缓解措施有：
@@ -388,7 +386,7 @@ URL 里的主机名不受这个限制，因为 `scheme://` 已经足以证明它
 
 **备选方案**：用 `chrome.scripting.registerContentScripts` 按白名单动态注册，非白名单页面完全不注入。这样更省资源，但"全部站点排除黑名单"模式不好表达；修改白名单后还要重新注册，而已经打开的页面又需要单独处理。复杂度换来的收益有限。
 
-**已知局限**：修改设置后，已经打开的页面要点"重新扫描"或刷新才能按新作用域工作。
+撤销授权时后台立即采用新设置并中止下载。启用原先关闭的功能后，已打开的页面可能需要重扫或刷新。跨源 iframe 须独立命中白名单。
 
 ### D11. 拉取闸门：把"边界"写进代码
 
@@ -396,24 +394,25 @@ URL 里的主机名不受这个限制，因为 `scheme://` 已经足以证明它
 
 | 请求类型 | 条件 |
 |---|---|
-| `loaded`（页面已加载的脚本） | http/https；路径以 `.js` 或 `.mjs` 结尾（兼容 `??a.js,b.js` 这种 combo 地址）。**JSONP 这类"以脚本方式加载的接口"不会被重新请求。** |
-| `chunk`（推断出的分包） | 路径必须是 `.js` 或 `.mjs`；并且与页面同站点、或与引用它的脚本同站点、或命中白名单 |
+| `loaded`（页面已加载的脚本） | 有浏览器载入证据，路径须为 `.js` 或 `.mjs`，兼容 combo 地址 |
+| `chunk`（推断出的分包） | 路径必须是 `.js` 或 `.mjs`，跨源目标必须显式命中白名单 |
 | `sourcemap` | 路径必须以 `.map` 结尾；站点条件同上 |
-| 所有类型 | URL 里不能有账号密码；公网页面推断出的内网或本机地址不请求，除非命中白名单 |
+| 所有类型 | 仅 HTTP(S)，拒绝 URL 中的账号密码、黑名单及重定向。内网字面地址从公网页面访问时须命中白名单 |
 
 **威胁模型**：页面是不可信的，而插件拥有跨域读取的权限，并且会带上 cookie。如果没有闸门，恶意页面可以借插件之手：
 - 把 `//# sourceMappingURL=` 写成 `https://bank.example/transfer?to=attacker`，让插件带着用户的 cookie 去发这个请求，构成 CSRF；
 - 写一段假的 webpack 运行时，把 publicPath 指向 `http://192.168.1.1/`，让插件去探测内网；
 - 让插件去请求一个"接口"，从而违反我们的边界承诺。
 
-闸门把能请求的东西限定为"同站点或白名单内、路径是 .js 或 .map 的资源"。
+后台在入队和发请求前检查闸门。
 
 **另外两道保护**：
 - 下载器会识别 HTML 响应（`content-type` 或正文开头），直接丢弃。SPA 服务器对不存在的路径常常返回 `index.html` 和 200，不识别的话会把首页当成 chunk 去分析，还会产生一堆"成功"的假象。
 - 同一个 URL 每页只请求一次（`tab.seen`）。
 
 **已知局限**：
-- 用的是 `redirect: 'follow'`。如果 `.js` 地址被服务器重定向到别处，插件会跟随过去。这是服务器的行为，并且结果是 HTML 时会被丢弃。在扩展环境中，`redirect: 'manual'` 拿不到 `Location` 头，所以无法在跟随之前检查目标地址。
+- 重新获取使用 `redirect: 'error'`。依赖重定向才能访问的脚本或 map 会跳过。
+- 扩展按来源、白名单及 URL 字面地址判断范围，无法验证域名实际解析到的网络地址。
 - 严格要求以 `.map` 结尾，意味着少数用无扩展名地址提供 sourcemap 的站点会被漏掉。这是有意的取舍。
 
 ### D12. webpack 分包还原：静态解析运行时，不执行页面代码
@@ -489,7 +488,6 @@ publicPath 的取法：
 |---|---|---|
 | 设置 | `chrome.storage.local` | 需要持久保存；在扩展页面里能直接读写，service worker 监听 `onChanged` 实时更新 |
 | 每个标签页的结果 | 内存中的 `TabState`，防抖 400ms 写入 `chrome.storage.session` 的 `tab:<id>` | 见下 |
-| 分析结果缓存（URL → 发现） | service worker 内存中的 LRU（200 条） | 丢了只是重新计算 |
 
 **为什么结果要写进 `storage.session`**：
 - MV3 的 service worker 空闲约 30 秒就会被浏览器回收，全局变量随之丢失。写进 `storage.session` 后，被唤醒时可以恢复（`getTab` 会懒加载）；
@@ -506,7 +504,6 @@ publicPath 的取法：
 
 **已知局限**：
 - service worker 万一在任务进行中被回收，队列会丢失。恢复时会把"排队中"和"处理中"的文件标记为中断，提示用户重新扫描；
-- LRU 缓存会随 service worker 回收而丢失，只影响性能。
 
 ### D15. 页面生命周期：token、SPA、往返缓存、预渲染
 
@@ -520,7 +517,7 @@ publicPath 的取法：
 | 往返缓存（bfcache）恢复 | 页面不重新执行 content script，但后台的状态已经属于别的页面。collector 监听 `pageshow` 事件，`persisted` 为 true 时换一个新 token 重新开始 |
 | 预渲染（Speculation Rules） | 页面在用户真正打开之前就已经运行。collector 检测到 `document.prerendering` 时，等 `prerenderingchange` 事件再开始，避免提前覆盖当前标签页的结果 |
 | iframe | 每个 frame 一个 collector，结果并入所属标签页。子 frame 沿用顶层页面的作用域 |
-| 跨页面累积（可选） | 新 token、同站点、并且两个页面都在作用域内时，保留结果 |
+| 跨页面累积（可选） | 新文档与旧文档同源，且两个页面都在作用域内时保留结果 |
 
 **为什么不用 `sender.documentId`**：用它也可以实现，但要求 Chrome 106 以上。自己生成 token 更直观，还能在 bfcache 恢复时主动换掉。
 
@@ -545,7 +542,7 @@ publicPath 的取法：
 | 项目 | 默认值 | 说明 |
 |---|---|---|
 | 主动拉取 | 100 次 | 含失败。候选地址 404 也计数，防止无限试探 |
-| 重新获取已加载脚本 | 300 个 | 命中缓存不计数 |
+| 重新获取已加载脚本 | 300 个 | 每个入队的脚本计入预算 |
 
 **ReDoS 防护**：页面 JS 是不可信输入，恶意页面可以构造让某个正则回溯爆炸的字符串，把 service worker 卡死。对策有三条：
 - 所有规则的量词都有上限（`{1,64}`，而不是 `+`），并避免可以重叠的相邻量词；
@@ -789,7 +786,8 @@ http.post(`/api/order/${e.orderId}/cancel`)
 | 主动拉取间隔 | 300ms（可设置） | `settings.requestIntervalMs` |
 | 分包递归深度 | 3（可设置） | `settings.chunkDepth` |
 | 单次请求超时 | 20 秒 | `fetcher.js` |
-| 分析缓存 | 200 条 | `pipeline.js` |
+| 每标签页内联分析 | 500 个，累计 1600 万字符 | `pipeline.js` |
+| 后台下载队列 | 每条队列最多 512 项（含运行中） | `fetcher.js` |
 
 ---
 
@@ -797,7 +795,7 @@ http.post(`/api/order/${e.orderId}/cancel`)
 
 | 威胁 | 对策 |
 |---|---|
-| 恶意页面诱导插件请求任意 URL（CSRF、内网探测） | 拉取闸门（D11）：只允许 .js 或 .map 路径，必须同站点或在白名单中，公网页面不能指向内网 |
+| 恶意页面诱导插件请求任意 URL（CSRF、内网探测） | 拉取闸门（D11）：限制路径，跨源主动拉取须显式授权，拒绝重定向 |
 | 恶意页面让插件请求接口、违反边界 | 提取结果从不被请求；JSONP 不重拉；E2E 用服务器日志验证 |
 | 恶意脚本让正则回溯爆炸，卡死后台 | 有上限的量词、ReDoS 测试、时间预算、匹配次数上限（D16） |
 | 超大文件或超大 map 耗尽内存 | 流式下载加大小上限（`content-length` 不可信，边读边计数） |
@@ -813,15 +811,15 @@ http.post(`/api/order/${e.orderId}/cancel`)
 
 | 层次 | 内容 | 命令 |
 |---|---|---|
-| 单元测试（198 个） | `core/` 的每个模块：扫描器（正则和除号、模板嵌套、性能）、分类器、校验器、域名、作用域、拉取闸门、导出、合并 | `npm test` |
+| 单元测试 | 扫描器、分类器、校验器、域名、作用域、请求策略、导出和合并 | `npm test` |
 | 规则样例 | 每条规则至少一个命中和一个不命中的样例，测试会检查是否有遗漏 | 同上 |
 | ReDoS | 每条规则 × 19 种 100KB 病态输入，各 400ms 预算 | 同上 |
 | 真实构建产物 | webpack 4、webpack 5（5 种配置）、Vite 5 的产物，验证分包还原完整；真实的 `.map` 用于验证 sourcemap 解析 | 同上 |
-| 端到端（53 项） | 真实 Chromium 加载插件，访问本地测试站点 | `npm run test:e2e` |
+| 端到端测试 | 真实 Chromium 加载插件，访问本地测试站点 | `npm run test:e2e` |
 
 **单元测试的约束**：
 - 零依赖，只用 Node 内置的 `node:test`；
-- 只依赖 `core/`，不需要浏览器。
+- 使用纯函数和网络模拟，不需要浏览器。
 
 **端到端测试的内容**：
 - 测试站点（`test/site/`）把 15 个场景放在同一个页面里。站点会记录每一个请求和它的 `Sec-Fetch-*` 头。
@@ -832,9 +830,9 @@ http.post(`/api/order/${e.orderId}/cancel`)
   - 越界引用被拦截、JSONP 不被重拉、同一文件没有被重复请求；
   - 非白名单站点上插件不发任何请求，角标为空；
   - 角标、弹窗（搜索、HTML 注入检查、两种导出的下载内容）、设置页（非法输入被拒、保存生效）、重新扫描都正常；
-  - 截图保存到 `docs/screenshots/`。
+  - 截图保存到 `test/e2e/output/`。
 
-**为什么 Playwright 不放进 package.json**：项目的目标是零依赖，克隆下来就能跑单元测试。E2E 是可选的，没装 Playwright 会自动跳过。
+Playwright 是锁定版本的开发依赖。用 `npm ci` 和 `npx playwright install chromium` 安装端到端测试环境。
 
 **测试中踩过的坑**：
 - Playwright 默认的 headless shell 不支持扩展，需要 `channel: 'chromium'`；
@@ -854,7 +852,7 @@ http.post(`/api/order/${e.orderId}/cancel`)
 - **域名**：精简后缀表导致冷门后缀的根域名可能不准，冷门后缀的裸域名字符串可能被漏掉（D8）。
 - **分包**：自定义 chunkFilename、Module Federation、非 webpack 的加载器可能还原不出来；裸相对路径的候选地址可能 404（D12）。
 - **Sourcemap**：要求地址以 `.map` 结尾；没有 `sourcesContent` 时只有路径列表（D11、D13）。
-- **设置变更**：已经打开的页面要重新扫描才会按新设置工作（D10）。
+- **设置变更**：已打开页面启用新功能时可能需要重新扫描（D10）。
 - **结果规模**：每个标签页最多 5000 条发现；`storage.session` 是所有标签页共享的 10MB 配额（D9）。
 - **service worker 回收**：进行中的任务可能中断，需要重新扫描（D14）。
 - **iframe 消息**：子 frame 的消息没有 token 校验，页面切换的瞬间可能混入旧页面 iframe 的结果（D15）。

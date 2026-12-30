@@ -10,29 +10,35 @@
 //   - 所有网络请求都先过 checkFetch()（core/fetch-policy.js）；
 //   - 主动拉取（chunk / sourcemap）只在 tab.scope.active（命中白名单）时发生，且受每页次数上限与请求间隔约束；
 //   - 内联 data: sourcemap 不需要网络请求，只要开启了 sourcemap 解析就处理；
-//   - 分析结果按 URL 缓存在内存（LRU），同一个 CDN 脚本在多个标签页之间只下载、分析一次。
+//   - URL 去重限定在当前标签页的同源上下文。
 
 import { checkFetch } from '../core/fetch-policy.js';
+import { evaluateFrameScope } from '../core/scope.js';
 import { mergeFindings } from '../core/findings.js';
 import { analyzeWebpack, resolvePublicPath, expandTemplate, resolveJsRef, serializeParts, deserializeParts } from '../core/webpack.js';
 import {
   findSourceMapRef, isDataUri, decodeDataUri, resolveSourceMapUrl, guessSourceMapUrl, parseSourceMap, shouldSkipSource,
 } from '../core/sourcemap.js';
 import { Lane, fetchText } from './fetcher.js';
-import { schedulePersist, MAX_FINDINGS_PER_TAB, MAX_SOURCES_PER_FINDING } from './tab-state.js';
+import { schedulePersist, MAX_FILES_PER_TAB, MAX_FINDINGS_PER_TAB, MAX_SOURCES_PER_FINDING } from './tab-state.js';
 import { updateBadge } from './badge.js';
 
 const MB = 1024 * 1024;
 const ANALYZE_BUDGET_MS = 15000; // 单个文件的分析时间上限
 const SOURCEMAP_BUDGET_MS = 30000; // 单个 sourcemap（所有源码合计）的分析时间上限
 const MAX_SOURCEMAP_PATHS = 2000; // 文件记录里最多保留多少个源码路径
-const CACHE_LIMIT = 200; // 分析结果缓存条数
+const MAX_URL_CHARS = 4096;
+const MAX_INLINE_FILES = 500;
+const MAX_INLINE_FILE_CHARS = 2_000_000;
+const MAX_INLINE_CHARS = 16_000_000;
+const MAX_CHUNK_TEMPLATES = 40;
+const MAX_CHUNK_IDS = 2000;
 const KEEPALIVE_MS = 20000;
 
 const yieldToEventLoop = () => new Promise((r) => setTimeout(r, 0));
 
-export function createPipeline({ getSettings, getEngine }) {
-  const cache = new Map(); // key → 分析结果（LRU：读取时移到末尾）
+export function createPipeline({ getSettings, getEngine, isCurrentDocument }) {
+  const requests = new Set();
   let currentSettings = null;
   const loadedLane = new Lane({ concurrency: 4 });
   const activeLane = new Lane({ concurrency: 1, interval: () => (currentSettings ? currentSettings.requestIntervalMs : 300) });
@@ -51,28 +57,17 @@ export function createPipeline({ getSettings, getEngine }) {
       return await fn();
     } finally {
       busy--;
-      if (busy === 0 && loadedLane.size === 0 && activeLane.size === 0) {
+      if (busy === 0) {
         clearInterval(keepAliveTimer);
         keepAliveTimer = null;
       }
     }
   }
 
-  function cacheGet(key) {
-    const v = cache.get(key);
-    if (v) {
-      cache.delete(key);
-      cache.set(key, v);
-    }
-    return v;
-  }
-  function cacheSet(key, v) {
-    cache.set(key, v);
-    while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
-  }
-
   const alive = (tab, gen) => tab.generation === gen;
   const tagOf = (tab, gen) => `${tab.tabId}:${gen}`;
+  const canAddFile = (tab) => tab.files.length < MAX_FILES_PER_TAB;
+  const fileKey = (url, context) => `${new URL(context.frameUrl).origin} ${url}`;
 
   function changed(tab, settings) {
     schedulePersist(tab);
@@ -85,82 +80,81 @@ export function createPipeline({ getSettings, getEngine }) {
     changed(tab, settings);
   }
 
-  /** 分析一段文本（带缓存）。返回 { findings, jsRefs, truncated, webpack, mapRef, headerMapRef, bytes, file, cached? } */
-  async function analyzeText(key, text, file, extra = {}) {
-    const hit = cacheGet(key);
-    if (hit) return { ...hit, cached: true };
+  async function analyzeText(text, file, settings, extra = {}) {
     const engine = await getEngine();
     const r = engine.analyze(text, { file, deadline: Date.now() + ANALYZE_BUDGET_MS });
-    const result = {
+    return {
       findings: r.findings,
       jsRefs: r.jsRefs,
       truncated: r.truncated,
-      webpack: analyzeWebpack(text),
-      mapRef: findSourceMapRef(text),
+      webpack: settings.fetchChunks ? analyzeWebpack(text, { maxTemplates: MAX_CHUNK_TEMPLATES, maxIds: MAX_CHUNK_IDS }) : null,
+      mapRef: settings.parseSourcemap ? findSourceMapRef(text) : null,
       headerMapRef: extra.headerMapRef || null,
       bytes: text.length,
-      file,
     };
-    cacheSet(key, result);
-    return result;
   }
 
-  /** 缓存命中时，结果里的来源文件名可能是别的页面的（例如内联脚本），换成当前记录的。 */
-  function relabel(findings, from, to) {
-    return findings.map((f) => ({ ...f, sources: (f.sources || []).map((s) => (s.file === from ? { ...s, file: to } : s)) }));
-  }
-
-  async function applyResult(tab, rec, result, { scriptUrl, depth }, settings) {
-    const findings = result.file && result.file !== rec.url ? relabel(result.findings, result.file, rec.url) : result.findings;
+  async function applyResult(tab, rec, result, { scriptUrl, depth, context }, settings) {
+    const { findings } = result;
     const r = mergeFindings(tab.findings, findings, { maxSources: MAX_SOURCES_PER_FINDING, maxFindings: MAX_FINDINGS_PER_TAB });
     tab.stats.droppedFindings += r.dropped;
-    rec.status = result.cached ? 'cached' : 'ok';
+    rec.status = 'ok';
     rec.findings = findings.length;
     if (!rec.bytes) rec.bytes = result.bytes;
     if (result.truncated) rec.truncated = true;
     changed(tab, settings);
-    discoverChunks(tab, rec, result, scriptUrl, depth, settings);
-    await discoverSourcemap(tab, rec, result, scriptUrl, settings);
+    discoverChunks(tab, rec, result, scriptUrl, depth, context, settings);
+    await discoverSourcemap(tab, rec, result, scriptUrl, context, settings);
   }
 
   // —— 增强 1：webpack chunk 与 JS 引用 ——
-  function discoverChunks(tab, rec, result, scriptUrl, depth, settings) {
-    if (!settings.fetchChunks || !tab.scope.active) return;
+  function discoverChunks(tab, rec, result, scriptUrl, depth, context, settings) {
+    if (!result.webpack || !evaluateFrameScope(tab.pageUrl, context.frameUrl, settings).active) return;
     if (depth + 1 > settings.chunkDepth) return;
+    if (!canAddFile(tab) || tab.stats.active >= settings.maxActiveFetches) return;
+    // Only combine templates and IDs from the same frame document.
+    const group = context.documentId;
     let changedTemplates = false;
     for (const t of result.webpack.templates) {
-      const baseUrl = resolvePublicPath(t.publicPath, { scriptUrl, pageUrl: tab.pageUrl });
+      if (tab.chunkTemplates.length >= MAX_CHUNK_TEMPLATES) break;
+      const baseUrl = resolvePublicPath(t.publicPath, { scriptUrl, pageUrl: context.frameUrl });
       if (!baseUrl) continue;
       const parts = serializeParts(t.parts);
-      const key = `${JSON.stringify(parts)}@${baseUrl}`;
+      const key = `${group}:${JSON.stringify(parts)}@${baseUrl}`;
       if (tab.chunkTemplates.some((x) => x.key === key)) continue;
-      tab.chunkTemplates.push({ parts, baseUrl, key, from: rec.url });
+      tab.chunkTemplates.push({ parts, baseUrl, group, key, from: rec.url });
       changedTemplates = true;
     }
     let changedIds = false;
     for (const id of result.webpack.chunkIds) {
-      if (!tab.chunkIds.has(id)) {
-        tab.chunkIds.add(id);
+      if (tab.chunkIds.size >= MAX_CHUNK_IDS) break;
+      const key = `${group}:${id}`;
+      if (!tab.chunkIds.has(key)) {
+        tab.chunkIds.add(key);
         changedIds = true;
       }
     }
     if (changedTemplates || changedIds) {
-      const ids = [...tab.chunkIds];
+      const prefix = `${group}:`;
+      const ids = [...tab.chunkIds].filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length));
       for (const t of tab.chunkTemplates) {
+        if (t.group !== group) continue;
         for (const url of expandTemplate({ parts: deserializeParts(t.parts), baseUrl: t.baseUrl }, ids)) {
-          enqueueActive(tab, [url], 'chunk', { from: t.from, depth: depth + 1, priority: 0, via: 'webpack 运行时' }, settings);
+          if (!canAddFile(tab)) return;
+          enqueueActive(tab, [url], 'chunk', { from: t.from, depth: depth + 1, priority: 0, via: 'webpack 运行时', context }, settings);
         }
       }
     }
     for (const ref of result.jsRefs) {
-      const urls = resolveJsRef(ref, { scriptUrl, pageUrl: tab.pageUrl });
-      if (urls.length) enqueueActive(tab, urls, 'chunk', { from: rec.url, depth: depth + 1, priority: 2, via: `代码引用 "${ref}"` }, settings);
+      if (!canAddFile(tab)) return;
+      const urls = resolveJsRef(ref, { scriptUrl, pageUrl: context.frameUrl });
+      if (urls.length) enqueueActive(tab, urls, 'chunk', { from: rec.url, depth: depth + 1, priority: 2, via: `代码引用 "${ref}"`, context }, settings);
     }
   }
 
   // —— 增强 2：sourcemap ——
-  async function discoverSourcemap(tab, rec, result, scriptUrl, settings) {
-    if (!settings.parseSourcemap) return;
+  async function discoverSourcemap(tab, rec, result, scriptUrl, context, settings) {
+    if (!settings.parseSourcemap || !canAddFile(tab)) return;
     const ref = result.mapRef || result.headerMapRef;
     if (ref && isDataUri(ref)) {
       // 内联 map：不发网络请求，所以不要求白名单
@@ -170,135 +164,141 @@ export function createPipeline({ getSettings, getEngine }) {
       const mapRec = tab.addFile({ id, url: `${rec.url}#inline-sourcemap`, kind: 'sourcemap', status: 'running', from: rec.url });
       const text = decodeDataUri(ref);
       if (!text) return finish(tab, mapRec, 'error', 'data: URI 解码失败', settings);
+      if (text.length > settings.maxSourcemapSizeMB * MB) return finish(tab, mapRec, 'skipped', '内联 sourcemap 超过大小上限', settings);
       await processSourcemap(tab, tab.generation, mapRec, text, settings);
       return;
     }
-    if (!tab.scope.active) return;
+    if (!evaluateFrameScope(tab.pageUrl, context.frameUrl, settings).active) return;
     if (ref) {
       const url = resolveSourceMapUrl(ref, scriptUrl);
-      if (url) enqueueActive(tab, [url], 'sourcemap', { from: rec.url, depth: 0, priority: 1 }, settings);
+      if (url) enqueueActive(tab, [url], 'sourcemap', { from: rec.url, depth: 0, priority: 1, context }, settings);
     } else if (settings.guessSourcemap && rec.kind !== 'inline') {
       const url = guessSourceMapUrl(scriptUrl);
-      if (url) enqueueActive(tab, [url], 'sourcemap', { from: rec.url, depth: 0, priority: 3, guessed: true }, settings);
+      if (url) enqueueActive(tab, [url], 'sourcemap', { from: rec.url, depth: 0, priority: 3, guessed: true, context }, settings);
     }
   }
 
   async function processSourcemap(tab, gen, rec, text, settings) {
-    const key = `map:${rec.url}`;
-    let entry = cacheGet(key);
-    if (!entry) {
-      let map;
-      try {
-        map = parseSourceMap(text);
-      } catch (e) {
-        return finish(tab, rec, 'error', `sourcemap 解析失败：${e.message}`, settings);
-      }
-      const engine = await getEngine();
-      const deadline = Date.now() + SOURCEMAP_BUDGET_MS;
-      const found = new Map();
-      let truncated = false;
-      let analyzed = 0;
-      for (const s of map.sources) {
-        if (!s.content || shouldSkipSource(s.path, { includeNodeModules: settings.sourcemapNodeModules })) continue;
-        if (Date.now() > deadline) {
-          truncated = true;
-          break;
-        }
-        const r = engine.analyze(s.content, { file: s.path, via: rec.url, deadline });
-        if (r.truncated) truncated = true;
-        mergeFindings(found, r.findings, { maxSources: MAX_SOURCES_PER_FINDING, maxFindings: MAX_FINDINGS_PER_TAB });
-        analyzed++;
-        if (analyzed % 20 === 0) {
-          await yieldToEventLoop();
-          if (!alive(tab, gen)) return;
-        }
-      }
-      entry = {
-        findings: [...found.values()],
-        sources: map.sources.slice(0, MAX_SOURCEMAP_PATHS).map((s) => s.path),
-        sourcesTotal: map.sources.length,
-        sourcesWithContent: map.sources.filter((s) => s.content).length,
-        analyzedSources: analyzed,
-        truncated,
-      };
-      cacheSet(key, entry);
-    } else {
-      rec.status = 'cached';
+    let map;
+    try {
+      map = parseSourceMap(text);
+    } catch (e) {
+      return finish(tab, rec, 'error', `sourcemap 解析失败：${e.message}`, settings);
     }
+    const engine = await getEngine();
     if (!alive(tab, gen)) return;
-    const r = mergeFindings(tab.findings, entry.findings, { maxSources: MAX_SOURCES_PER_FINDING, maxFindings: MAX_FINDINGS_PER_TAB });
+    const deadline = Date.now() + SOURCEMAP_BUDGET_MS;
+    const found = new Map();
+    let truncated = false;
+    let analyzed = 0;
+    for (const s of map.sources) {
+      if (Date.now() > deadline) {
+        truncated = true;
+        break;
+      }
+      if (!s.content || shouldSkipSource(s.path, { includeNodeModules: settings.sourcemapNodeModules })) continue;
+      const r = engine.analyze(s.content, { file: s.path, via: rec.url, deadline });
+      const merged = mergeFindings(found, r.findings, { maxSources: MAX_SOURCES_PER_FINDING, maxFindings: MAX_FINDINGS_PER_TAB });
+      if (r.truncated || merged.dropped) truncated = true;
+      analyzed++;
+      if (analyzed % 20 === 0) {
+        await yieldToEventLoop();
+        if (!alive(tab, gen)) return;
+      }
+    }
+    const r = mergeFindings(tab.findings, [...found.values()], { maxSources: MAX_SOURCES_PER_FINDING, maxFindings: MAX_FINDINGS_PER_TAB });
     tab.stats.droppedFindings += r.dropped;
-    if (rec.status !== 'cached') rec.status = 'ok';
-    rec.findings = entry.findings.length;
-    rec.sources = entry.sources;
-    rec.sourcesTotal = entry.sourcesTotal;
-    rec.sourcesWithContent = entry.sourcesWithContent;
-    rec.analyzedSources = entry.analyzedSources;
-    if (entry.truncated) rec.truncated = true;
-    if (!entry.sourcesWithContent) rec.reason = 'map 中没有 sourcesContent，只能拿到源码文件路径';
+    rec.status = 'ok';
+    rec.findings = found.size;
+    rec.sources = map.sources.slice(0, MAX_SOURCEMAP_PATHS).map((s) => s.path.slice(0, MAX_URL_CHARS));
+    rec.sourcesTotal = map.sources.length;
+    rec.sourcesWithContent = map.sources.reduce((count, s) => count + Number(!!s.content), 0);
+    rec.analyzedSources = analyzed;
+    if (truncated) rec.truncated = true;
+    if (!rec.sourcesWithContent) rec.reason = 'map 中没有 sourcesContent，只能拿到源码文件路径';
     changed(tab, settings);
   }
 
   // —— 排队 ——
+  function checkTarget(tab, url, kind, context, settings) {
+    const scope = evaluateFrameScope(tab.pageUrl, context.frameUrl, settings);
+    const enabled = { loaded: settings.analyzeExternal, chunk: settings.fetchChunks, sourcemap: settings.parseSourcemap }[kind];
+    if (!enabled || !scope.enabled || (kind !== 'loaded' && !scope.active)) {
+      return { ok: false, reason: '当前设置不允许该请求' };
+    }
+    return checkFetch({ url, kind, pageUrl: tab.pageUrl, frameUrl: context.frameUrl, whitelist: settings.whitelist, blacklist: settings.blacklist });
+  }
+
+  function queueJob(lane, tab, rec, candidates, kind, opts, settings) {
+    const gen = tab.generation;
+    if (!lane.push(() => runFetchJob(tab, gen, rec, candidates, kind, opts), { priority: opts.priority, tag: tagOf(tab, gen) })) {
+      return finish(tab, rec, 'skipped', '后台队列已满', settings);
+    }
+    tab.stats.pending++;
+  }
+
   function enqueueActive(tab, urls, kind, opts, settings) {
+    urls = urls.filter((u) => u.length <= MAX_URL_CHARS);
+    if (!urls.length || !canAddFile(tab)) return;
     // 同一个引用的候选地址只要有一个处理过，就不再请求（避免同一个 chunk 被两种拼法重复拉取）
-    if (urls.some((u) => tab.seen.has(u))) return;
-    for (const u of urls) tab.seen.add(u);
+    const keys = urls.map((u) => fileKey(u, opts.context));
+    if (keys.some((key) => tab.seen.has(key))) return;
+    for (const key of keys) tab.seen.add(key);
     const candidates = [];
     let blockedReason = '';
     for (const u of urls) {
-      const gate = checkFetch({ url: u, kind, pageUrl: tab.pageUrl, referrerUrl: opts.from, whitelist: settings.whitelist });
-      if (gate.ok) candidates.push({ url: u, credentials: gate.credentials });
+      const gate = checkTarget(tab, u, kind, opts.context, settings);
+      if (gate.ok) candidates.push(u);
       else if (!blockedReason) blockedReason = gate.reason;
     }
     const rec = tab.addFile({
-      id: urls[0], url: urls[0], kind, status: 'queued', from: opts.from, depth: opts.depth, via: opts.via, guessed: opts.guessed || undefined,
+      id: keys[0], url: urls[0], kind, status: 'queued', from: opts.from, depth: opts.depth, via: opts.via, guessed: opts.guessed || undefined,
     });
     if (!candidates.length) return finish(tab, rec, 'blocked', blockedReason, settings);
     if (tab.stats.active >= settings.maxActiveFetches) {
       return finish(tab, rec, 'skipped', `已达每页主动拉取上限（${settings.maxActiveFetches}），可在设置中调整`, settings);
     }
-    const gen = tab.generation;
-    tab.stats.pending++;
-    activeLane.push(() => runFetchJob(tab, gen, rec, candidates, kind, opts), { priority: opts.priority || 0, tag: tagOf(tab, gen) });
+    queueJob(activeLane, tab, rec, candidates, kind, opts, settings);
     changed(tab, settings);
   }
 
-  function enqueueLoaded(tab, url, frameUrl, settings) {
-    if (tab.seen.has(url)) return;
-    tab.seen.add(url);
-    const rec = tab.addFile({ id: url, url, kind: 'loaded', status: 'queued', frame: frameUrl && frameUrl !== tab.pageUrl ? frameUrl : undefined });
-    const gate = checkFetch({ url, kind: 'loaded', pageUrl: tab.pageUrl });
+  function enqueueLoaded(tab, url, context, settings) {
+    if (!canAddFile(tab) || url.length > MAX_URL_CHARS) return;
+    const id = fileKey(url, context);
+    if (tab.seen.has(id)) return;
+    tab.seen.add(id);
+    const rec = tab.addFile({ id, url, kind: 'loaded', status: 'queued', frame: context.frameUrl !== tab.pageUrl ? context.frameUrl : undefined });
+    const gate = checkTarget(tab, url, 'loaded', context, settings);
     if (!gate.ok) return finish(tab, rec, 'skipped', gate.reason, settings);
-    const gen = tab.generation;
-    if (!cache.has(url)) {
-      if (tab.stats.loaded >= settings.maxLoadedScripts) {
-        return finish(tab, rec, 'skipped', `已达每页已加载脚本上限（${settings.maxLoadedScripts}）`, settings);
-      }
-      tab.stats.loaded++;
+    if (tab.stats.loaded >= settings.maxLoadedScripts) {
+      return finish(tab, rec, 'skipped', `已达每页已加载脚本上限（${settings.maxLoadedScripts}）`, settings);
     }
-    tab.stats.pending++;
-    loadedLane.push(() => runFetchJob(tab, gen, rec, [{ url, credentials: gate.credentials }], 'loaded', { depth: 0 }), { tag: tagOf(tab, gen) });
+    tab.stats.loaded++;
+    queueJob(loadedLane, tab, rec, [url], 'loaded', { depth: 0, context }, settings);
   }
 
   async function runFetchJob(tab, gen, rec, candidates, kind, opts) {
     return track(async () => {
+      let settings;
+      const { context } = opts;
       try {
         if (!alive(tab, gen)) return;
-        const settings = await getSettings();
+        settings = await getSettings();
+        if (!alive(tab, gen)) return;
         currentSettings = settings;
         rec.status = 'running';
         changed(tab, settings);
         let lastReason = '';
         let attempted = 0;
-        for (const c of candidates) {
+        for (const url of candidates) {
+          const current = await isCurrentDocument(tab.tabId, context);
+          settings = await getSettings();
           if (!alive(tab, gen)) return;
-          // 1. 缓存命中：不发请求、不占预算
-          if (kind === 'sourcemap' ? cache.has(`map:${c.url}`) : cache.has(c.url)) {
-            rec.url = c.url;
-            if (kind === 'sourcemap') await processSourcemap(tab, gen, rec, null, settings);
-            else await applyResult(tab, rec, { ...cacheGet(c.url), cached: true }, { scriptUrl: c.url, depth: opts.depth }, settings);
-            return;
+          if (!current) return finish(tab, rec, 'blocked', '来源文档已离开', settings);
+          const gate = checkTarget(tab, url, kind, context, settings);
+          if (!gate.ok) {
+            lastReason = gate.reason;
+            continue;
           }
           // 2. 主动拉取占用每页预算
           if (kind !== 'loaded') {
@@ -310,27 +310,36 @@ export function createPipeline({ getSettings, getEngine }) {
           }
           attempted++;
           const maxBytes = (kind === 'sourcemap' ? settings.maxSourcemapSizeMB : settings.maxFileSizeMB) * MB;
-          const res = await fetchText(c.url, { credentials: c.credentials, maxBytes });
+          const request = { tabId: tab.tabId, context, controller: new AbortController() };
+          requests.add(request);
+          let res;
+          try {
+            res = await fetchText(url, { credentials: gate.credentials, maxBytes, signal: request.controller.signal });
+          } finally {
+            requests.delete(request);
+          }
           if (!alive(tab, gen)) return;
+          if (request.controller.signal.aborted) return finish(tab, rec, 'blocked', '请求已取消', settings);
           if (!res.ok) {
             lastReason = res.reason;
             continue;
           }
-          rec.url = c.url;
+          rec.url = url;
           rec.bytes = res.bytes;
           if (kind === 'sourcemap') {
             await processSourcemap(tab, gen, rec, res.text, settings);
           } else {
-            const result = await analyzeText(c.url, res.text, c.url, { headerMapRef: res.sourcemapHeader });
+            const result = await analyzeText(res.text, url, settings, { headerMapRef: res.sourcemapHeader });
             if (!alive(tab, gen)) return;
-            await applyResult(tab, rec, result, { scriptUrl: res.finalUrl || c.url, depth: opts.depth }, settings);
+            await applyResult(tab, rec, result, { scriptUrl: url, depth: opts.depth, context }, settings);
           }
           return;
         }
         // 所有候选地址都失败了
         let reason = lastReason || '请求失败';
         if (candidates.length > 1) reason += `（共尝试 ${attempted} 个候选地址）`;
-        if (opts.guessed) finish(tab, rec, 'skipped', `猜测的 .map 不存在：${reason}`, settings);
+        if (!attempted && !/上限/.test(reason)) finish(tab, rec, 'blocked', reason, settings);
+        else if (opts.guessed) finish(tab, rec, 'skipped', `猜测的 .map 不存在：${reason}`, settings);
         else finish(tab, rec, /上限/.test(reason) ? 'skipped' : 'error', reason, settings);
       } finally {
         if (alive(tab, gen)) {
@@ -344,26 +353,33 @@ export function createPipeline({ getSettings, getEngine }) {
   // —— 对外接口 ——
 
   /** 处理 content script 发来的一批脚本。 */
-  async function handleScripts(tab, { inline = [], external = [], frameUrl = '' }) {
-    const settings = await getSettings();
-    currentSettings = settings;
+  async function handleScripts(tab, { inline = [], external = [], context }) {
     const gen = tab.generation;
+    const settings = await getSettings();
+    if (!alive(tab, gen) || !evaluateFrameScope(tab.pageUrl, context.frameUrl, settings).enabled) return;
+    currentSettings = settings;
     if (settings.analyzeExternal) {
-      for (const url of external) if (typeof url === 'string') enqueueLoaded(tab, url, frameUrl, settings);
+      for (const url of external.slice(0, 128)) if (typeof url === 'string') enqueueLoaded(tab, url, context, settings);
     }
     if (settings.analyzeInline) {
-      for (const s of inline) {
+      for (const s of inline.slice(0, 500)) {
         if (!alive(tab, gen)) return;
-        if (s && typeof s.text === 'string' && typeof s.hash === 'string') await track(() => processInline(tab, s, frameUrl, settings));
+        if (!canAddFile(tab) || tab.inlineCount >= MAX_INLINE_FILES || tab.inlineChars >= MAX_INLINE_CHARS) break;
+        const latest = await getSettings();
+        if (!alive(tab, gen) || !latest.analyzeInline || !evaluateFrameScope(tab.pageUrl, context.frameUrl, latest).enabled) return;
+        if (s && typeof s.text === 'string' && typeof s.hash === 'string') await track(() => processInline(tab, s, context, latest));
       }
     }
     changed(tab, settings);
   }
 
-  async function processInline(tab, s, frameUrl, settings) {
-    const id = `inline:${s.hash}`;
+  async function processInline(tab, s, context, settings) {
+    if (!canAddFile(tab) || tab.inlineCount >= MAX_INLINE_FILES || s.hash.length > 32 || s.text.length > MAX_INLINE_FILE_CHARS || tab.inlineChars + s.text.length > MAX_INLINE_CHARS) return;
+    const { frameUrl } = context;
+    const id = `inline:${context.documentId}:${s.hash}`;
     if (tab.seen.has(id)) return;
     tab.seen.add(id);
+    tab.inlineChars += s.text.length;
     const n = ++tab.inlineCount;
     const base = frameUrl || tab.pageUrl;
     const label = `${base.split('#')[0]}#inline-${n}`;
@@ -372,9 +388,9 @@ export function createPipeline({ getSettings, getEngine }) {
       frame: frameUrl && frameUrl !== tab.pageUrl ? frameUrl : undefined, scriptType: s.type || undefined,
     });
     const gen = tab.generation;
-    const result = await analyzeText(id, s.text, label);
+    const result = await analyzeText(s.text, label, settings);
     if (!alive(tab, gen)) return;
-    await applyResult(tab, rec, result, { scriptUrl: base, depth: 0 }, settings);
+    await applyResult(tab, rec, result, { scriptUrl: base, depth: 0, context }, settings);
     await yieldToEventLoop();
   }
 
@@ -383,11 +399,14 @@ export function createPipeline({ getSettings, getEngine }) {
     const match = (tag) => typeof tag === 'string' && tag.startsWith(`${tabId}:`);
     loadedLane.drop(match);
     activeLane.drop(match);
+    abortRequests((request) => request.tabId === tabId);
   }
 
-  function clearCache() {
-    cache.clear();
+  function abortRequests(predicate) {
+    for (const request of requests) {
+      if (predicate(request)) request.controller.abort();
+    }
   }
 
-  return { handleScripts, cancelTab, clearCache };
+  return { handleScripts, cancelTab, abortRequests };
 }

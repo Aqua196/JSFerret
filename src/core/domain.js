@@ -102,8 +102,11 @@ export function isSameSite(hostA, hostB) {
 
 /** 主机是否为本机/内网（localhost、*.local、内网 IP）。 */
 export function isPrivateHost(host) {
-  const h = (host || '').toLowerCase();
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  const h = (host || '').toLowerCase().replace(/\.$/, '');
+  const ip6 = h.startsWith('[') && h.endsWith(']') ? h.slice(1, -1) : h;
+  // Treat IPv6 literals outside the global unicast range as local or special-use.
+  if (ip6.includes(':')) return !/^[23][a-f0-9]{3}:/.test(ip6) || ip6.startsWith('2001:db8:');
+  if (!h.includes('.') || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
   return isInternalIPv4(h);
 }
 

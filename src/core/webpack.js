@@ -335,7 +335,7 @@ function findPublicPath(code, owner, nearIndex) {
  * 返回 { templates: [{ parts, publicPath, kind }], chunkIds: string[] }
  *   publicPath: { type: 'literal' | 'auto', value } 或 null（同文件里没找到）
  */
-export function analyzeWebpack(code) {
+export function analyzeWebpack(code, { maxTemplates = Infinity, maxIds = Infinity } = {}) {
   const templates = [];
   const chunkIds = new Set();
   if (!code) return { templates, chunkIds: [] };
@@ -355,15 +355,15 @@ export function analyzeWebpack(code) {
 
   WP5_U_RE.lastIndex = 0;
   let m;
-  while ((m = WP5_U_RE.exec(code)) !== null) {
+  while (templates.length < maxTemplates && (m = WP5_U_RE.exec(code)) !== null) {
     tryTemplate(m.index + m[0].length, m[2] || m[3], m[1], 'webpack5');
   }
   WP4_P_RE.lastIndex = 0;
-  while ((m = WP4_P_RE.exec(code)) !== null) {
+  while (templates.length < maxTemplates && (m = WP4_P_RE.exec(code)) !== null) {
     tryTemplate(m.index + m[0].length, null, m[1], 'webpack4');
   }
   CHUNK_CALL_RE.lastIndex = 0;
-  while ((m = CHUNK_CALL_RE.exec(code)) !== null) {
+  while (chunkIds.size < maxIds && (m = CHUNK_CALL_RE.exec(code)) !== null) {
     chunkIds.add(m[1].replace(/^["']|["']$/g, ''));
   }
   return { templates, chunkIds: [...chunkIds] };

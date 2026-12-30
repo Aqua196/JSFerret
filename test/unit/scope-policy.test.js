@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePattern, parsePatternList, hostMatchesPattern, evaluateScope } from '../../src/core/scope.js';
+import { parsePattern, parsePatternList, hostMatchesPattern, evaluateScope, evaluateFrameScope } from '../../src/core/scope.js';
 import { checkFetch, looksLikeJsUrl, looksLikeMapUrl } from '../../src/core/fetch-policy.js';
 import { normalizeSettings, DEFAULT_SETTINGS } from '../../src/core/settings.js';
 
@@ -45,22 +45,24 @@ test('looksLikeJsUrl / looksLikeMapUrl', () => {
   assert.equal(looksLikeMapUrl('https://t.com/api/transfer?x=.map'), false);
 });
 
-test('拉取闸门：已加载脚本只要求是 .js（不重拉 JSONP 接口）', () => {
+test('拉取闸门：已加载脚本只在同源时携带凭据', () => {
   const page = 'https://www.target.com/';
   assert.equal(checkFetch({ url: 'https://cdn.other.com/lib.js', kind: 'loaded', pageUrl: page }).ok, true);
   assert.equal(checkFetch({ url: 'https://cdn.other.com/lib.js', kind: 'loaded', pageUrl: page }).credentials, 'omit');
-  assert.equal(checkFetch({ url: 'https://static.target.com/app.js', kind: 'loaded', pageUrl: page }).credentials, 'include');
+  assert.equal(checkFetch({ url: 'https://www.target.com/app.js', kind: 'loaded', pageUrl: page }).credentials, 'include');
+  assert.equal(checkFetch({ url: 'https://www.target.com:8443/app.js', kind: 'loaded', pageUrl: page }).credentials, 'omit');
+  assert.equal(checkFetch({ url: 'https://static.target.com/app.js', kind: 'loaded', pageUrl: page }).credentials, 'omit');
+  assert.equal(checkFetch({ url: 'https://www.target.com/app.js', kind: 'loaded', pageUrl: page, frameUrl: 'https://frame.example/' }).credentials, 'omit');
   assert.equal(checkFetch({ url: 'https://www.target.com/api/user?callback=jsonp1', kind: 'loaded', pageUrl: page }).ok, false);
 });
 
-test('拉取闸门：推断出的 chunk/map 必须同站点或白名单，路径必须是 .js/.map', () => {
+test('拉取闸门：跨源 chunk/map 需要显式白名单及正确扩展名', () => {
   const page = 'https://www.target.com/';
-  const ref = 'https://cdn.target-static.com/js/main.js';
-  const c = (url, kind = 'chunk', extra = {}) => checkFetch({ url, kind, pageUrl: page, referrerUrl: ref, ...extra });
+  const c = (url, kind = 'chunk', extra = {}) => checkFetch({ url, kind, pageUrl: page, ...extra });
   assert.equal(c('https://www.target.com/js/1.js').ok, true);
-  assert.equal(c('https://cdn.target-static.com/js/2.js').ok, true); // 与引用脚本同站点
-  assert.equal(c('https://evil.com/x.js').ok, false);
-  assert.equal(c('https://evil.com/x.js', 'chunk', { whitelist: ['evil.com'] }).ok, true);
+  assert.equal(c('https://cdn.example/js/2.js').ok, false);
+  assert.deepEqual(c('https://cdn.example/js/2.js', 'chunk', { whitelist: ['cdn.example'] }), { ok: true, reason: '白名单', credentials: 'omit' });
+  assert.equal(c('https://cdn.example/js/2.js', 'chunk', { whitelist: ['cdn.example'], blacklist: ['cdn.example'] }).ok, false);
   assert.equal(c('https://www.target.com/api/delete').ok, false); // 不是 .js
   assert.equal(c('https://www.target.com/api/transfer?to=x&f=.map', 'sourcemap').ok, false);
   assert.equal(c('https://www.target.com/js/1.js.map', 'sourcemap').ok, true);
@@ -69,11 +71,26 @@ test('拉取闸门：推断出的 chunk/map 必须同站点或白名单，路径
   assert.equal(c('https://www.target.com/a.js', 'other').ok, false);
 });
 
-test('拉取闸门：公网页面不能让插件去请求内网地址', () => {
-  const r = checkFetch({ url: 'http://192.168.1.1/admin.js', kind: 'chunk', pageUrl: 'https://www.target.com/', referrerUrl: 'http://192.168.1.1/x.js' });
-  assert.equal(r.ok, false);
-  // 本身就在内网的页面（比如测试环境）可以
+test('拉取闸门：跨公网和内网需要显式白名单', () => {
+  const pageUrl = 'https://www.target.com/';
+  for (const url of ['http://192.168.1.1/app.js', 'http://[::1]/app.js', 'http://[fd00::1]/app.js']) {
+    assert.equal(checkFetch({ url, kind: 'loaded', pageUrl }).ok, false);
+    assert.equal(checkFetch({ url, kind: 'chunk', pageUrl }).ok, false);
+  }
+  assert.equal(checkFetch({ url: 'http://[::1]/app.js', kind: 'chunk', pageUrl, whitelist: ['[0:0:0:0:0:0:0:1]'] }).ok, true);
   assert.equal(checkFetch({ url: 'http://192.168.1.1/a.js', kind: 'chunk', pageUrl: 'http://192.168.1.1/' }).ok, true);
+});
+
+test('iframe：跨源收集需要独立授权，黑名单优先', () => {
+  const top = 'https://www.target.com/';
+  const frame = 'https://frame.example/';
+  const settings = normalizeSettings({ scopeMode: 'all', whitelist: ['www.target.com'] });
+  assert.equal(evaluateFrameScope(top, top + 'embedded', settings).active, true);
+  assert.equal(evaluateFrameScope(top, frame, settings).enabled, false);
+  const allowed = { ...settings, whitelist: [...settings.whitelist, 'frame.example'] };
+  assert.equal(evaluateFrameScope(top, frame, allowed).active, true);
+  assert.equal(evaluateFrameScope(top, frame, { ...allowed, blacklist: ['frame.example'] }).enabled, false);
+  assert.equal(evaluateFrameScope(top, frame, { ...allowed, whitelist: ['frame.example'] }).active, false);
 });
 
 test('设置规范化', () => {

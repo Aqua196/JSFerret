@@ -1,5 +1,5 @@
 // 设置页：读写 chrome.storage.local 中的 settings。
-// service worker 监听 storage 变化，保存后立即生效（已打开的页面需"重新扫描"或刷新）。
+// 关闭功能和撤销授权后，后台立即采用新设置。
 
 import { h, toast } from '../shared/dom.js';
 import { loadSettings, saveSettings } from '../shared/storage.js';
@@ -149,7 +149,7 @@ form.addEventListener('submit', async (e) => {
   }
   const saved = await saveSettings(settings);
   fill(saved);
-  setStatus('已保存。已打开的页面需要在弹窗中点"重新扫描"或刷新后生效。', 'ok');
+  setStatus('已保存。要在已打开的页面启用新功能，请重新扫描或刷新。', 'ok');
   toast('已保存');
 });
 

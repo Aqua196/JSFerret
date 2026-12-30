@@ -2,9 +2,7 @@
 //
 // 只做"收集"：
 //   - 内联 <script> 的文本（包括 type="application/json" 的状态数据，如 __NEXT_DATA__）
-//   - 外链脚本的 URL：<script src>、<link rel=modulepreload/preload/prefetch as=script>、
-//     以及 Resource Timing（PerformanceObserver）里所有脚本资源——
-//     webpack 加载完 chunk 后会删除 <script> 标签，只看 DOM 会漏掉，所以必须看 Resource Timing。
+//   - 外链脚本的 URL：可信的脚本 load 事件和带成功状态的 Resource Timing。
 //   - SPA 后续动态插入的脚本（MutationObserver）
 // 不做：分析（在 service worker 里做，不占页面主线程）、任何网络请求。
 //
@@ -23,16 +21,21 @@
   const MSG = { PAGE_INIT: 'jsf:page-init', SCRIPTS: 'jsf:scripts', RESEND: 'jsf:resend' };
   const MAX_INLINE_CHARS = 2_000_000; // 单个内联脚本上限
   const MAX_BATCH_CHARS = 8_000_000; // 单条消息上限（runtime 消息有 64MB 限制，留足余量）
+  const MAX_EXTERNAL = 2000;
+  const MAX_INLINE = 500;
+  const MAX_INLINE_TOTAL = 16_000_000;
+  const MAX_URL_CHARS = 4096;
   const MIN_INLINE_CHARS = 16;
   const FLUSH_DELAY_MS = 600;
 
-  const isTop = window.top === window;
   let token = newToken();
   let active = false;
   let options = { analyzeInline: true, analyzeExternal: true };
   let domReady = document.readyState !== 'loading';
   const sentUrls = new Set();
+  const loadedUrls = new Set();
   const sentInline = new Set();
+  let inlineChars = 0;
   let pendingInline = [];
   let pendingExternal = [];
   let flushTimer = 0;
@@ -66,42 +69,40 @@
   }
 
   function addExternal(raw) {
-    if (!active || !options.analyzeExternal || !raw) return;
+    if (!raw || raw.length > MAX_URL_CHARS) return;
     const abs = absolutize(raw);
     if (!abs || !/^https?:/i.test(abs)) return;
     const url = abs.split('#')[0];
-    if (sentUrls.has(url)) return;
+    if (!loadedUrls.has(url)) {
+      if (loadedUrls.size >= MAX_EXTERNAL) return;
+      loadedUrls.add(url);
+    }
+    if (!active || !options.analyzeExternal || sentUrls.has(url)) return;
     sentUrls.add(url);
     pendingExternal.push(url);
     scheduleFlush();
   }
 
   function addInline(el) {
-    if (!active || !options.analyzeInline || el.src) return;
+    if (!active || !options.analyzeInline || el.src || sentInline.size >= MAX_INLINE || inlineChars >= MAX_INLINE_TOTAL) return;
     let text = el.textContent || '';
     if (text.trim().length < MIN_INLINE_CHARS) return;
     if (text.length > MAX_INLINE_CHARS) text = text.slice(0, MAX_INLINE_CHARS);
+    if (inlineChars + text.length > MAX_INLINE_TOTAL) return;
     const hash = hashText(text);
     if (sentInline.has(hash)) return;
     sentInline.add(hash);
+    inlineChars += text.length;
     pendingInline.push({ hash, text, type: (el.type || '').toLowerCase() });
     scheduleFlush();
   }
 
-  function handleScriptElement(el) {
-    if (el.src) addExternal(el.src);
-    else addInline(el);
-  }
-
   function scanDom() {
-    for (const s of document.scripts) handleScriptElement(s);
-    const links = document.querySelectorAll(
-      'link[rel="modulepreload"][href], link[rel="preload"][as="script"][href], link[rel="prefetch"][as="script"][href]',
-    );
-    for (const l of links) addExternal(l.href);
+    for (const s of document.scripts) addInline(s);
   }
 
   function isScriptEntry(e) {
+    if (e.responseStatus < 200 || e.responseStatus >= 300 || !e.responseStatus) return false;
     if (e.initiatorType === 'script') return true;
     const path = String(e.name).split(/[?#]/)[0];
     return /\.m?js$/i.test(path);
@@ -130,9 +131,8 @@
         size += item.text.length;
         inline.push(item);
       }
-      const external = pendingExternal;
-      pendingExternal = [];
-      send({ type: MSG.SCRIPTS, token, isTop, frameUrl: location.href, inline, external });
+      const external = pendingExternal.splice(0, 128);
+      send({ type: MSG.SCRIPTS, token, inline, external });
     }
   }
 
@@ -149,6 +149,7 @@
   function start() {
     active = true;
     if (options.analyzeExternal) {
+      for (const url of loadedUrls) addExternal(url);
       scanPerformance();
       try {
         perfObserver = new PerformanceObserver((list) => {
@@ -165,12 +166,9 @@
       for (const r of records) {
         for (const node of r.addedNodes) {
           if (node.nodeType !== 1) continue;
-          if (node.nodeName === 'SCRIPT') handleScriptElement(node);
-          else if (node.nodeName === 'LINK') {
-            const rel = (node.rel || '').toLowerCase();
-            if (rel === 'modulepreload' || ((rel === 'preload' || rel === 'prefetch') && node.as === 'script')) addExternal(node.href);
-          } else if (node.getElementsByTagName) {
-            for (const s of node.getElementsByTagName('script')) handleScriptElement(s);
+          if (node.nodeName === 'SCRIPT') addInline(node);
+          else if (node.getElementsByTagName) {
+            for (const s of node.getElementsByTagName('script')) addInline(s);
           }
         }
       }
@@ -194,7 +192,7 @@
   async function init() {
     let res = null;
     try {
-      res = await chrome.runtime.sendMessage({ type: MSG.PAGE_INIT, token, isTop, url: location.href });
+      res = await chrome.runtime.sendMessage({ type: MSG.PAGE_INIT, token });
     } catch {
       return;
     }
@@ -207,9 +205,16 @@
     stop();
     sentUrls.clear();
     sentInline.clear();
+    inlineChars = 0;
     token = newToken();
     init();
   }
+
+  // Cross-origin resource timing may hide the status. Capture browser load events early.
+  document.addEventListener('load', (e) => {
+    const node = e.target;
+    if (e.isTrusted && node?.nodeName === 'SCRIPT' && node.src) addExternal(node.src);
+  }, true);
 
   document.addEventListener(
     'DOMContentLoaded',

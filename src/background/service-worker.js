@@ -10,11 +10,11 @@
 import { MSG } from '../shared/messages.js';
 import { loadSettings, onSettingsChanged } from '../shared/storage.js';
 import { SETTINGS_KEY, normalizeSettings, ENGINE_FIELDS } from '../core/settings.js';
-import { evaluateScope } from '../core/scope.js';
+import { evaluateFrameScope, evaluateScope } from '../core/scope.js';
 import { createEngine } from '../core/extractor.js';
 import { parseCustomRules } from '../core/rules.js';
-import { isSameSite, safeURL } from '../core/domain.js';
-import { getTab, schedulePersist, persistNow, deleteTab, cleanupClosedTabs } from './tab-state.js';
+import { safeURL } from '../core/domain.js';
+import { allLoadedTabs, getTab, schedulePersist, persistNow, deleteTab, cleanupClosedTabs } from './tab-state.js';
 import { createPipeline } from './pipeline.js';
 import { applyBadge } from './badge.js';
 
@@ -47,71 +47,103 @@ function getEngine() {
   return enginePromise;
 }
 
-const pipeline = createPipeline({ getSettings, getEngine });
+async function getFrame(tabId, frameId) {
+  try {
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId });
+    return frame?.documentLifecycle === 'active' ? frame : null;
+  } catch {
+    return null;
+  }
+}
+
+async function currentFrames(tabId, frameId) {
+  const top = getFrame(tabId, 0);
+  return Promise.all([top, frameId === 0 ? top : getFrame(tabId, frameId)]);
+}
+
+async function isCurrentDocument(tabId, { frameId, documentId, topDocumentId }) {
+  const [top, frame] = await currentFrames(tabId, frameId);
+  return top?.documentId === topDocumentId && frame?.documentId === documentId;
+}
+
+const pipeline = createPipeline({ getSettings, getEngine, isCurrentDocument });
+const POLICY_FIELDS = ['enabled', 'scopeMode', 'whitelist', 'blacklist', 'analyzeExternal', 'fetchChunks', 'parseSourcemap'];
 
 onSettingsChanged((next, prev) => {
   settingsPromise = Promise.resolve(next);
   if (ENGINE_FIELDS.some((k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]))) {
     enginePromise = null;
-    pipeline.clearCache();
+  }
+  if (!POLICY_FIELDS.some((k) => JSON.stringify(next[k]) !== JSON.stringify(prev[k]))) return;
+  pipeline.abortRequests(() => true);
+  for (const tab of allLoadedTabs()) {
+    tab.scope = evaluateScope(tab.pageUrl, next);
+    schedulePersist(tab);
+    applyBadge(tab, next);
   }
 });
 
-const hostOf = (u) => safeURL(u)?.hostname || '';
+function setTopDocument(tab, { url, documentId }, settings) {
+  const scope = evaluateScope(url, settings);
+  if (tab.documentId !== documentId) {
+    pipeline.cancelTab(tab.tabId);
+    const origin = safeURL(url)?.origin;
+    const keep = settings.accumulateAcrossPages && tab.scope.enabled && scope.enabled && origin === safeURL(tab.pageUrl)?.origin;
+    if (keep) {
+      tab.generation++;
+      tab.token = null;
+      tab.stats.pending = 0;
+      for (const file of tab.files) {
+        if (file.status === 'queued' || file.status === 'running') file.status = 'skipped';
+      }
+    } else {
+      tab.reset();
+    }
+  }
+  tab.pageUrl = url;
+  tab.documentId = documentId;
+  tab.scope = scope;
+}
+
+async function senderContext(sender) {
+  const tabId = sender.tab?.id;
+  if (!Number.isInteger(tabId) || tabId < 0 || !sender.documentId || !Number.isInteger(sender.frameId)) return null;
+  const [top, frame] = await currentFrames(tabId, sender.frameId);
+  if (!top || frame?.documentId !== sender.documentId) return null;
+  return { tabId, top, context: { frameId: sender.frameId, documentId: frame.documentId, topDocumentId: top.documentId, frameUrl: frame.url } };
+}
 
 // —— 消息处理 ——
 const handlers = {
   /** 每个 frame 的 content script 启动时调用。顶层 frame 的新 token 意味着新页面。 */
   async [MSG.PAGE_INIT](msg, sender) {
-    const tabId = sender.tab && sender.tab.id;
-    if (typeof tabId !== 'number' || tabId < 0) return { enabled: false };
-    const settings = await getSettings();
+    const source = await senderContext(sender);
+    if (!source || typeof msg.token !== 'string' || msg.token.length > 64) return { enabled: false };
+    const { tabId, top, context } = source;
     const tab = await getTab(tabId);
-    const reply = (enabled) => ({ enabled, analyzeInline: settings.analyzeInline, analyzeExternal: settings.analyzeExternal });
-
-    if (sender.frameId === 0) {
-      const url = String(msg.url || sender.tab.url || '');
-      const scope = evaluateScope(url, settings);
-      if (tab.token && tab.token !== msg.token) {
-        const keep = settings.accumulateAcrossPages && tab.scope.enabled && scope.enabled && isSameSite(hostOf(tab.pageUrl), hostOf(url));
-        if (keep) {
-          tab.token = msg.token;
-          tab.pageUrl = url;
-          tab.scope = scope;
-        } else {
-          pipeline.cancelTab(tabId);
-          tab.reset({ token: msg.token, pageUrl: url, scope });
-        }
-      } else {
-        // 首次（或重新扫描后）：直接采用
-        tab.token = msg.token;
-        tab.pageUrl = url;
-        tab.scope = scope;
-      }
-      schedulePersist(tab);
-      applyBadge(tab, settings);
-      return reply(scope.enabled);
-    }
-
-    // 子 frame：沿用顶层页面的作用域（iframe 里的脚本算在所属标签页上）
-    if (!tab.pageUrl) {
-      tab.pageUrl = sender.tab.url || '';
-      tab.scope = evaluateScope(tab.pageUrl, settings);
-    }
-    return reply(!!tab.scope.enabled);
+    if (!await isCurrentDocument(tabId, context)) return { enabled: false };
+    const settings = await getSettings();
+    setTopDocument(tab, top, settings);
+    if (sender.frameId === 0) tab.token = msg.token;
+    schedulePersist(tab);
+    applyBadge(tab, settings);
+    const { enabled } = evaluateFrameScope(top.url, context.frameUrl, settings);
+    return { enabled, analyzeInline: settings.analyzeInline, analyzeExternal: settings.analyzeExternal };
   },
 
   async [MSG.SCRIPTS](msg, sender) {
-    const tabId = sender.tab && sender.tab.id;
-    if (typeof tabId !== 'number' || tabId < 0) return { ok: false };
+    const source = await senderContext(sender);
+    if (!source) return { ok: false, reason: 'stale' };
+    const { tabId, top, context } = source;
     const tab = await getTab(tabId);
-    if (!tab.scope.enabled) return { ok: false, reason: 'out-of-scope' };
+    const settings = await getSettings();
+    if (tab.documentId !== top.documentId || !evaluateFrameScope(top.url, context.frameUrl, settings).enabled) return { ok: false, reason: 'out-of-scope' };
     if (sender.frameId === 0 && msg.token !== tab.token) return { ok: false, reason: 'stale' };
     pipeline
       .handleScripts(tab, {
         inline: Array.isArray(msg.inline) ? msg.inline : [],
         external: Array.isArray(msg.external) ? msg.external : [],
-        frameUrl: typeof msg.frameUrl === 'string' ? msg.frameUrl : '',
+        context,
       })
       .catch((e) => console.warn('[JSFerret] 处理脚本失败', e));
     return { ok: true };
@@ -123,14 +155,13 @@ const handlers = {
     const settings = await getSettings();
     const tab = await getTab(tabId);
     pipeline.cancelTab(tabId);
-    pipeline.clearCache();
     let pageUrl = tab.pageUrl;
     try {
       pageUrl = (await chrome.tabs.get(tabId)).url || pageUrl;
     } catch {
       /* ignore */
     }
-    tab.reset({ token: null, pageUrl, scope: evaluateScope(pageUrl, settings) });
+    tab.reset({ documentId: tab.documentId, pageUrl, scope: evaluateScope(pageUrl, settings) });
     await persistNow(tab);
     await applyBadge(tab, settings);
     try {
@@ -150,7 +181,7 @@ const handlers = {
     const settings = await getSettings();
     const tab = await getTab(tabId);
     pipeline.cancelTab(tabId);
-    tab.reset({ token: tab.token, pageUrl: tab.pageUrl, scope: tab.scope });
+    tab.reset({ token: tab.token, documentId: tab.documentId, pageUrl: tab.pageUrl, scope: tab.scope });
     await persistNow(tab);
     await applyBadge(tab, settings);
     return { ok: true };
@@ -159,7 +190,8 @@ const handlers = {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const handler = msg && typeof msg.type === 'string' ? handlers[msg.type] : null;
-  if (!handler || sender.id !== chrome.runtime.id) return false;
+  if (!Object.hasOwn(handlers, msg?.type) || sender.id !== chrome.runtime.id) return false;
+  if ((msg.type === MSG.RESCAN || msg.type === MSG.CLEAR) && !sender.url?.startsWith(chrome.runtime.getURL('src/popup/popup.html'))) return false;
   Promise.resolve()
     .then(() => handler(msg, sender))
     .then(
@@ -170,6 +202,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       },
     );
   return true; // 异步回复
+});
+
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, documentId, documentLifecycle }) => {
+  if (documentLifecycle !== 'active') return;
+  pipeline.abortRequests((request) => request.tabId === tabId &&
+    (frameId === 0 ? request.context.topDocumentId !== documentId :
+      request.context.frameId === frameId && request.context.documentId !== documentId));
+  if (frameId !== 0) return;
+  (async () => {
+    const tab = await getTab(tabId);
+    const settings = await getSettings();
+    const top = await getFrame(tabId, 0);
+    if (top?.documentId !== documentId || tab.documentId === documentId) return;
+    setTopDocument(tab, top, settings);
+    schedulePersist(tab);
+    applyBadge(tab, settings);
+  })().catch((e) => console.warn('[JSFerret] 无法更新导航状态', e));
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

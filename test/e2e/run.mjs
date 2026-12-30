@@ -2,41 +2,25 @@
 //
 //   npm run test:e2e
 //
-// 需要本机安装了 Playwright（不是项目依赖，没装就跳过）：npm i -g playwright && npx playwright install chromium
+// 先运行 npm ci 和 npx playwright install chromium。
 // 只访问 test/site 启动的本地服务器，不访问任何真实网站。
 //
 // 检查内容：
 //   1. 各场景（内联、外链、分包、sourcemap、iframe、SPA……）的发现都被提取出来
 //   2. 边界：插件发出的请求（Sec-Fetch-Dest: empty）全部是 .js/.map；提取出的接口从未被请求；
 //      越界的 JS 引用被拦截；JSONP 接口不被重新请求；非白名单站点上插件不发任何请求
-//   3. 角标、弹窗（搜索、导出）、设置页可用；截图保存到 docs/screenshots/
+//   3. 角标、弹窗（搜索、导出）、设置页可用；截图保存到 test/e2e/output/
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
+import { chromium } from 'playwright';
 import { createSiteServer } from '../site/server.mjs';
 import { FAKE } from '../helpers/fake.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const SHOTS = path.join(ROOT, 'docs/screenshots');
-const require = createRequire(import.meta.url);
-
-let chromium;
-try {
-  ({ chromium } = require('playwright'));
-} catch {
-  try {
-    ({ chromium } = require(path.join(execGlobalRoot(), 'playwright')));
-  } catch {
-    console.log('SKIP: 未找到 Playwright（npm i -g playwright 后再运行）');
-    process.exit(0);
-  }
-}
-function execGlobalRoot() {
-  return require('node:child_process').execSync('npm root -g').toString().trim();
-}
+const SHOTS = path.join(ROOT, 'test/e2e/output');
 
 const results = [];
 function check(name, ok, detail = '') {
@@ -50,15 +34,15 @@ const port = await site.listen(0);
 const BASE = `http://localhost:${port}`;
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'jsferret-e2e-'));
 
-const context = await chromium.launchPersistentContext(profile, {
-  headless: true,
-  channel: 'chromium', // 默认的 headless shell 不支持扩展
-  viewport: { width: 1100, height: 800 },
-  acceptDownloads: true,
-  args: [`--disable-extensions-except=${ROOT}`, `--load-extension=${ROOT}`],
-});
-
+let context;
 try {
+  context = await chromium.launchPersistentContext(profile, {
+    headless: true,
+    channel: 'chromium', // 默认的 headless shell 不支持扩展
+    viewport: { width: 1100, height: 800 },
+    acceptDownloads: true,
+    args: [`--disable-extensions-except=${ROOT}`, `--load-extension=${ROOT}`],
+  });
   let [sw] = context.serviceWorkers();
   if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
   const extId = new URL(sw.url()).host;
@@ -236,10 +220,25 @@ try {
   await sleep(5000);
   const after = await snapshot(tabId);
   check('重新扫描：结果重新生成', after && after.findings.length >= before * 0.9, `${before} → ${after?.findings.length}`);
+
+  await sw.evaluate(async () => {
+    const { settings } = await chrome.storage.local.get('settings');
+    await chrome.storage.local.set({ settings: { ...settings, enabled: false } });
+  });
+  await popup.waitForFunction(() => document.getElementById('scope-pill').textContent === '未运行');
+  await page.evaluate(() => {
+    const script = document.createElement('script');
+    script.textContent = 'window.__disabledFixture = "/api/regression/disabled";';
+    document.body.append(script);
+  });
+  await sleep(1100);
+  const disabled = await snapshot(tabId);
+  check('关闭总开关立即阻止已有页面收集新内容', disabled?.scope.enabled === false &&
+    !disabled.findings.some((f) => f.value === '/api/regression/disabled'));
 } catch (e) {
   check('E2E 运行未出现异常', false, e.stack || String(e));
 } finally {
-  await context.close();
+  await context?.close();
   await site.close();
   fs.rmSync(profile, { recursive: true, force: true });
 }

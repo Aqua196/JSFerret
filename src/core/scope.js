@@ -28,6 +28,13 @@ export function parsePattern(line) {
     wildcard = true;
     s = s.slice(1);
   }
+  if (!wildcard && /^\[[a-f0-9:.]+\]$/.test(s)) {
+    try {
+      return { wildcard: false, host: new URL(`http://${s}`).hostname };
+    } catch {
+      return null;
+    }
+  }
   if (!/^[a-z0-9.-]+$/.test(s) || s.startsWith('.') || s.endsWith('.') || s.includes('..')) return null;
   return { wildcard, host: s };
 }
@@ -85,6 +92,15 @@ export function evaluateScope(pageUrl, settings) {
     return { enabled: false, active: false, reason: 'not-whitelisted', host };
   }
   return { enabled: true, active: whitelisted, reason: whitelisted ? 'whitelisted' : 'all-sites', host };
+}
+
+/** Cross-origin frames need their own explicit grant as well as the top page's scope. */
+export function evaluateFrameScope(pageUrl, frameUrl, settings) {
+  const page = evaluateScope(pageUrl, settings);
+  if (!page.enabled) return page;
+  const frame = evaluateScope(frameUrl, settings);
+  if (!frame.enabled || new URL(pageUrl).origin === new URL(frameUrl).origin) return frame;
+  return frame.active ? { ...frame, active: page.active } : { ...frame, enabled: false, reason: 'not-whitelisted' };
 }
 
 export const SCOPE_REASON_TEXT = {

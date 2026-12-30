@@ -34,6 +34,6 @@
       "all_frames": true
     }
   ],
-  "permissions": ["storage", "scripting"],
+  "permissions": ["storage", "scripting", "webNavigation"],
   "host_permissions": ["http://*/*", "https://*/*"]
 }
