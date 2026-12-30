@@ -8,7 +8,8 @@
   border: 1px dashed var(--fg-3);
   border-radius: 6px;
 }
-#pair-hint { flex: 1 1 280px; margin: 0; }
+#pair-hint, #collection-hint { flex: 1 1 280px; margin: 0; }
+#save-pair { margin-top: 12px; column-gap: 12px; }
 #pick-pair { color: var(--accent); background: var(--accent-bg); font-weight: 600; }
 #pick-pair:hover { border-color: var(--accent); }
 #error-pair { color: var(--high); }
@@ -100,7 +101,7 @@ th:first-child { width: 34%; }
   .filter { margin-inline-start: auto; }
 }
 @media print {
-  #session-picker[open], #session-picker::backdrop, #source-title, #pair, .source select, .filter, p[role="alert"] { display: none; }
+  #session-picker[open], #session-picker::backdrop, #source-title, #pair, #save-pair, .source select, .filter, p[role="alert"] { display: none; }
   section + section { margin-top: 4mm; }
   .sources { margin: 0; gap: 6mm; }
   .source { padding: 2mm 0; border-top: 1pt solid var(--fg); border-radius: 0; }

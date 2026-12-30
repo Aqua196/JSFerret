@@ -1,5 +1,6 @@
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { compareSummaries, SUMMARY_FILE_STATUSES, summaryCompleteness } from '../core/summary.js';
+import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from './format.js';
 
 export const LOSS_LABELS = { truncatedFiles: '截断文件', droppedFiles: '丢弃文件', droppedFindings: '丢弃发现' };
@@ -19,6 +20,13 @@ const metrics = [
 
 const completenessLabels = { complete: '完整', incomplete: '不完整', unknown: '完整性未知' };
 
+export function trendMetricLabel(id) {
+  const metric = metrics.find(({ group, key }) => id === group + '.' + key);
+  if (!metric) throw new RangeError('未知趋势指标');
+  if (metric.group === 'files' && metric.key !== 'total') return '文件 · ' + metric.label;
+  return metric.heading;
+}
+
 export function reportStatus(summary) {
   const flags = [completenessLabels[summaryCompleteness(summary)]];
   if (summary.frozen) flags.push('只读');
@@ -35,10 +43,12 @@ function timestamp(value) {
   return /^[+-]/.test(iso) ? 'UTC ' + iso : iso;
 }
 
+function threshold(level) {
+  return typeof level === 'string' && Object.hasOwn(CONFIDENCE_TEXT, level) ? CONFIDENCE_TEXT[level] : '';
+}
+
 function metadata(summary) {
-  const level = summary.minConfidence;
-  const threshold = typeof level === 'string' && Object.hasOwn(CONFIDENCE_TEXT, level) ? CONFIDENCE_TEXT[level] : '';
-  return [timestamp(summary.exportedAt), threshold, reportStatus(summary)];
+  return [timestamp(summary.exportedAt), threshold(summary.minConfidence), reportStatus(summary)];
 }
 
 function number(value) {
@@ -71,5 +81,17 @@ export function exportTrendsCSV(summaries) {
       const values = compareSummaries(summary, summary);
       return [...metadata(summary), ...metrics.map(({ group, key }) => number(values[group][key].a))];
     }),
+  ]);
+}
+
+/** 区间内重新编号，只写当前指标及其相邻差值。 */
+export function exportTrendMetricCSV(summaries, metric) {
+  const label = trendMetricLabel(metric);
+  const { points } = summaryTrend(summaries, metric);
+  return csv([
+    ['区间序号', '最低置信度', '报告状态', label, '较上一份'],
+    ...points.map(({ summary, value, delta }, index) => [
+      index + 1, threshold(summary.minConfidence), reportStatus(summary), number(value), number(delta),
+    ]),
   ]);
 }

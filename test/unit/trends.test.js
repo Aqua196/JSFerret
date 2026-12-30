@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
-import { appendSummaries, MAX_TREND_SUMMARIES, summaryTrend, trendOverview, trendRange } from '../../src/core/trends.js';
-import { SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
+import { appendSummaries, MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, trendRange } from '../../src/core/trends.js';
+import { inspectSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
 
 function sample(day, count, minConfidence = 'low') {
   const now = new Date(Date.UTC(2026, 3, day));
@@ -29,7 +29,7 @@ test('先按导出时间排序，同一时刻保留选择顺序，追加保留�
   assert.equal(trend.missingCount, 0);
 });
 
-test('首次导入 2 至 30 份，混有超限文件、完整报告或非法字段时整批拒绝', () => {
+test('直接生成趋势仍需 2 至 30 份，混有超限文件、完整报告或非法字段时整批拒绝', () => {
   const valid = sample(2, 1);
   assert.equal(MAX_TREND_SUMMARIES, 30);
   assert.equal(appendSummaries([], []), null);
@@ -43,6 +43,33 @@ test('首次导入 2 至 30 份，混有超限文件、完整报告或非法字�
   }
   assert.equal(appendSummaries(initial, [valid, valid]), null);
   assert.equal(initial.length, 29);
+});
+
+test('首份可以暂存，追加失败只返回首个错误的序号和原因，已选摘要原样保留', () => {
+  const first = inspectSummaryFile(sample(3, 7));
+  const second = inspectSummaryFile(sample(2, 2));
+  const { summaries } = mergeTrendFiles([], [first]);
+  assert.deepEqual(summaries, first.summaries);
+  const report = inspectSummaryFile(exportJSON({ pageUrl: 'https://private-marker.test' }));
+  const invalid = inspectSummaryFile('{"private-marker":');
+  assert.deepEqual(report, { error: 'report' });
+  assert.deepEqual(invalid, { error: 'invalid' });
+  assert.deepEqual(mergeTrendFiles(summaries, [second, report, invalid]), { error: 'report', fileNumber: 2 });
+  assert.deepEqual(mergeTrendFiles(summaries, [invalid, second]), { error: 'invalid', fileNumber: 1 });
+  const added = mergeTrendFiles(summaries, [second]);
+  assert.deepEqual(added.summaries.map((item) => item.counts.api), [2, 7]);
+  assert.deepEqual(summaries, first.summaries);
+});
+
+test('合集自身超过上限与多份展开后超过上限均定位到原选择的文件', () => {
+  const item = JSON.parse(sample(1, 2));
+  const collection = (length) => inspectSummaryFile(JSON.stringify({
+    tool: 'JSFerret', format: 'collection', version: 1, summaries: Array(length).fill(item),
+  }));
+  assert.deepEqual(collection(31), { error: 'limit' });
+  assert.deepEqual(mergeTrendFiles([], [collection(31)]), { error: 'limit', fileNumber: 1 });
+  assert.deepEqual(mergeTrendFiles([item], [collection(14), collection(16)]), { error: 'limit', fileNumber: 2 });
+  assert.equal(mergeTrendFiles([], [collection(14), collection(16)]).summaries.length, 30);
 });
 
 test('旧版缺失的计数及相邻差值为未知，首末已知时可比较两端', () => {

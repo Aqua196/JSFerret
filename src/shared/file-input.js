@@ -11,8 +11,7 @@ function hasFiles(event) {
   return event.dataTransfer?.types.includes('Files');
 }
 
-export function bindFileInput(input, button, onFiles) {
-  const area = input.closest('.drop-area');
+export function bindFilePicker(input, button, onFiles) {
   button.addEventListener('click', () => input.click());
   input.addEventListener('change', () => {
     try {
@@ -21,6 +20,11 @@ export function bindFileInput(input, button, onFiles) {
       input.value = '';
     }
   });
+}
+
+export function bindFileInput(input, button, onFiles) {
+  bindFilePicker(input, button, onFiles);
+  const area = input.closest('.drop-area');
   area.addEventListener('dragenter', (event) => {
     if (hasFiles(event)) area.classList.add('dragging');
   });

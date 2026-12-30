@@ -2,10 +2,10 @@ import { MAX_REPORT_BYTES, STRUCTURE_LIMIT_MESSAGE } from '../core/anonymize.js'
 import { exportFileName } from '../core/export.js';
 import { CATEGORY_LABELS } from '../core/findings.js';
 import {
-  exportSingleSummary, exportSummaryCollection, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness,
+  exportSingleSummary, exportSummaryFile, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness,
 } from '../core/summary.js';
 import { downloadText, h } from '../shared/dom.js';
-import { bindFileInput } from '../shared/file-input.js';
+import { bindFileInput, bindFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { exportTrendsCSV, LOSS_LABELS } from '../shared/report-csv.js';
 import { formatReportTime } from '../shared/report-time.js';
@@ -15,9 +15,11 @@ const $ = (id) => page.querySelector('#' + id);
 const input = $('file');
 const preview = $('summary');
 const printAll = $('print-all');
+const restore = $('btn-restore');
 let worker = null;
 let reader = null;
 let summaries = [];
+let previous = null;
 let resultScope = new AbortController();
 
 function table(title, labels, counts, total = false) {
@@ -88,16 +90,21 @@ function renderPrintBatch() {
   }
 }
 
-function showResults(results, converted) {
+function showResults(results, selectedIndex) {
+  previous = null;
+  restore.hidden = true;
+  restore.textContent = '';
   summaries = results;
   const batch = summaries.length > 1;
   preview.replaceChildren(...summaries.map((item, i) =>
     h('option', { value: i }, `${i + 1} · ${formatReportTime(item.exportedAt)}`)));
-  preview.selectedIndex = 0;
+  preview.selectedIndex = selectedIndex;
   $('preview').hidden = !batch;
   $('btn-trends').hidden = !batch;
   $('btn-pick').textContent = '更换报告';
   $('btn-pick').classList.remove('primary');
+  $('btn-append').hidden = summaries.length === MAX_SUMMARIES;
+  $('replace-note').hidden = false;
   $('btn-collection').hidden = !batch;
   $('btn-download').classList.toggle('primary', !batch);
   $('btn-download').textContent = batch ? '下载本份 JSON' : '下载摘要 JSON';
@@ -107,8 +114,6 @@ function showResults(results, converted) {
   $('btn-print').disabled = false;
   renderSummary();
   $('result').hidden = false;
-  const note = converted ? `已脱敏 ${converted} 份完整报告。` : '';
-  $('feedback').textContent = note + (batch ? `共 ${summaries.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。');
 }
 
 function stopWorker() {
@@ -123,6 +128,9 @@ export function clear() {
   resultScope.abort();
   resultScope = new AbortController();
   summaries = [];
+  previous = null;
+  restore.hidden = true;
+  restore.textContent = '';
   printAll.checked = false;
   renderPrintBatch();
   preview.replaceChildren();
@@ -130,6 +138,9 @@ export function clear() {
   $('btn-collection').hidden = true;
   $('btn-trends').hidden = true;
   input.value = '';
+  $('append-files').value = '';
+  $('btn-append').hidden = true;
+  $('replace-note').hidden = true;
   $('result').hidden = true;
   $('tables').replaceChildren();
   $('meta').replaceChildren();
@@ -152,6 +163,10 @@ function fail(message) {
   stopWorker();
   $('feedback').textContent = '';
   $('error').textContent = message;
+  if (previous) {
+    restore.textContent = `恢复上次的 ${previous.summaries.length} 份摘要`;
+    restore.hidden = false;
+  }
 }
 
 // 独立 HTML 将同一份 Worker 代码内嵌为数据，浏览器扩展从自己的模块加载。
@@ -166,16 +181,20 @@ function createWorker() {
   }
 }
 
-function readReports(selected) {
+function readReports(selected, append = false) {
   // 隐藏文件名，只保留本轮需要的 Blob。校验完数量与单份大小后再读正文。
   const files = selected.length <= MAX_SUMMARIES ? Array.from(selected, (file) => file.slice()) : [];
+  // 恢复仅保留最后一次通过整批校验的匿名摘要和预览位置。清空或离页也销毁这份备份。
+  const fallback = summaries.length ? { summaries, index: preview.selectedIndex } : previous;
+  const results = append ? summaries.slice() : [];
+  const start = results.length;
   clear();
+  previous = fallback;
   $('btn-clear').disabled = false;
-  if (!files.length) return fail('一次最多处理 30 份摘要。');
+  if (!files.length || files.length + start > MAX_SUMMARIES) return fail('一次最多处理 30 份摘要。');
   const large = files.findIndex((file) => file.size > MAX_REPORT_BYTES);
   if (large >= 0) return fail(`第 ${large + 1} 份报告超过 16 MiB，请选择较小的文件。`);
   const unavailable = '暂时无法处理报告，请重新选择文件或刷新页面。';
-  const results = [];
   let index = 0;
   let converted = 0;
 
@@ -213,6 +232,8 @@ function readReports(selected) {
   worker = task;
   task.onmessage = ({ data }) => {
     if (worker !== task) return;
+    if (data?.error === 'encoding') return fail(`第 ${index + 1} 份文件无法按 UTF-8 读取，请检查文件编码。`);
+    if (data?.error === 'limit') return fail(`第 ${index + 1} 份文件包含超过 30 份摘要，请选择较小的合集。`);
     if (data?.error === 'structure') return fail(`第 ${index + 1} 份报告的 ${STRUCTURE_LIMIT_MESSAGE}`);
     const items = parseSummaryFile(data?.text);
     if (!items) return fail(`第 ${index + 1} 份文件无效，请检查报告格式与大小。摘要和合集上限为 32 KiB。`);
@@ -224,7 +245,10 @@ function readReports(selected) {
     index++;
     if (index < files.length) return readNext();
     stopWorker();
-    showResults(results, converted);
+    showResults(results, start);
+    const note = converted ? `已脱敏 ${converted} 份完整报告。` : '';
+    $('feedback').textContent = note + (results.length > 1 ? `共 ${results.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。');
+    if (append && document.activeElement === document.body) preview.focus();
   };
   task.onerror = task.onmessageerror = (event) => {
     event.preventDefault();
@@ -234,6 +258,29 @@ function readReports(selected) {
 }
 
 bindFileInput(input, $('btn-pick'), readReports);
+bindFilePicker($('append-files'), $('btn-append'), (files) => readReports(files, true));
+restore.addEventListener('click', () => {
+  if (!previous || worker) return;
+  const { summaries, index } = previous;
+  $('error').textContent = '';
+  showResults(summaries, index);
+  $('feedback').textContent = `已恢复上次的 ${summaries.length} 份摘要。`;
+  (summaries.length > 1 ? preview : $('btn-download')).focus();
+});
+
+// 会话管理只交接经过校验的匿名统计。原始报告仅通过文件选择器进入 Worker。
+export function importSummaryText(text) {
+  const items = parseSummaryFile(text);
+  if (!items) {
+    $('error').textContent = '会话摘要无效，请返回会话管理重新选择。';
+    return;
+  }
+  clear();
+  $('btn-clear').disabled = false;
+  showResults(items, 0);
+  $('feedback').textContent = `已按勾选顺序载入 ${items.length} 份会话摘要。时间为本次取样时间。`;
+}
+
 preview.addEventListener('change', renderSummary);
 $('btn-clear').addEventListener('click', () => {
   clear();
@@ -260,12 +307,11 @@ $('btn-csv').addEventListener('click', () => {
   if (summaries.length) download('jsferret-summaries.csv', exportTrendsCSV(summaries), 'text/csv');
 });
 $('btn-collection').addEventListener('click', () => {
-  if (summaries.length >= 2) download('jsferret-collection.json', exportSummaryCollection(summaries));
+  if (summaries.length >= 2) download('jsferret-collection.json', summaryText());
 });
 // 供扩展页和离线工具的显式跳转使用。仅交接通过校验的摘要。
 export function summaryText() {
-  if (summaries.length === 1) return exportSingleSummary(summaries[0]);
-  return exportSummaryCollection(summaries);
+  return exportSummaryFile(summaries);
 }
 // 即使下次选取完全相同的文件，前一批的交接也已结束。
 export function summarySignal() {

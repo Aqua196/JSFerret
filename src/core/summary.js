@@ -84,18 +84,29 @@ export function parseSummary(text) {
   return validateSummary(decode(text));
 }
 
-/** 只接受单份匿名摘要或一层合集，内部任一项无效时拒绝整个文件。 */
-export function parseSummaryFile(text) {
+/** 只返回通过校验的匿名摘要或固定原因。完整报告仅识别其外层结构。 */
+export function inspectSummaryFile(text) {
   const file = decode(text);
+  if (file?.tool !== 'JSFerret') return { error: 'invalid' };
   if (file?.format !== 'collection') {
+    if (!Object.hasOwn(file, 'format') && file.page && file.findings && Array.isArray(file.files)) {
+      return { error: 'report' };
+    }
     const summary = validateSummary(file);
-    return summary ? [summary] : null;
+    return summary ? { summaries: [summary] } : { error: 'invalid' };
   }
   if (!exactFields(file, ['tool', 'format', 'version', 'summaries']) ||
-      file.tool !== 'JSFerret' || file.version !== 1 || !Array.isArray(file.summaries) ||
-      file.summaries.length < 2 || file.summaries.length > MAX_SUMMARIES) return null;
+      file.version !== 1 || !Array.isArray(file.summaries) || file.summaries.length < 2) {
+    return { error: 'invalid' };
+  }
+  if (file.summaries.length > MAX_SUMMARIES) return { error: 'limit' };
   const summaries = file.summaries.map(validateSummary);
-  return summaries.includes(null) ? null : summaries;
+  return summaries.includes(null) ? { error: 'invalid' } : { summaries };
+}
+
+/** 只接受单份匿名摘要或一层合集，内部任一项无效时拒绝整个文件。 */
+export function parseSummaryFile(text) {
+  return inspectSummaryFile(text).summaries ?? null;
 }
 
 function restoreLegacyFields(summary) {
@@ -122,6 +133,11 @@ export function exportSummaryCollection(summaries) {
     summaries: summaries.map(restoreLegacyFields),
   });
   return parseSummaryFile(text) ? text : null;
+}
+
+/** 保持单份和合集的原有格式。旧版摘要通过相同的路径还原缺失字段。 */
+export function exportSummaryFile(summaries) {
+  return summaries.length === 1 ? exportSingleSummary(summaries[0]) : exportSummaryCollection(summaries);
 }
 
 function difference(a, b) {

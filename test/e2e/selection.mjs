@@ -3,6 +3,7 @@ import { MSG, tabKey } from '../../src/shared/messages.js';
 import { parseSummaryFile } from '../../src/core/summary.js';
 
 async function checkDirectTransfer({ sessions, box, first, second, third, visible, hidden, check }) {
+  const preview = sessions.locator('#btn-preview-selected');
   const compare = sessions.locator('#btn-compare-selected');
   const trends = sessions.locator('#btn-trends-selected');
   const status = sessions.locator('#summary-status');
@@ -23,6 +24,15 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
       await baseline.isHidden('#comparison') && await anonymous(baseline));
   } finally {
     await baseline.close();
+  }
+  const single = await open(preview);
+  try {
+    await single.waitForSelector('#result');
+    check('会话直达：单选直接预览匿名统计，支持下载 CSV 和打印', await anonymous(single) &&
+      await single.isEnabled('#btn-csv') && await single.isEnabled('#btn-print') && await single.isHidden('#preview') &&
+      (await single.innerText('#feedback')).includes('1 份会话摘要'));
+  } finally {
+    await single.close();
   }
   await box(third).check();
   await box(second).check();
@@ -57,6 +67,22 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
   } finally {
     await timeline.close();
   }
+  const batch = await open(preview);
+  try {
+    await batch.waitForSelector('#preview');
+    await batch.check('#print-all');
+    await batch.emulateMedia({ media: 'print' });
+    check('会话直达：多选按勾选顺序转入合并打印，省略站点信息',
+      await batch.locator('#print-batch article:visible').count() === 3 && await anonymous(batch) &&
+      await sessions.evaluate((order) => window.sampled.slice(-3).join() === order.join(), order));
+    await batch.emulateMedia({ media: 'screen' });
+    await batch.click('#btn-clear');
+    check('会话直达：清空预览只影响临时摘要', await batch.isHidden('#result') &&
+      !await batch.locator('#print-batch article, #summary option').count() &&
+      await sessions.locator('.select-session:checked').count() === 3);
+  } finally {
+    await batch.close();
+  }
 
   await sessions.evaluate(() => {
     const open = window.open;
@@ -67,7 +93,7 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
   });
   await compare.click();
   check('会话直达：打开受阻时保留勾选和下载入口，并跳过取样', (await status.innerText()).includes('手动导入') &&
-    await sessions.isEnabled('#btn-summary') && await sessions.evaluate(() => window.sampled.length === 6));
+    await sessions.isEnabled('#btn-summary') && await sessions.evaluate(() => window.sampled.length === 9));
 
   const delaySample = () => sessions.evaluate((type) => {
     const send = chrome.runtime.sendMessage;

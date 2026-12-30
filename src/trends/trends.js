@@ -1,11 +1,12 @@
 import { CATEGORY_LABELS } from '../core/findings.js';
-import { exportSummaryCollection, SUMMARY_MAX_BYTES } from '../core/summary.js';
-import { appendSummaries, MAX_TREND_SUMMARIES, summaryTrend, trendOverview, trendRange } from '../core/trends.js';
+import { exportSummaryCollection, inspectSummaryFile } from '../core/summary.js';
+import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, trendRange } from '../core/trends.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
-import { exportTrendsCSV, LOSS_LABELS, reportStatus } from '../shared/report-csv.js';
+import { exportTrendMetricCSV, exportTrendsCSV, LOSS_LABELS, reportStatus, trendMetricLabel } from '../shared/report-csv.js';
 import { formatReportTime } from '../shared/report-time.js';
+import { readSummaryFile } from '../shared/summary-input.js';
 import { createTrendChart } from './chart.js';
 
 const page = document.querySelector('main');
@@ -20,26 +21,34 @@ const rangePanel = $('range-panel');
 const rangeStart = $('range-start');
 const rangeEnd = $('range-end');
 const plotTrend = createTrendChart($('results'));
+const addOneMore = '再追加一份即可查看趋势。';
+const importErrors = {
+  read: '读取失败，请重新选择文件。',
+  encoding: '无法按 UTF-8 解码，请使用 UTF-8 编码的 JSON。',
+  size: '超过 32 KiB。完整报告请先用「报告脱敏」生成摘要。',
+  invalid: '损坏或格式不符，请选择 JSFerret 摘要或合集 JSON。',
+  report: '是完整报告，请先用「报告脱敏」生成摘要。',
+  limit: `会使摘要总数超过 ${MAX_TREND_SUMMARIES} 份（按合集展开后的份数计算）。请减少本批摘要或移除已有摘要。`,
+};
 let summaries = [];
 let pending = null;
 let removed = null;
 let rangeScope = new AbortController();
 
-function metricGroup(group, label, labels, suffix = '') {
-  return h('optgroup', { label }, Object.entries(labels).map(([key, text]) =>
-    h('option', { value: `${group}.${key}` }, text + suffix)));
+function metricGroup(group, label, keys) {
+  return h('optgroup', { label }, keys.map((key) => {
+    const value = `${group}.${key}`;
+    return h('option', { value }, trendMetricLabel(value));
+  }));
 }
 
 metric.append(
-  metricGroup('counts', '发现类别', { total: '发现总数', ...CATEGORY_LABELS }),
-  metricGroup('confidence', '置信度', CONFIDENCE_TEXT, '置信度发现'),
-  metricGroup('files', '文件状态', { total: '文件总数', ...FILE_STATUS_TEXT }),
-  metricGroup('losses', '截断与丢弃', LOSS_LABELS),
+  metricGroup('counts', '发现类别', ['total', ...Object.keys(CATEGORY_LABELS)]),
+  metricGroup('confidence', '置信度', Object.keys(CONFIDENCE_TEXT)),
+  metricGroup('files', '文件状态', ['total', ...Object.keys(FILE_STATUS_TEXT)]),
+  metricGroup('losses', '截断与丢弃', Object.keys(LOSS_LABELS)),
 );
-const metricLabels = new Map(Array.from(metric.options, (option) => {
-  const status = option.value.startsWith('files.') && option.value !== 'files.total';
-  return [option.value, (status ? '文件 · ' : '') + option.textContent];
-}));
+const metricLabels = new Map(Array.from(metric.options, (option) => [option.value, option.textContent]));
 
 function change(value) {
   if (value === null) return '—';
@@ -87,7 +96,7 @@ function overview(trend, label) {
     ['已知', `${trend.knownCount} 份`], ['缺失', `${trend.missingCount} 份`],
   ];
   return [
-    h('span', { class: 'print-metric' }, label),
+    h('span', { class: 'metric-name' }, label),
     h('dl', { 'aria-label': label + '区间统计' }, fields.map(([name, value]) =>
       h('div', {}, h('dt', {}, name), h('dd', {}, value ?? '—')))),
   ];
@@ -156,7 +165,9 @@ function controls(selected = selectedSummaries()) {
   $('btn-undo').disabled = !!pending || !removed;
   const disabled = !!pending || selected.length < 2;
   $('btn-compare').hidden = disabled;
+  $('exports').hidden = selected.length < 2;
   $('btn-csv').disabled = disabled;
+  $('btn-metric-csv').disabled = disabled;
   $('btn-collection').disabled = disabled;
   $('btn-print').disabled = disabled;
   $('timeline').inert = !!pending;
@@ -230,7 +241,7 @@ function remove(index) {
   $('error').textContent = '';
   const remaining = summaries.length ? `还剩 ${summaries.length} 份摘要。` : '已移除最后一份摘要。';
   const range = filtered ? '已恢复全部时间范围。' : '';
-  $('feedback').textContent = remaining + range + '可撤销上次移除。';
+  $('feedback').textContent = remaining + range + (summaries.length === 1 ? addOneMore : '') + '可撤销上次移除。';
   resetRange();
   render();
   const next = $('points').rows[Math.min(index, summaries.length - 1)];
@@ -247,71 +258,54 @@ function undoRemoval() {
   rangeEnd.selectedIndex = end;
   showRangePanel(expanded);
   $('error').textContent = '';
-  $('feedback').textContent = `已恢复第 ${index + 1} 份摘要。` + (summaries.length === 1 ? '请追加摘要以查看趋势。' : '');
+  $('feedback').textContent = `已恢复第 ${index + 1} 份摘要。` + (summaries.length === 1 ? addOneMore : '');
   render();
   $('points').rows[index - Math.max(0, start)].querySelector('button').focus();
 }
 
-async function readTexts(files) {
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  try {
-    return await Promise.all(files.map(async (file) => decoder.decode(await file.arrayBuffer())));
-  } catch {
-    return null;
-  }
-}
-
 async function importFiles(selected) {
-  const count = selected.length + summaries.length;
-  const files = count <= MAX_TREND_SUMMARIES ? Array.from(selected, (file) => file.slice()) : [];
-  $('feedback').textContent = '';
-  $('error').textContent = '';
-  pending = null;
-  if (count > MAX_TREND_SUMMARIES) {
-    $('error').textContent = '请将摘要总数保持在 2 至 30 份之间。';
-  } else if (files.some((file) => file.size > SUMMARY_MAX_BYTES)) {
-    $('error').textContent = '有文件超过 32 KiB，请重新选择本批摘要。';
-  }
-  if ($('error').textContent) {
-    controls();
-    return;
-  }
-
-  // 多次导入、清空或离开后，旧批次的读取结果失效。
+  // 先读容量以内的文件。前面的合集可能更早超限，错误序号以展开后的结果为准。
+  const capacity = MAX_TREND_SUMMARIES - summaries.length;
+  const length = Math.min(selected.length, capacity);
+  const files = Array.from({ length }, (_, index) => readSummaryFile(selected[index]));
+  if (selected.length > capacity) files.push({ error: 'limit' });
   const restoreFocus = document.activeElement === pick;
   pending = files;
+  $('error').textContent = '';
   $('feedback').textContent = '正在本地读取摘要…';
   controls();
-  const texts = await readTexts(files);
+  const results = await Promise.all(files);
+  // 多次导入、清空或离开后，旧批次的读取结果失效。
   if (pending !== files) return;
-  pending = null;
-  applyTexts(texts);
+  applyImport(mergeTrendFiles(summaries, results));
   if (restoreFocus && (document.activeElement === document.body || document.activeElement === pick)) {
     (pick.disabled ? metric : pick).focus();
   }
 }
 
 export function importSummaryText(text) {
-  applyTexts([text]);
+  applyImport(mergeTrendFiles(summaries, [inspectSummaryFile(text)]));
 }
 
-function applyTexts(texts) {
-  const result = texts && appendSummaries(summaries, texts);
-  if (result) {
-    const added = result.length - summaries.length;
-    const filtered = selectedSummaries().length < summaries.length;
-    if (!summaries.length) metric.selectedIndex = 0;
-    removed = null;
-    summaries = result;
-    $('feedback').textContent = `已导入 ${added} 份摘要`;
-    if (filtered) $('feedback').textContent += '，已恢复全部时间范围。';
-    resetRange();
-    render();
-  } else {
-    $('feedback').textContent = '';
-    $('error').textContent = '本批导入失败，请选择 JSFerret 摘要或合集 JSON，并将摘要总数保持在 2 至 30 份之间。';
+function applyImport(result) {
+  pending = null;
+  if (result.error) {
+    $('feedback').textContent = summaries.length === 1 ? '已保留 1 份摘要。' + addOneMore : '';
+    $('error').textContent = `本批未导入。第 ${result.fileNumber} 个文件${importErrors[result.error]}`;
     controls();
+    return;
   }
+  const added = result.summaries.length - summaries.length;
+  const filtered = selectedSummaries().length < summaries.length;
+  if (!summaries.length) metric.selectedIndex = 0;
+  removed = null;
+  summaries = result.summaries;
+  $('error').textContent = '';
+  $('feedback').textContent = `已导入 ${added} 份摘要。`;
+  if (summaries.length === 1) $('feedback').textContent += addOneMore;
+  if (filtered) $('feedback').textContent += '已恢复全部时间范围。';
+  resetRange();
+  render();
 }
 
 bindFileInput(input, pick, importFiles);
@@ -333,8 +327,12 @@ metricList.addEventListener('click', (event) => {
   metric.value = button.value;
   metricOverview.open = false;
   renderMetric(selectedSummaries());
-  metric.focus({ preventScroll: true });
-  metric.scrollIntoView({ block: 'start' });
+  // 展开范围或提示过多时，直接定位到统计和图表，保留用户原有的范围操作。
+  const detail = $('trend-chart').hidden ? $('points').rows[0] : $('trend-chart');
+  const fits = detail.getBoundingClientRect().bottom - metric.getBoundingClientRect().top + 12 <= innerHeight;
+  const target = fits ? metric : $('overview');
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'start' });
 });
 rangeButton.addEventListener('click', () => showRangePanel(rangePanel.hidden));
 rangePanel.addEventListener('change', () => {
@@ -352,24 +350,21 @@ $('btn-clear').addEventListener('click', () => {
   pick.focus();
   $('feedback').textContent = '已清空摘要';
 });
-function download(collection) {
+function download(filename, type, serialize) {
   const selected = selectedSummaries();
   if (pending || selected.length < 2) return;
   try {
-    if (collection) {
-      const text = summaryText();
-      if (!text) throw new Error();
-      downloadText('jsferret-collection.json', text, 'application/json');
-    } else {
-      downloadText('jsferret-trends.csv', exportTrendsCSV(selected), 'text/csv');
-    }
+    const text = serialize(selected, metric.value);
+    if (!text) throw new Error();
+    downloadText(filename, text, type);
     $('error').textContent = '';
   } catch {
     $('error').textContent = '下载失败，请重试。';
   }
 }
-$('btn-collection').addEventListener('click', () => download(true));
-$('btn-csv').addEventListener('click', () => download(false));
+$('btn-collection').addEventListener('click', () => download('jsferret-collection.json', 'application/json', exportSummaryCollection));
+$('btn-csv').addEventListener('click', () => download('jsferret-trends.csv', 'text/csv', exportTrendsCSV));
+$('btn-metric-csv').addEventListener('click', () => download('jsferret-trend-metric.csv', 'text/csv', exportTrendMetricCSV));
 $('btn-print').addEventListener('click', () => {
   if (!$('btn-print').disabled) window.print();
 });

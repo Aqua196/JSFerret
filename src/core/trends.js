@@ -1,18 +1,23 @@
-import { compareSummaries, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness } from './summary.js';
+import { compareSummaries, inspectSummaryFile, MAX_SUMMARIES, summaryCompleteness } from './summary.js';
 
 export const MAX_TREND_SUMMARIES = MAX_SUMMARIES;
 
-/** 只接收整批有效的匿名摘要。同一时间的记录保持导入顺序。 */
+/** 按原文件顺序合并校验结果。允许暂存首份，整批成功后才排序。 */
+export function mergeTrendFiles(current, files) {
+  const combined = current.slice();
+  for (const [index, { summaries, error }] of files.entries()) {
+    if (error) return { error, fileNumber: index + 1 };
+    if (combined.length + summaries.length > MAX_SUMMARIES) return { error: 'limit', fileNumber: index + 1 };
+    combined.push(...summaries);
+  }
+  return { summaries: combined.sort((a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt)) };
+}
+
+/** 供直接生成趋势的调用方使用，至少需要两份有效摘要。 */
 export function appendSummaries(current, texts) {
   if (!texts.length || current.length + texts.length > MAX_SUMMARIES) return null;
-  const combined = current.slice();
-  for (const text of texts) {
-    const batch = parseSummaryFile(text);
-    if (!batch || combined.length + batch.length > MAX_SUMMARIES) return null;
-    combined.push(...batch);
-  }
-  if (combined.length < 2) return null;
-  return combined.sort((a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt));
+  const { summaries } = mergeTrendFiles(current, texts.map(inspectSummaryFile));
+  return summaries?.length >= 2 ? summaries : null;
 }
 
 /** 首尾均包含在内。同一时刻可有多份摘要，用时间线下标区分。 */

@@ -38,8 +38,8 @@ async function drop(page, selector, ...texts) {
   assert.equal(accepted, true);
 }
 
-async function downloadCsv(page, name) {
-  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-csv')]);
+async function downloadCsv(page, name, button = '#btn-csv') {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click(button)]);
   assert.equal(download.suggestedFilename(), 'jsferret-' + name + '.csv');
   const text = await readFile(await download.path(), 'utf8');
   assert.equal(text.includes(marker), false);
@@ -122,6 +122,23 @@ test('单文件离线工具', async (t) => {
       const saved = await readFile(await download.path(), 'utf8');
       assert.equal(parseSummary(saved)?.counts.api, 1);
       assert.equal((download.suggestedFilename() + saved).includes(marker), false);
+      await page.setInputFiles('#append-files', [input(second), input(collection)]);
+      await page.waitForSelector('#summary option:nth-child(5)', { state: 'attached' });
+      assert.equal(await page.inputValue('#summary'), '2');
+      const appended = await getCollection(page);
+      assert.deepEqual(parseSummaryFile(appended).map((s) => s.counts.api), [0, 1, 0, 0, 1]);
+      await page.check('#print-all');
+      await drop(page, '#source', first, '{}');
+      await page.waitForSelector('#btn-restore');
+      assert.ok(await page.isHidden('#result'));
+      assert.ok(await page.isDisabled('#btn-print'));
+      assert.equal(await page.locator('#print-batch article').count(), 0);
+      await page.press('#btn-restore', 'Enter');
+      assert.equal(await page.inputValue('#summary'), '2');
+      assert.equal(await page.isChecked('#print-all'), false);
+      assert.equal(await getCollection(page), appended);
+      assert.equal(await page.textContent('#error'), '');
+      await checkPage(page);
       await drop(page, '#source', second, collection, first);
       await page.waitForSelector('#result');
       assert.equal(await page.locator('#summary option').count(), 4);
@@ -176,14 +193,36 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-1');
       assert.equal(await page.locator('.source option').count(), 0);
       assert.equal(await page.getAttribute('#meta-a time', 'datetime'), now.toISOString());
+      await page.click('#btn-swap');
+      const reversed = await getCollection(page);
+      assert.deepEqual(parseSummaryFile(reversed), [parseSummary(second), parseSummary(saved)]);
+      await drop(page, '#pair', saved, first);
+      await page.waitForSelector('#error-pair:not(:empty)');
+      assert.match(await page.innerText('#error-pair'), /第 2 .*报告脱敏/);
+      assert.equal(await getCollection(page), reversed);
+      await drop(page, '#pair', collection, second);
+      await page.waitForFunction(() => document.getElementById('error-pair').textContent.includes('合集'));
+      assert.match(await page.innerText('#error-pair'), /第 1 .*合集/);
+      assert.equal(await getCollection(page), reversed);
+      await checkPage(page);
 
       await page.click('[data-view=trends]');
       await page.waitForSelector('#timeline', { state: 'attached' });
       assert.ok(await page.isHidden('#timeline'));
-      await drop(page, '#source', second, collection);
+      await drop(page, '#source', second);
+      await page.waitForSelector('#points tr');
+      assert.ok(await page.isDisabled('#btn-metric-csv'));
+      assert.ok(await page.isDisabled('#btn-print'));
+      await drop(page, '#source', saved, '{}');
+      await page.waitForSelector('#error:not(:empty)');
+      assert.match(await page.innerText('#error'), /第 2/);
+      assert.equal(await page.locator('#points tr').count(), 1);
+      await drop(page, '#source', collection);
+      await page.waitForSelector('#points tr:nth-child(3)');
       await page.waitForSelector('#timeline');
       assert.deepEqual(await page.locator('#points .value').allTextContents(), ['0', '1', '0']);
-      assert.match(await page.innerText('#feedback'), /3 份/);
+      assert.match(await page.innerText('#feedback'), /已导入 2 份/);
+      assert.match(await page.innerText('#timeline-title'), /3 份/);
       await page.click('#metric-overview summary');
       assert.match(await page.innerText('#metric-list [value="counts.total"]'), /波动后持平/);
       await page.click('#metric-list [value="files.total"]');
@@ -192,6 +231,11 @@ test('单文件离线工具', async (t) => {
       await page.click('#btn-range');
       await page.selectOption('#range-start', '2');
       assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0']);
+      const metricRows = await downloadCsv(page, 'trend-metric', '#btn-metric-csv');
+      assert.equal(metricRows.length, 3);
+      assert.equal(metricRows[0], '区间序号,最低置信度,报告状态,发现总数,较上一份');
+      assert.deepEqual(metricRows.slice(1).map((row) => row.split(',').slice(-2)), [['1', ''], ['0', '-1']]);
+      assert.doesNotMatch(metricRows.join(''), /2026|UTC/);
       assert.deepEqual(parseSummaryFile(await getCollection(page)), [parseSummary(saved), parseSummary(second)]);
       await page.press('#btn-compare', 'Enter');
       await page.waitForSelector('#comparison');
@@ -262,10 +306,21 @@ test('单文件离线工具', async (t) => {
       await page.waitForSelector('#result', { state: 'attached' });
       await checkNavigation(page, 'redact');
       assert.equal(await page.locator('#summary option').count(), 0);
+      await drop(page, '#source', saved);
+      await page.waitForSelector('#result');
+      await drop(page, '#source', '{}');
+      await page.waitForSelector('#btn-restore');
       await page.goForward();
       await page.waitForSelector('#timeline', { state: 'attached' });
       await checkNavigation(page, 'trends');
       assert.equal(await page.locator('#points tr').count(), 0);
+      await page.goBack();
+      await checkNavigation(page, 'redact');
+      assert.equal(await page.isHidden('#btn-restore'), true);
+      assert.equal(await page.textContent('#btn-restore'), '');
+      await drop(page, '#source', '{}');
+      await page.waitForSelector('#error:not(:empty)');
+      assert.equal(await page.isHidden('#btn-restore'), true);
       await page.click('[data-view=compare]');
       await page.waitForSelector('#comparison', { state: 'attached' });
       assert.equal(await page.locator('option, #tables tr').count(), 0);

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { anonymizeReport, MAX_REPORT_BYTES } from '../../src/core/anonymize.js';
 import { exportJSON } from '../../src/core/export.js';
-import { MAX_SUMMARIES, parseSummaryFile } from '../../src/core/summary.js';
+import { exportSummaryCollection, MAX_SUMMARIES, parseSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
 import { exportTrendsCSV } from '../../src/shared/report-csv.js';
 
 const cli = fileURLToPath(new URL('../../tools/anonymize.mjs', import.meta.url));
@@ -135,6 +135,50 @@ test('批量脱敏按参数顺序保存 2 至 30 份新旧报告，保留重复�
   }
 });
 
+test('命令行帮助列出混合输入和限制，输出仅在显式请求时提供', () => {
+  const help = run({ input: marker }, ['--help']);
+  assert.equal(help.status, 0);
+  assert.equal(help.stderr, '');
+  assert.match(help.stdout, /--collection/);
+  assert.match(help.stdout, /32 KiB/);
+  assert.ok(!help.stdout.includes(marker));
+  checkFailure(run({ input: current }, ['--help', marker]), /用法/);
+});
+
+test('混合报告、无版本号摘要和合集依次展开，命令行与页面的 CSV 一致', (t) => {
+  const { valid, other, directory } = fixture(t);
+  const summary = anonymizeReport(current);
+  const { version, frozen, slim, truncatedFiles, ...legacy } = summary;
+  const collection = exportSummaryCollection([anonymizeReport(old), summary]);
+  const more = join(directory, 'legacy.json');
+  writeFileSync(more, JSON.stringify(legacy));
+  writeFileSync(other, collection);
+  const args = ['--collection', other, more, valid];
+  const saved = run({}, args);
+  assert.equal(saved.status, 0);
+  const expected = [anonymizeReport(old), summary, ...parseSummaryFile(JSON.stringify(legacy)), summary];
+  assert.deepEqual(parseSummaryFile(saved.stdout), expected);
+  assert.deepEqual(JSON.parse(saved.stdout).summaries[2], legacy);
+  assert.ok(!saved.stdout.includes(marker));
+  assert.equal(run({}, ['--csv', ...args]).stdout, exportTrendsCSV(expected));
+  assert.equal(run({ input: saved.stdout }).stdout, saved.stdout);
+  assert.equal(run({ input: saved.stdout }, ['--csv']).stdout, exportTrendsCSV(expected));
+  assert.deepEqual(JSON.parse(run({ input: JSON.stringify(legacy) }).stdout), legacy);
+});
+
+test('命令行限制摘要原始字节数与展开后的总份数，失败时不写出已处理项', (t) => {
+  const { valid, other } = fixture(t);
+  const summary = anonymizeReport(current);
+  const input = '\uFEFF' + JSON.stringify(summary).padEnd(SUMMARY_MAX_BYTES - 3);
+  assert.equal(Buffer.byteLength(input), SUMMARY_MAX_BYTES);
+  assert.deepEqual(JSON.parse(run({ input }).stdout), summary);
+  checkFailure(run({ input: input + ' ' }), /32 KiB/);
+  writeFileSync(other, exportSummaryCollection(Array(MAX_SUMMARIES).fill(summary)));
+  for (const options of [[], ['--csv']]) {
+    checkFailure(run({}, [...options, '--collection', valid, other]), /^第 2 份报告：展开后摘要总数超过 30 份/);
+  }
+});
+
 test('CSV 参数错误或输入无效时整批失败，不写表头或已完成的行', (t) => {
   const { valid, other } = fixture(t);
   checkFailure(run({ input: current }, ['--csv', '--csv']), /用法/);
@@ -153,7 +197,7 @@ test('批量脱敏拒绝缺失、非常规、无效和损坏的输入，失败�
     checkFailure(batch(path), /^第 2 份报告：请选择本地常规文件。\n$/);
   }
   writeFileSync(other, marker);
-  checkFailure(batch(other), /^第 2 份报告：请输入一份 JSFerret 完整报告 JSON。\n$/);
+  checkFailure(batch(other), /^第 2 份报告：请输入一份 JSFerret 完整报告、匿名摘要或合集 JSON。摘要和合集上限为 32 KiB。\n$/);
   const broken = Buffer.from(current);
   broken[broken.indexOf('私')] = 0xff;
   writeFileSync(other, broken);

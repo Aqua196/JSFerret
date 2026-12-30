@@ -1,5 +1,9 @@
 label { color: var(--fg-2); font-size: 12px; }
-#metric { min-width: 0; max-width: 100%; scroll-margin-top: 12px; }
+#source:has(+ #timeline:not([hidden])) #hint span { display: none; }
+#exports { align-items: stretch; }
+#exports span { display: block; color: var(--fg-2); font-size: 12px; }
+#metric { min-width: 0; max-width: 100%; }
+#metric, #overview { scroll-margin-top: 12px; }
 #btn-range[aria-expanded="true"], #btn-range.filtered {
   color: var(--accent);
   border-color: var(--accent);
@@ -53,7 +57,9 @@ label { color: var(--fg-2); font-size: 12px; }
 #removed-summary { flex: 1; }
 #btn-undo { color: var(--accent); border-color: var(--accent); }
 html:has(#undo-removal:not([hidden])) { scroll-padding-bottom: 68px; }
-.print-metric { display: none; }
+.metric-name { display: none; font-weight: 600; }
+#overview:focus .metric-name { display: block; }
+#overview:focus dl { margin-top: 4px; }
 #overview dl {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -104,6 +110,10 @@ meter::-moz-meter-bar { background: var(--accent); }
   --accent: #163d77;
 }
 
+@media screen and (max-width: 895px) {
+  #exports { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); flex-basis: 100%; }
+}
+
 @media screen and (max-width: 860px) {
   #metric-list button {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -116,8 +126,6 @@ meter::-moz-meter-bar { background: var(--accent); }
 }
 
 @media screen and (max-width: 740px) {
-  #source-title { flex-basis: 100%; }
-  #source .heading .heading { margin-inline-start: auto; }
   #range-panel { gap: 8px; }
   #range-panel label { flex: 1 1 354px; min-width: 0; }
   #range-panel select { flex: 1; }
@@ -151,7 +159,7 @@ meter::-moz-meter-bar { background: var(--accent); }
 }
 
 @media screen and (max-width: 560px) {
-  #source .heading .heading { flex-basis: 100%; }
+  #exports { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #source button { flex: 1; padding: 4px 7px; }
   #timeline-title { flex: 1 0 100%; }
   #metric { flex: 1; }
@@ -169,7 +177,7 @@ meter::-moz-meter-bar { background: var(--accent); }
   .action, label, select, #range-panel, #range-note, #undo-removal, #trend-chart { display: none; }
   body { font-size: 9pt; }
   #overview { margin-top: 2mm; break-inside: avoid; }
-  .print-metric { display: block; font-weight: 600; }
+  .metric-name { display: block; }
   #overview dl { margin-top: 1mm; gap: 1mm 3mm; }
   #overview dt, #overview dd { font-size: 9pt; }
   th, td { padding: 3px 4px; }

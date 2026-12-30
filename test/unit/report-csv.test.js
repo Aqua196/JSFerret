@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { exportSummary } from '../../src/core/export.js';
 import { compareSummaries, parseSummary } from '../../src/core/summary.js';
 import { appendSummaries } from '../../src/core/trends.js';
-import { exportComparisonCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
+import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV, trendMetricLabel } from '../../src/shared/report-csv.js';
 
 const first = exportSummary({
   findings: [
@@ -58,6 +58,36 @@ test('趋势 CSV 保留时间顺序、同一时刻的重复项与完整数值列
     assert.equal(item[key], '1');
   }
   assert.equal(item['丢弃发现'], '3');
+});
+
+test('当前指标 CSV 从区间首份重新编号，不读取导出时间，文件状态可单独辨认', () => {
+  const copy = { ...a, get exportedAt() { throw new Error('时间不属于当前指标导出'); } };
+  assert.deepEqual(rows(exportTrendMetricCSV([copy, b, b], 'files.ok')), [
+    ['区间序号', '最低置信度', '报告状态', '文件 · 完成', '较上一份'],
+    ['1', '低', '不完整 · 只读 · 已精简', '1', ''],
+    ['2', '高', '完整', '0', '-1'],
+    ['3', '高', '完整', '0', '0'],
+  ]);
+  assert.equal(trendMetricLabel('counts.total'), '发现总数');
+  assert.equal(trendMetricLabel('files.total'), '文件总数');
+  assert.equal(trendMetricLabel('confidence.medium'), '中置信度发现');
+  for (const name of ['=private-marker', 'files.ok,\r\n', 'counts.constructor', undefined]) {
+    assert.throws(() => exportTrendMetricCSV([a, b], name), { name: 'RangeError', message: '未知趋势指标' });
+  }
+});
+
+test('当前指标 CSV 保留 16 位整数和正负差值，旧版计数与相邻差值均留空', () => {
+  const legacy = {
+    ...b, version: 0, incomplete: true, frozen: null, slim: null,
+    truncatedFiles: null, droppedFiles: null, droppedFindings: null,
+  };
+  const max = { ...b, incomplete: true, droppedFiles: Number.MAX_SAFE_INTEGER };
+  const table = rows(exportTrendMetricCSV([b, max, legacy, max, b], 'losses.droppedFiles'));
+  assert.deepEqual(table.map((row) => row.slice(3)), [
+    ['丢弃文件', '较上一份'], ['0', ''], ['9007199254740991', '9007199254740991'],
+    ['', ''], ['9007199254740991', ''], ['0', '-9007199254740991'],
+  ]);
+  assert.equal(table[3][2], '完整性未知 · 旧版');
 });
 
 test('旧版摘要只留空未知计数及相应差值，保留已知的零', () => {

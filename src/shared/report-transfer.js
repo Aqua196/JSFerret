@@ -1,9 +1,9 @@
 // 扩展页面间的一次性交接。地址和历史记录只留下工具路径，接收方沿用文件导入的校验。
 const pages = {
+  redact: '/src/redact/redact.html',
   compare: '/src/compare/compare.html',
   trends: '/src/trends/trends.html',
 };
-const redact = '/src/redact/redact.html';
 const sessions = '/src/sessions/sessions.html';
 const ready = 'jsferret:summary-ready';
 const timeout = 10000;
@@ -60,8 +60,9 @@ function receive(importSummaryText) {
   try {
     if (opener.location.origin !== location.origin) return;
     const from = opener.location.pathname;
+    const fromPreview = from === pages.redact && location.pathname !== pages.redact;
     const fromTimeline = location.pathname === pages.compare && from === pages.trends;
-    if (from !== redact && from !== sessions && !fromTimeline) return;
+    if (from !== sessions && !fromPreview && !fromTimeline) return;
   } catch {
     return;
   }
@@ -117,8 +118,10 @@ function bindLinks({ summaryText, summarySignal }, destinations) {
   }
 }
 
-if (location.pathname === redact) {
-  bindLinks(await import('../redact/redact.js'), ['compare', 'trends']);
+if (location.pathname === pages.redact) {
+  const preview = await import('../redact/redact.js');
+  bindLinks(preview, ['compare', 'trends']);
+  if (window.opener) receive(preview.importSummaryText);
 } else if (location.pathname === pages.trends) {
   const timeline = await import('../trends/trends.js');
   bindLinks(timeline, ['compare']);

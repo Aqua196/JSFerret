@@ -1,6 +1,6 @@
 import { MSG, onNotification } from '../shared/messages.js';
 import { downloadText, h, highlight } from '../shared/dom.js';
-import { exportSummaryCollection, MAX_SUMMARIES, parseSummary } from '../core/summary.js';
+import { exportSummaryFile, MAX_SUMMARIES, parseSummary } from '../core/summary.js';
 import { sendSummaries, transferFailure } from '../shared/report-transfer.js';
 import { formatBytes } from '../shared/format.js';
 import { originMask, rememberOriginMask, watchOriginMask } from '../shared/origin-mask.js';
@@ -12,6 +12,7 @@ const refreshButton = $('btn-refresh');
 const clearAllButton = $('btn-clear-all');
 const clearSelectedButton = $('btn-clear-selected');
 const summaryButton = $('btn-summary');
+const previewButton = $('btn-preview-selected');
 const compareButton = $('btn-compare-selected');
 const trendsButton = $('btn-trends-selected');
 const summaryStatus = $('summary-status');
@@ -91,11 +92,12 @@ function updateSelection() {
   $('summary-help').hidden = !count;
   const help = count > 1
     ? '按勾选顺序取样，全选按当前列表顺序。对比默认取首尾两份，趋势图使用本次取样时间。'
-    : '可导出一份匿名摘要或用作对比基准。选择两份以上可查看趋势。';
+    : '预览可打印或下载 CSV。选择两份以上可查看趋势。';
   $('summary-help').textContent = tooMany ? '一次最多取样 30 份摘要。'
     : unavailable ? '请先取消勾选存储或清理失败的会话。'
     : help + ' 统计采用已保存的最低置信度，隐藏站点和明细。';
   summaryButton.disabled = !!exporting || clearing || !count || tooMany || unavailable;
+  previewButton.disabled = summaryButton.disabled;
   compareButton.disabled = summaryButton.disabled;
   compareButton.textContent = count === 1 ? '用作基准' : '对比所选';
   trendsButton.disabled = summaryButton.disabled || count < 2;
@@ -115,7 +117,7 @@ async function readSelection(items, signal) {
     if (!summary) return null;
     summaries.push(summary);
   }
-  return summaries.length === 1 ? JSON.stringify(summaries[0], null, 2) : exportSummaryCollection(summaries);
+  return exportSummaryFile(summaries);
 }
 
 async function exportSelected(button, destination) {
@@ -419,6 +421,7 @@ function cancel() {
 
 clearAllButton.addEventListener('click', () => showConfirmation(confirming === 'all' ? null : 'all'));
 summaryButton.addEventListener('click', () => exportSelected(summaryButton));
+previewButton.addEventListener('click', () => exportSelected(previewButton, 'redact'));
 compareButton.addEventListener('click', () => exportSelected(compareButton, 'compare'));
 trendsButton.addEventListener('click', () => exportSelected(trendsButton, 'trends'));
 function resetSelection() {

@@ -49,7 +49,7 @@ function sessionButton(view, session) {
     readSummaries(view.side, async () => {
       const reply = await chrome.runtime.sendMessage({ type: MSG.SESSION_SUMMARY, tabId, documentId, reportId });
       const summary = reply?.ok === true && parseSummary(reply.summary);
-      return summary ? [summary] : null;
+      return summary ? { summaries: [summary] } : null;
     }, '无法读取这份摘要，会话可能已变更或到期。请重新选择。');
   };
   return h('button', { type: 'button', class: 'candidate', disabled, onclick: choose },

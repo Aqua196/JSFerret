@@ -1,7 +1,7 @@
 // 离线读取历史完整报告，按固定枚举重新计数。正文、文件名和元数据均不参与展示。
 import { CATEGORIES, CONFIDENCE_RANK } from './findings.js';
 import { checkJsonStructure } from './json-limits.js';
-import { parseSummary, SUMMARY_FILE_STATUSES } from './summary.js';
+import { inspectSummaryFile, parseSummary, SUMMARY_FILE_STATUSES, SUMMARY_MAX_BYTES } from './summary.js';
 
 export const MAX_REPORT_BYTES = 16 * 1024 * 1024;
 export const STRUCTURE_LIMIT_MESSAGE = 'JSON 结构超过处理上限。请在原页面打开 JSFerret，直接导出“统计摘要 .json”。';
@@ -16,6 +16,19 @@ function matchesFields(value, fields) {
 
 export function anonymizeReport(text) {
   return anonymizeReportResult(text).summary;
+}
+
+// 供离线 Worker 和命令行共用。原始字节长度包含解码时可能移除的 UTF-8 BOM。
+export function readReportFile(text, bytes) {
+  if (bytes > MAX_REPORT_BYTES) return { error: 'size' };
+  if (bytes <= SUMMARY_MAX_BYTES) {
+    const result = inspectSummaryFile(text);
+    if (result.summaries) return { summaries: result.summaries, converted: false };
+    if (result.error === 'limit') return { error: 'limit' };
+  }
+  const { summary, error } = anonymizeReportResult(text);
+  if (!summary) return { error: error || 'invalid' };
+  return { summaries: [summary], converted: true };
 }
 
 // 在解析前识别结构限制，不为诊断再解析超限文件，也不传递输入原文或异常。

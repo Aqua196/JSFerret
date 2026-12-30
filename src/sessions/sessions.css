@@ -40,7 +40,7 @@ meter::-webkit-meter-even-less-good-value { background: var(--high); }
 
 #selection { margin-top: 12px; padding-left: 8px; }
 #selected-count { color: var(--fg-2); font-size: 12px; }
-.batch { display: flex; margin-left: auto; gap: 8px; }
+.batch { display: flex; flex-wrap: wrap; margin-left: auto; gap: 8px; }
 .order {
   min-width: 1.6em;
   padding: 0 4px;
@@ -120,6 +120,7 @@ tbody tr:hover, tbody tr:focus-within, tbody tr:has(:checked) { background: var(
   .privacy { margin-right: auto; }
   .batch { flex: 1 0 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .batch button { min-height: 38px; padding-inline: 5px; white-space: normal; }
+  #btn-preview-selected { grid-column: 1 / -1; }
 }
 
 @media print {

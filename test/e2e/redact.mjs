@@ -68,6 +68,30 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     const reopened = await save();
     check('报告预览：单份统计摘要可单独打开、打印和下载', reopened.text === saved.text &&
       await page.isEnabled('#btn-print') && await page.isHidden('#preview') && safe(await page.content()));
+    const [more] = await Promise.all([page.waitForEvent('filechooser'), page.press('#btn-append', 'Enter')]);
+    const later = { ...saved.summary, exportedAt: '2030-08-13T10:11:12.345Z' };
+    await more.setFiles([file(JSON.stringify(later)), file(report)]);
+    await page.waitForSelector('#summary option:nth-child(3)', { state: 'attached' });
+    check('报告预览：追加混合输入后自动预览第一份新增摘要',
+      await page.inputValue('#summary') === '1' && await page.getAttribute('#meta time', 'datetime') === later.exportedAt &&
+      !await page.inputValue('#append-files') && !await page.isVisible('#btn-restore'));
+    await page.check('#print-all');
+    await page.setInputFiles('#append-files', [file(report), file(marker)]);
+    await page.waitForSelector('#btn-restore');
+    check('报告预览：追加无效文件时清空打印与下载，允许恢复上一批',
+      await cleared() && safe(await page.content()) && (await page.innerText('#btn-restore')).includes('3 份'));
+    await load('{}');
+    await page.press('#btn-restore', 'Enter');
+    check('报告预览：连续失败后仅恢复已通过校验的匿名统计，保留预览位置和键盘焦点',
+      await page.locator('#summary option').count() === 3 && await page.inputValue('#summary') === '1' &&
+      await page.evaluate(() => document.activeElement.id === 'summary') && !await page.isChecked('#print-all') &&
+      !await page.textContent('#error') && await page.isHidden('#btn-restore') &&
+      (await save()).summary?.exportedAt === later.exportedAt);
+    await load('{}');
+    await page.click('#btn-clear');
+    await load('{}');
+    check('报告预览：主动清空时也清除恢复记录', await cleared() && await page.isHidden('#btn-restore') &&
+      !await page.textContent('#btn-restore'));
     const { version, frozen, slim, truncatedFiles, ...early } = saved.summary;
     await load(JSON.stringify(early));
     check('报告预览：无版本号摘要保留旧格式和未知计数', (await page.innerText('#warning')).includes('旧版摘要') &&
@@ -75,6 +99,9 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await load(saved.text.padEnd(32769));
     check('报告预览：摘要超过 32 KiB 时禁止下载', await cleared() && (await page.innerText('#error')).includes('32 KiB'));
     const full = exportSummaryCollection(Array(30).fill(saved.summary));
+    await load(full);
+    check('报告预览：处理满 30 份仍可下载与替换，隐藏追加入口', await page.isHidden('#btn-append') &&
+      await page.isEnabled('#btn-collection') && await page.isEnabled('#btn-pick'));
     await page.setInputFiles('#file', [file(full), file(saved.text)]);
     await page.waitForSelector('#error:not(:empty)');
     check('报告预览：按合集展开后的总份数检查上限，整批取消',

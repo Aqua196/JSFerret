@@ -70,13 +70,56 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.setInputFiles('#files', files);
       await page.waitForSelector('#timeline:not([inert]):visible, #error:not(:empty)');
     };
+    const error = () => page.innerText('#error');
+    const full = exportJSON({ pageUrl: 'https://private-route-marker.test' });
     await importFiles([batch[0]]);
-    check('摘要趋势：首批至少两份，文件控件随即清空', await page.isVisible('#error') &&
-      await page.isHidden('#timeline') && !await page.inputValue('#files'));
+    check('摘要趋势：首份留在本页并提示追加，文件控件清空，导出、对比和打印均停用',
+      await page.isHidden('#error') && (await values()).join() === '20' && !await page.inputValue('#files') &&
+      (await page.innerText('#feedback')).includes('再追加一份') && await page.isHidden('#btn-compare') &&
+      await page.locator('#exports button:disabled').count() === 4 && await chartsCleared());
+    await importFiles([batch[1], file('{"private-fragment-marker":')]);
+    check('摘要趋势：误选损坏文件时标明序号，整批退回并保留首份',
+      /第 2 个文件.*损坏/.test(await error()) && (await values()).join() === '20' &&
+      (await page.innerText('#feedback')).includes('已保留') && protectedText(await page.content()));
+    await importFiles([batch[1], file(Buffer.from([0xc3, 0x28])), file(full)]);
+    check('摘要趋势：多份异常按选择顺序提示第一个错误，区分非 UTF-8 和完整报告',
+      /第 2 个文件.*UTF-8/.test(await error()) && (await values()).join() === '20');
+    await page.evaluate(() => {
+      const original = Blob.prototype.arrayBuffer;
+      let calls = 0;
+      Blob.prototype.arrayBuffer = async function () {
+        if (++calls === 2) {
+          Blob.prototype.arrayBuffer = original;
+          throw new Error('private-fragment-marker');
+        }
+        return original.call(this);
+      };
+    });
+    await importFiles(batch.slice(1, 3));
+    check('摘要趋势：读取失败只给出文件序号和固定提示', /第 2 个文件.*读取失败/.test(await error()) &&
+      (await values()).join() === '20' && protectedText(await page.content()));
+    await importFiles([batch[1]]);
+    check('摘要趋势：重新选择成功后清除错误并启用导出', await page.isHidden('#error') &&
+      (await values()).join() === '20,47' && await page.locator('#exports button:enabled').count() === 4);
+    const collectionFile = file(JSON.stringify({
+      tool: 'JSFerret', format: 'collection', version: 1, summaries: Array(28).fill(JSON.parse(batch[0].buffer)),
+    }));
+    await importFiles([batch[0], collectionFile]);
+    check('摘要趋势：按合集展开后的总数设限，保留原有记录', /第 2 个文件.*30 份.*展开后/.test(await error()) &&
+      (await values()).join() === '20,47');
+    await importFiles(Array(27).fill(batch[0]));
+    await importFiles([collectionFile, batch[1]]);
+    check('摘要趋势：仅剩一份容量时，首个合集已经超限，按实际文件顺序报告',
+      /第 1 个文件.*30 份/.test(await error()) && await rows.count() === 29);
+    await page.click('#btn-clear');
     await importFiles(Array(31).fill(batch[0]));
-    check('摘要趋势：拒绝超过 30 份的批次', await page.isVisible('#error') && !await rows.count());
+    check('摘要趋势：拒绝超过 30 份的批次', /第 31 个文件.*30 份/.test(await error()) && !await rows.count());
     await importFiles([batch[0], file('x'.repeat(SUMMARY_MAX_BYTES + 1))]);
-    check('摘要趋势：拒绝超过 32 KiB 的文件', (await page.innerText('#error')).includes('32 KiB') && !await rows.count());
+    check('摘要趋势：拒绝超过 32 KiB 的文件', /第 2 个文件.*32 KiB/.test(await error()) && !await rows.count());
+    await importFiles([batch[0]]);
+    await page.click('#btn-clear');
+    check('摘要趋势：清空单份后可重新导入，移除旧提示和时间线', await page.isHidden('#timeline') &&
+      !(await page.innerText('#feedback')).includes('追加') && !await rows.count() && await page.isHidden('#error'));
 
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.press('#btn-pick', 'Enter')]);
     await chooser.setFiles([...batch].reverse());
@@ -87,6 +130,10 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await overview()).join() === '94,+74,20,94,8 份,0 份' && warning.includes('最低置信度不同') && warning.includes('不完整'));
     check('摘要趋势：键盘导入后焦点回到追加按钮', await page.evaluate(() => document.activeElement.id === 'btn-pick'));
     await page.setViewportSize({ width: 980, height: 1080 });
+    check('摘要趋势：宽屏标题保持一行，两种 CSV 明示范围与时间内容',
+      await page.locator('#source-title').evaluate((el) => el.clientHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))) &&
+      /当前指标 CSV.*无时间/.test(await page.textContent('#btn-metric-csv')) &&
+      /全指标 CSV.*含 UTC 时间/.test(await page.textContent('#btn-csv')));
     check('摘要趋势：折线图关联明细表并提供可读的指标和峰值',
       await page.getByRole('img', { name: /发现总数.*最高 94/ }).isVisible() && await chart.getAttribute('aria-details') === 'results');
     await captureTimeline(page, path.join(shots, 'trends.png'));
@@ -105,10 +152,9 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.evaluate(() => document.activeElement.id === 'metric' &&
         document.getElementById('trend-chart').getBoundingClientRect().top < innerHeight));
     await page.selectOption('#metric', 'counts.total');
-    const full = exportJSON({ pageUrl: 'https://private-route-marker.test' });
     await importFiles([batch[0], file(full)]);
     check('摘要趋势：混有完整报告时拒绝整批追加，保留有效时间线',
-      await page.isVisible('#error') && (await values()).join() === amounts.join() && protectedText(await page.content()));
+      /第 2 个文件.*完整报告.*报告脱敏/.test(await error()) && (await values()).join() === amounts.join() && protectedText(await page.content()));
     await page.click('#btn-clear');
     await importFiles(batch);
     check('摘要趋势：各组指标均可切换，统计值对应当前指标', await page.locator('#metric').evaluate((select) => {
@@ -124,6 +170,12 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：键盘切换指标同步更新区间统计并保留焦点',
       await page.inputValue('#metric') === 'counts.ip' && (await overview()).join() === '0,0,0,0,8 份,0 份' &&
       await page.evaluate(() => document.activeElement.id === 'metric'));
+    await page.selectOption('#metric', 'files.ok');
+    const fileLabel = '文件 · 完成';
+    check('摘要趋势：下拉框、图表、表头及当前指标 CSV 均包含文件状态的完整名称',
+      await page.textContent('#metric option:checked') === fileLabel && await page.textContent('#metric-title') === fileLabel &&
+      (await chart.getAttribute('aria-label')).startsWith(fileLabel) &&
+      (await downloadText(page, '#btn-metric-csv')).includes(',' + fileLabel + ',较上一份'));
     await page.selectOption('#metric', 'losses.droppedFiles');
     check('摘要趋势：旧版缺失值与前后差值均未知，零计数保留',
       (await overview()).join() === '0,0,0,3,7 份,1 份' &&
@@ -167,6 +219,13 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await paper.evaluate((canvas) => canvas.clientWidth === document.getElementById('results').clientWidth &&
         canvas.getContext('2d').strokeStyle === getComputedStyle(document.body).getPropertyValue('--accent').trim()));
     await page.emulateMedia({ media: 'screen' });
+    await page.selectOption('#metric', 'files.ok');
+    await page.emulateMedia({ media: 'print' });
+    check('摘要趋势：文件状态的完整名称在打印图、统计与表格保持一致',
+      (await paper.getAttribute('aria-label')).startsWith(fileLabel) &&
+      await page.innerText('#overview .metric-name') === fileLabel && await page.innerText('#metric-title') === fileLabel);
+    await page.emulateMedia({ media: 'screen' });
+    await page.selectOption('#metric', 'losses.droppedFiles');
     await page.press('#btn-range', 'Enter');
     await page.keyboard.press('Tab');
     await page.keyboard.press('3');
@@ -182,7 +241,12 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：概览跟随选区重算，起点缺失时保留已知值和未知差值',
       (await expandMetrics.innerText()).includes('4 项变化 · 3 项有缺失') && await dropped.count() === 0 &&
       await metrics.getByRole('button', { name: /截断文件.*最大 1.*首尾差未知/ }).isVisible());
+    await page.setViewportSize({ width: 320, height: 480 });
     await metrics.getByRole('button', { name: /截断文件/ }).press('Enter');
+    check('摘要趋势：矮屏展开范围后，概览选择直接定位到指标名称、统计和折线图',
+      await page.isVisible('#overview .metric-name') && await page.evaluate(() =>
+        document.activeElement.id === 'overview' && document.getElementById('trend-chart').getBoundingClientRect().bottom <= innerHeight));
+    await page.setViewportSize({ width: 320, height: 760 });
     await expandMetrics.press('Enter');
     await metrics.getByRole('button', { name: /接口/ }).click();
     check('摘要趋势：连续选择指标保留起止范围与展开的范围面板', await page.isVisible('#range-panel') &&
@@ -205,6 +269,12 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：CSV 和匿名合集只含范围内的有序记录',
       collection?.map((item) => item.counts.api).join() === '35,60,75,59' && csv.length === 4 &&
       csv.every((row, i) => row.split(',')[0] === collection[i].exportedAt && Number(row.split(',')[3]) === collection[i].counts.api));
+    const metricCsv = (await downloadText(page, '#btn-metric-csv')).trim().split('\r\n');
+    check('摘要趋势：当前指标 CSV 仅按区间编号，保留阈值、状态和区间内的相邻差值',
+      metricCsv.join('\n') === [
+        '区间序号,最低置信度,报告状态,发现总数,较上一份', '1,低,完整性未知 · 旧版,35,',
+        '2,低,不完整,60,25', '3,低,完整,75,15', '4,低,完整,59,-16',
+      ].join('\n'));
     await page.emulateMedia({ media: 'print' });
     check('摘要趋势：打印仅包含所选记录并隐藏范围控件',
       await page.locator('#points tr:visible').count() === 4 && (await values()).join() === '35,60,75,59' &&
@@ -303,7 +373,8 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await importFiles(batch.slice(0, 2));
     await rows.first().getByRole('button').click();
     check('摘要趋势：仅剩一份时保留计数并隐藏折线图及区间统计',
-      await rows.count() === 1 && await chartsCleared() && await metricsCleared() && !(await overview()).length);
+      await rows.count() === 1 && await chartsCleared() && await metricsCleared() && !(await overview()).length &&
+      (await page.innerText('#feedback')).includes('再追加一份') && await page.isDisabled('#btn-metric-csv'));
     await page.emulateMedia({ media: 'print' });
     check('摘要趋势：移除到单份时停用打印，直接打印也隐藏内容',
       await page.isDisabled('#btn-print') && await page.isHidden('body'));
@@ -325,6 +396,8 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await deltas()).at(-1) === '+' + (Number.MAX_SAFE_INTEGER - 28) && await page.evaluate(() =>
         document.documentElement.scrollWidth <= innerWidth &&
         [...document.querySelectorAll('#points tr:last-child :is(.value, .delta)')].every((el) => el.scrollWidth <= el.clientWidth)));
+    check('摘要趋势：当前指标 CSV 完整保留 16 位整数和差值',
+      (await downloadText(page, '#btn-metric-csv')).trim().endsWith('30,低,完整,9007199254740991,9007199254740963'));
     await expandMetrics.press('Enter');
     check('摘要趋势：窄屏概览完整显示最大安全整数，数字不重叠',
       (await metrics.innerText()).includes(String(Number.MAX_SAFE_INTEGER)) && await metrics.evaluate((panel) =>

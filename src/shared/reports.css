@@ -54,6 +54,7 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
 :is(#tables, .summary-tables) th:first-child { text-align: left; }
 
 @media screen {
+  body:has(#btn-print:disabled) #print-hint { display: none; }
   /* 导入后收起投放区域，给统计表和图表留出空间。 */
   #source.drop-area:has(+ [hidden]) {
     display: flex;
@@ -102,7 +103,12 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
   .drop-area.dragging { outline-color: Highlight; }
 }
 
-@page { margin: 12mm; }
+@page {
+  margin: 12mm;
+  /* 空白页边框内容替代 Chromium 默认打印的页面地址和标题。 */
+  @top-center { content: ""; }
+  @bottom-center { content: ""; }
+}
 @media print {
   :root {
     color-scheme: light;

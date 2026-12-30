@@ -47,12 +47,21 @@ export async function checkComparison({ context, popup, original, report, shots,
   const requests = [];
   page.on('request', (request) => requests.push(request.url()));
   const file = (text) => ({ name: 'private-query-marker.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+  const savedPairMatches = async (a, b) => {
+    const [download] = await Promise.all([page.waitForEvent('download'), page.press('#btn-collection', 'Enter')]);
+    const text = await readFile(await download.path(), 'utf8');
+    return download.suggestedFilename() === 'jsferret-collection.json' &&
+      text === exportSummaryCollection([a, b]) && protectedText(text);
+  };
   await page.setInputFiles('#file-a', file(report));
   await page.waitForSelector('#error-a:not(:empty)');
-  check('摘要对比：拒绝完整报告，页面不显示文件名及报告内容', await page.isHidden('#comparison') &&
+  check('摘要对比：完整报告提示先脱敏，页面不显示文件名及报告内容', await page.isHidden('#comparison') &&
+    (await page.textContent('#error-a')).includes('报告脱敏') &&
     protectedText(await page.content()) && !(await page.content()).includes('localhost'));
   await page.setInputFiles('#file-a', file(original));
   await page.waitForSelector('#meta-a time');
+  check('摘要对比：单份摘要时隐藏并禁用保存合集',
+    await page.isHidden('#btn-collection') && await page.isDisabled('#btn-collection'));
   await page.emulateMedia({ media: 'print' });
   check('摘要对比：单份摘要无法打印，浏览器直接打印也隐藏内容',
     await page.isDisabled('#btn-print') && await page.isHidden('body'));
@@ -61,6 +70,8 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.waitForSelector('#comparison');
   const value = () => page.textContent('[data-metric="counts.api"] .delta');
   check('摘要对比：读取两份真实导出，按 B 减 A 显示计数差值', delta !== 0 && Number(await value()) === delta);
+  check('摘要对比：键盘保存两份独立摘要，保留原始导出时间和计数',
+    await savedPairMatches(JSON.parse(original), JSON.parse(next)));
   const warnings = await page.textContent('#warnings');
   check('摘要对比：提示阈值不一致与报告缺失', warnings.includes('置信度不同') && warnings.includes('不完整'));
   await captureComparison(page, path.join(shots, 'compare.png'), 1000);
@@ -135,14 +146,18 @@ export async function checkComparison({ context, popup, original, report, shots,
   check('摘要对比：替换失败保留原来的合集选项、筛选和可下载差值',
     await selected('a') === middle.exportedAt && await selected('b') === first.exportedAt &&
     await page.inputValue('#collection-a') === '1' && await page.inputValue('#collection-b') === '0' &&
+    (await page.textContent('#error-b')).includes('格式不符') &&
     await filter.isChecked() && await metrics.count() === changed && await page.isEnabled('#btn-csv'));
   const pair = [file(JSON.stringify(last)), file(JSON.stringify(first))];
   await page.setInputFiles('#file-pair', [pair[0], file(collection)]);
   await page.waitForSelector('#error-pair:not(:empty)');
-  check('同时导入：拒绝混入合集，保留两侧原选项、差值和筛选',
+  const pairError = await page.textContent('#error-pair');
+  check('同时导入：指出合集所在位置和单独导入方法，保留两侧原选项、差值和筛选',
     await page.inputValue('#collection-a') === '1' && await page.inputValue('#collection-b') === '0' &&
     await filter.isChecked() && Number(await value()) === -delta && await page.isEnabled('#btn-csv') &&
-    (await page.textContent('#error-pair')).includes('已保留原摘要') && protectedText(await page.content()));
+    ['第 2 个文件', '合集', '单独导入', '已保留原摘要'].every((word) => pairError.includes(word)) &&
+    protectedText(await page.content()));
+  check('摘要对比：交换和筛选后按 A、B 顺序仅保存当前两份摘要', await savedPairMatches(middle, first));
   const [csv] = await Promise.all([page.waitForEvent('download'), page.click('#btn-csv')]);
   const contents = await readFile(await csv.path(), 'utf8');
   await page.emulateMedia({ media: 'print' });
@@ -193,10 +208,12 @@ export async function checkComparison({ context, popup, original, report, shots,
   check('同时导入：随后替换单侧时，先前的异步读取不会覆盖任一侧',
     await selected('b') === middle.exportedAt && Number(await value()) === 0);
   await delayPair(page, pair);
+  check('同时导入：读取期间禁用保存合集', await page.isDisabled('#btn-collection'));
   await page.press('#btn-clear', 'Enter');
   await page.evaluate(() => window.finishPair());
   check('同时导入：读取时清空，迟到的结果无法恢复计数',
-    await page.isHidden('#comparison') && !await page.locator('time').count() && await page.isDisabled('#btn-csv'));
+    await page.isHidden('#comparison') && !await page.locator('time').count() &&
+    await page.isDisabled('#btn-csv') && await page.isDisabled('#btn-collection'));
   const large = (ok, ms) => ({ ...first, exportedAt: `2026-11-01T08:30:00.${ms}Z`, files: { ...first.files, ok } });
   const bigCollection = exportSummaryCollection([large(123456789, 100), large(7000000000000123, 900)]);
   await page.setInputFiles('#file-a', file(bigCollection));
