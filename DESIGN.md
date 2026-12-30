@@ -28,16 +28,15 @@
 
 **目标**
 
-- 用户正常浏览时，自动从页面 JS 中提取接口、URL、域名、内网 IP 和敏感信息，不需要额外操作。
-- 可选地挖掘页面没有加载的代码，包括 webpack 分包和 sourcemap 里的源码。
-- 规则可扩展：加一条规则只需改 JSON，并配上测试样例。
-- 结果可用：去重、分类、给出置信度，可以导出给 Burp、Yakit 等工具。
-- 守住边界：只拉取静态资源，绝不请求提取出的接口；数据不离开本机。
-- 代码可读：原生 JavaScript，不需要构建工具，核心逻辑都是可以单测的纯函数。
+- 在已授权页面审阅 JavaScript 隐私风险，为各类发现去重、分类和标记置信度。
+- 在页面、后台与报告之间同步撤权、清空、暂停和到期状态。
+- 用同一套统计口径生成匿名摘要，支持旧报告转换、批量打印、区间对比和离线处理。
+- 只在已授权的范围内读取静态资源。可选择仅本地处理，报告在写入会话存储前脱敏。
+- 扩展使用原生 JavaScript，核心逻辑在浏览器和命令行共用。
 
 **非目标**
 
-- 不做主动扫描、不探测接口、不做 fuzz。这些应该交给 Burp、Yakit 这类工具，由使用者自己控制。
+- 从页面提取的发现只用于本机审阅和统计。
 - 不执行页面代码，也不做数据流分析（比如推算 `baseURL + path` 的最终值）。
 - 不替代人工审计。结果是线索，需要人来判断。
 
@@ -48,7 +47,7 @@
 ```
 manifest.json                  MV3 清单：权限、content script、service worker、弹窗/设置页
 rules/
-  rules.json                   检测规则（声明式，52 条）
+  rules.json                   声明式检测规则
   filters.json                 误报过滤表（静态资源、噪音域名、占位符、上下文模式……）
 src/
   core/                        ★ 纯函数，不调用任何 chrome.* 接口，Node 和浏览器共用，全部有单测
@@ -61,11 +60,19 @@ src/
     findings.js                发现的数据结构、去重键、合并、计数
     domain.js / tld.js         主机名、IP、根域名、精简后缀表
     webpack.js                 webpack 运行时解析、chunk 地址还原、JS 引用解析
-    sourcemap.js               sourceMappingURL 识别、data: 解码、map 解析
+    sourcemap.js               sourceMappingURL 识别、data: 解码、带大小和结构限制的 map 解析
+    json-limits.js             解析前检查 JSON 结构项和嵌套深度
     scope.js                   白名单 / 黑名单与作用域判断
     fetch-policy.js            ★ 拉取闸门：所有网络请求的唯一入口检查
     settings.js                设置默认值与规范化
-    export.js                  导出格式化
+    settings-backup.js         可移植偏好的导出和导入校验
+    retention.js               会话到期时间
+    privacy.js                 统一脱敏和快照字段筛选
+    report.js                  文件计数、筛选与报告完整性
+    export.js                  脱敏报告与统计摘要的导出
+    anonymize.js               从当前和旧版完整 JSON 报告重新统计匿名摘要
+    summary.js                 单份统计摘要和合集的校验、对比和序列化
+    trends.js                  稳定排序、区间选择、逐次变化和汇总
   content/collector.js         content script：只收集脚本（普通脚本，不能用 import）
   background/
     service-worker.js          入口：消息路由、标签页生命周期、引擎加载
@@ -75,17 +82,25 @@ src/
     badge.js                   角标
   shared/                      扩展页面共用：消息常量、storage 封装、DOM 工具、格式化、样式
   popup/                       弹窗（也可作为独立页面打开）
-  options/                     设置页
+  options/                     设置、授权预览、偏好备份
+  sessions/                    会话存储占用、多选清理、匿名取样、导出及工具间交接
+  redact/                      在独立 Worker 中逐份转换完整报告、摘要和合集
+  compare/                     对比两份摘要，支持从会话、双选文件、单份和合集选取
+  trends/                      区间统计、指标概览、趋势图、导出、打印和撤销移除
 test/
   unit/                        node:test 单元测试
   helpers/fake.js              运行时生成假密钥（仓库里不存在完整的密钥字面量）
   fixtures/webpack/            真实 webpack 4/5、Vite 构建产物
   site/                        本地测试站点
-  e2e/run.mjs                  Playwright 端到端测试
-tools/build-icons.mjs          从 SVG 生成图标
+  e2e/                         Playwright 端到端测试，入口 run.mjs
+tools/
+  build-icons.mjs              从 SVG 生成图标
+  anonymize.mjs                本地命令行转换 JSON 或 CSV
+  build-reports.mjs            单文件 HTML 构建和内容安全策略
+  reports/                     单文件离线版的导航和布局
 ```
 
-**分层原则**：`core/` 不依赖任何浏览器扩展 API，`background/`、`popup/`、`options/` 都依赖 `core/`，反过来不行。这样最容易出错的逻辑（正则、解析、分类、闸门）都可以在 Node 里快速测试。
+**分层原则**　`core/` 只使用 Node 和浏览器共有的能力。后台和各个扩展页面依赖它。这样最容易出错的逻辑（正则、解析、分类、闸门、脱敏和文件校验）都可以在 Node 里快速测试。
 
 ---
 
@@ -95,14 +110,14 @@ tools/build-icons.mjs          从 SVG 生成图标
 ┌─────────────────────── 网页（每个 frame 一份） ───────────────────────┐
 │  content/collector.js        运行于 document_start，隔离环境（isolated world）│
 │   · 内联 <script> 文本（DOMContentLoaded 后读取）                          │
-│   · 外链脚本 URL：script[src] / link[modulepreload|preload|prefetch]       │
-│                  + PerformanceObserver(resource) ← 能看到已被删除的标签     │
+│   · 外链脚本 URL 来自可信的 load 事件和成功的 Resource Timing 记录         │
+│   · 仅本地处理时关闭外链收集                                               │
 │   · MutationObserver：SPA 后续插入的脚本                                   │
 │   · 不分析、不发请求；每 ~600ms 批量发一次消息                              │
 └──────────────┬───────────────────────────────────────────────────────────┘
                │ runtime.sendMessage  PAGE_INIT / SCRIPTS
 ┌──────────────▼───────────────────── service worker ─────────────────────┐
-│ service-worker.js  消息路由；用 token 判断是否换了页面；作用域判断          │
+│ service-worker.js  校验来源文档、授权、会话 token 和清理期限                │
 │ pipeline.js                                                               │
 │   内联脚本 ───────────────────────────────┐                               │
 │   已加载脚本 → 闸门 → loadedLane(并发4) → 下载 ─┼→ extractor → 合并到标签页  │
@@ -112,28 +127,30 @@ tools/build-icons.mjs          从 SVG 生成图标
 │              │                                     │      (串行+间隔+预算)    │
 │              │                                     └→ sourceMappingURL      │
 │              │                                          → 闸门 → activeLane  │
-│ tab-state.js  标签页状态 ⇄ chrome.storage.session（防抖写入）               │
+│ tab-state.js  标签页状态 → privacy.js 脱敏 → chrome.storage.session          │
 │ badge.js      角标                                                        │
 └──────────────┬───────────────────────────────────────────────────────────┘
                │ chrome.storage.session  tab:<id>      chrome.storage.local  settings
 ┌──────────────▼──────────────┐         ┌──────────────────────────────────┐
-│ popup：读快照 + 监听变化     │         │ options：读写设置                   │
-│ 搜索/筛选/复制/导出          │         │ service worker 监听变化后立即生效    │
+│ popup：读快照并向后台复核    │         │ options：读写设置                   │
+│ 搜索/筛选/复制/导出          │         │ service worker 监听设置变化          │
 └─────────────────────────────┘         └──────────────────────────────────┘
 ```
 
-### 三个运行环境各自负责什么
+### 运行环境与职责
 
 | 组件 | 运行在哪里 | 负责 | 不负责 |
 |---|---|---|---|
 | **content script**（`collector.js`） | 每个页面、每个 frame 的隔离环境 | 收集内联脚本文本和外链脚本 URL；跟踪 SPA 后续加载；页面换了时通知后台 | 分析（会占用页面主线程）；网络请求（受页面 CORS 限制，也不该由页面发出） |
 | **service worker**（`background/`） | 扩展后台，全局一个 | 作用域判断、拉取闸门、请求队列与限速、提取分析、去重合并、分包与 sourcemap 发现、持久化、角标 | 渲染 UI |
-| **popup / options** | 扩展页面（特权上下文） | 展示结果、筛选、复制、导出；编辑设置 | 分析；网络请求（只有"重新扫描"会通过消息请后台去做） |
+| **弹窗、设置、会话和报告工具** | 扩展页面 | 展示和导出报告、编辑设置、管理会话、转换完整报告和比较计数 | 读取站点资源、分析页面脚本 |
+| **单文件离线工具** | 本地 HTML 与独立 Worker | 脱敏、比较、趋势、CSV、打印和下载 | 访问扩展接口或浏览器会话 |
 
 **为什么这样划分**：
 - 页面里只做最轻的工作，不影响被测网站的性能和行为。
 - 所有"会对外产生影响"的操作，也就是网络请求，集中在后台一个地方，由一个闸门统一把关，容易审计。
-- UI 只读数据，与分析解耦。即使 service worker 正在休眠，打开弹窗也能立刻看到结果。
+- 弹窗读取脱敏快照。会话管理页和摘要对比页通过消息索取占用和计数。摘要对比页可读取用户选择的本地文件，也可向后台索取所选报告的匿名统计摘要。
+- 报告脱敏页逐份处理本地完整报告。独立 Worker 解码和校验文件，只返回匿名统计或固定的失败标识。
 
 ### 权限说明
 
@@ -143,6 +160,7 @@ tools/build-icons.mjs          从 SVG 生成图标
 | `storage` | 设置（local）与结果（session） |
 | `scripting` | 弹窗"重新扫描"时，给插件安装之前就打开的页面补注入 collector |
 | `webNavigation` | 核对消息与队列任务的来源文档，导航时中止失效的下载 |
+| `alarms` | 跟踪最近的会话期限和重试时间，用已保存报告的随机编号标记待清理记录 |
 
 没有申请 `webRequest`、`debugger`、`downloads`、`tabs`。`tabs` 不需要，因为有 host 权限就能读到标签页的 URL。
 
@@ -152,40 +170,47 @@ tools/build-icons.mjs          从 SVG 生成图标
 
 以"在白名单站点上打开一个页面"为例：
 
-1. **document_start**：collector 注入，生成一个随机 `token`，代表"这个文档"。如果页面处于预渲染状态，先等 `prerenderingchange`。
-2. collector 发送 `PAGE_INIT {token}`。后台（`service-worker.js`）收到后：
-   - 使用浏览器提供的 URL 和 `documentId` 核对顶层与消息来源文档，再计算作用域。
-   - 顶层文档变化时作废旧任务。启用跨页面累积时，只在两个同源页面均在作用域内时保留结果。
-   - 回复 `{enabled, analyzeInline, analyzeExternal}`。
-3. 如果 `enabled` 为 false，collector 什么都不做，只保留 `RESEND` 监听（以后加入白名单时可以被唤醒）。否则开始收集：
+1. **document_start**　每个 frame 都注入 collector。预渲染文档等到 `prerenderingchange` 再初始化。
+2. collector 发送 `PAGE_INIT`。后台通过 `sender` 和 `webNavigation.getFrame` 取得当前顶层与来源文档，核对 `documentId`、活动状态、作用域和保留期限。顶层文档变化时先作废旧任务（D15）。
+3. 允许收集时，后台签发或复用本轮 `token`，回复 `{enabled, token, analyzeInline, analyzeExternal}`。其余情况回复 `{enabled: false}`。collector 收到有效标识后才开始相应的观察。
    - 外链脚本通过可信的 `load` 事件或成功的 Resource Timing 记录收集；
    - `DOMContentLoaded` 时扫描内联脚本文本；
    - `MutationObserver` 只处理 `DOMContentLoaded` 之后新插入的节点（原因见 D2）。
-4. 收集到的内容每隔约 600ms 批量通过 `SCRIPTS {token, inline:[{hash,text}], external:[url]}` 发给后台。后台检查发送者文档、当前设置及顶层 token。
+4. collector 在有待发数据时等待约 600ms，分批发送 `SCRIPTS`。后台对每批消息核对来源 frame、顶层文档、当前授权、会话 token 和期限。
 5. 后台 `pipeline.handleScripts`：
    - **外链 URL**：在标签页的来源 origin 内去重，检查策略和预算后进入 `loadedLane`。真正发请求前再次验证文档和当前策略。
-   - **内联脚本**：按哈希去重后直接分析，不需要网络。
+   - **内联脚本**按来源文档 ID 和文本哈希去重，直接交给引擎。
 6. 下载完成（`fetcher.fetchText`：大小上限、HTML 识别）后进入 `analyzeText`：
    - `extractor.analyze()` 跑两层提取（第 6 节）；
-   - 同时跑 `analyzeWebpack()` 和 `findSourceMapRef()`；
+   - 仅在相应设置启用时处理分包和 sourcemap。仅本地处理时只走内联数据分支。
 7. `applyResult`：
-   - 把发现合并进标签页（`mergeFindings`），更新文件记录，防抖写入 `storage.session`，更新角标；
-   - 如果开了分包功能并且 `scope.active`：把 webpack 模板和 chunkId 累积到标签页，展开出 chunk URL；JS 引用解析成候选 URL；全部经闸门检查后放入 `activeLane`；
-   - 如果开了 sourcemap 功能：内联 `data:` map 直接解码处理；远程 map 需要 `scope.active`，经闸门检查后放入 `activeLane`。
+   - 把发现合并进标签页（`mergeFindings`），更新文件记录和角标，合并写入脱敏快照（D14）。
+   - 联网增强功能受来源授权、拉取闸门和预算约束（D10、D11）。内联 `data:` map 直接在本地解码。
 8. `activeLane` 串行执行，两次请求之间间隔 `requestIntervalMs`，每页有次数预算。拉到的 chunk 回到第 6 步（递归深度 +1）；拉到的 map 由 `processSourcemap` 逐个源码文件分析。
-9. 弹窗打开时读取 `storage.session` 中的 `tab:<id>`，并监听它的变化来实时刷新。
+9. 弹窗只读取目标 `tab:<id>` 快照，请后台复核当前文档、报告编号、授权和期限，按显示偏好呈现结果。专用通知触发重新读取。
 
 ### 消息协议
 
 | 消息 | 方向 | 内容 | 回复 |
 |---|---|---|---|
-| `jsf:page-init` | collector → 后台 | `{token, isTop, url}` | `{enabled, analyzeInline, analyzeExternal}` |
-| `jsf:scripts` | collector → 后台 | `{token, isTop, frameUrl, inline:[{hash,text,type}], external:[url]}` | `{ok}` |
-| `jsf:resend` | 后台 → collector（所有 frame） | — | `{ok}`；collector 清空已发送记录、换新 token、重新开始 |
-| `jsf:rescan` | 弹窗 → 后台 | `{tabId}` | `{ok, error?}`；清空状态，发 `resend`，失败就注入 collector |
-| `jsf:clear` | 弹窗 → 后台 | `{tabId}` | `{ok}`；只清空结果 |
+| `jsf:page-init` | collector → 后台 | — | `{enabled, token?, analyzeInline?, analyzeExternal?}` |
+| `jsf:scripts` | collector → 后台 | `{token, inline:[{hash,text,type,truncated?}], external:[url], droppedFiles?}` | `{ok, reason?}`，确认接收这一批 |
+| `jsf:resend` | 后台 → collector | — | `{ok}`，停止上轮观察并重新初始化 |
+| `jsf:stop` | 后台 → collector | `{token}` | `{ok}`，停掉对应轮次的观察，丢弃待发送数据 |
+| `jsf:rescan` | 弹窗 → 后台 | `{tabId, documentId}` | `{ok, error?}`，重新核对授权后开始新一轮 |
+| `jsf:verify-report` | 弹窗 → 后台 | `{tabId, documentId, reportId, token?}` | `{ok}`，普通报告和匿名报告均需核验，后者另核对 token |
+| `jsf:clear` | 弹窗、会话管理 → 后台 | `{tabId, documentId, reportId?}`，会话管理页必须提供 `reportId` | `{ok, cleared?, error?}`，清空当前文档的对应报告并暂停 |
+| `jsf:sessions` | 会话管理、摘要对比 → 后台 | — | `{ok, sessions, totalBytes, quotaBytes}`，每条摘要带 `reportId` |
+| `jsf:session-summary` | 会话管理、摘要对比 → 后台 | `{tabId, documentId, reportId}` | `{ok, summary?, error?}`，成功时 `summary` 为匿名统计摘要 JSON 字符串 |
+| `jsf:clear-all` | 会话管理 → 后台 | `{expectedReports: [reportId, ...]}`，旧请求可省略 | `{ok, cleared?, reason?, error?}`，报告集合变化时返回 `reason: "stale"` |
 
-后台只处理 `sender.id === chrome.runtime.id` 的消息。网页本身无法向扩展发送 `runtime` 消息：清单里没有声明 `externally_connectable`，content script 又运行在隔离环境中。
+后台先检查 `sender.id` 和消息类型。收集消息的 URL 和文档身份取自浏览器。管理命令还要核对发送者的扩展页面路径，单页操作会检查目标标签页和文档。消息常量在 `shared/messages.js`，collector 使用的子集在 `content/collector.js` 也有一份。
+
+页面按需订阅同源的专用 `BroadcastChannel`。`jsf:session-changed`、`jsf:tab-invalidated`、`jsf:tab-navigated` 只传标签页编号，分别触发重新读取、移除旧内容和重新核对文档。`jsf:settings-changed` 和 `jsf:sessions-invalidated` 只传 `null`，通知会话页刷新或关闭失效的选择器。通知中省去设置、URL、脚本和报告内容。
+
+内联脚本只发出前缀时带上 `truncated: true`。因长度、数量或总字符预算而丢弃的文件由 `droppedFiles` 报告，缺省为 0。一次发送拆成多批时，只有首批带上自上次发送以来的新增遗漏。两个数组都为空时也能单独上报计数。
+
+每个 frame 的 collector 用有限长度的内容样本对遗漏去重，同一轮最多记录 2500 个遗漏。样本相同或达到上限时，实际遗漏可能更多。停止或重新初始化会清空本地计数和待发数据。
 
 ---
 
@@ -208,14 +233,14 @@ tools/build-icons.mjs          从 SVG 生成图标
 |---|---|
 | `chrome.debugger` + `Network.getResponseBody` | 页面顶部会出现"正在调试"黄条，侵入性强；同一个页面只能被一个调试器附加，会和 DevTools 冲突 |
 | DevTools 面板 + `devtools.network.onRequestFinished` / `getContent()` | 必须一直开着 DevTools，不符合"正常浏览时被动收集" |
-| 只分析内联脚本 | 绝大多数接口在外链 bundle 里 |
+| 默认只处理内联脚本 | 会遗漏页面外链脚本里的内容，设置页提供独立的“仅本地处理”选项 |
 
 **已知局限**：
 - 每个外链 JS 会多出一次请求。地址和页面刚请求过的一样，不会产生新的 URL。
 - 请求头和浏览器的原始请求不同：`Sec-Fetch-Site: none`、`Sec-Fetch-Mode: cors`、`Sec-Fetch-Dest: empty`（E2E 中实测），并且不带页面的 Referer。WAF 或日志可以识别出来。
 - 下载使用 `cache: 'no-store'`，分析结果限定在当前标签页。
 - 目标与顶层页面、来源 frame 都同源时使用 `credentials: 'include'`。跨源请求使用 `omit`。
-- 如果用户不能接受这一点，可以在设置里关闭"分析页面已加载的外链 JS"，只分析内联脚本。
+- 选择“仅本地处理”后，扩展只处理内联数据。单独关闭外链 JS 分析时，其他已获授权的联网选项仍按各自开关执行。
 
 ### D2. 收集脚本 URL：DOM + Resource Timing + MutationObserver
 
@@ -253,7 +278,7 @@ tools/build-icons.mjs          从 SVG 生成图标
 - 单文件大小上限，默认 10MB；
 - 每个文件有分析时间预算（15 秒），sourcemap 合计 30 秒；
 - 每条规则有匹配次数上限；
-- 所有正则必须是线性复杂度，用 ReDoS 测试保证（D16）；
+- 内置规则通过 ReDoS 回归测试检查已知的慢输入（D16）。
 - 处理文件之间让出事件循环。
 
 ### D4. 两层提取：全文规则层 + 字符串字面量层
@@ -364,33 +389,34 @@ URL 里的主机名不受这个限制，因为 `scheme://` 已经足以证明它
 每条发现记录：
 - 出现次数（跨文件累加）；
 - 最高的置信度；
-- 前 3 处来源（文件、行号、前后 40 个字符的片段，sourcemap 来源还会记录来自哪个 `.map`）。
+- 前 3 处来源（文件和行号，sourcemap 来源还会记录来自哪个 `.map`）。扩展后台创建引擎时设置 `snippets: false`，从源头省去代码片段。
 
 单个文件内部先去重一次，合并到标签页时再去重一次。
 
-**为什么只保留 3 处来源**：`storage.session` 的配额默认是 10MB，所有标签页共用。一条发现加上 3 个片段大约 500 字节，每个标签页上限 5000 条，大约 2.5MB。超出配额时会自动"精简"：只保留 1 处来源、截短片段，然后重试（见 `tab-state.js` 的 `slimSnapshot`）。
+**为什么只保留 3 处来源**　同一条发现可能散落在很多文件里。所有标签页共享 `storage.session` 配额，限制来源数可以给其他报告留出空间。写入失败时还会尝试精简快照（D14）。
 
 ### D10. 作用域：默认白名单；主动拉取永远要求白名单
 
 **决策**：
-- 默认是"仅白名单站点"模式。刚安装时插件在任何站点都不运行，弹窗里一键就能把当前站点加入白名单。
-- 也可以切换为"全部站点（排除黑名单）"，这时所有站点都做被动分析。但**主动拉取**（分包、远程 sourcemap、猜测的 map）**无论哪种模式都要求站点命中白名单**。
-- 黑名单优先级最高。
+- 默认只在白名单站点运行。弹窗快捷授权只保存经 `parsePattern` 核对的当前精确主机。根域名用于分组和排序。通配范围由用户在设置页显式填写。
+- “全部站点”模式允许对黑名单以外的站点做被动分析。分包和远程 sourcemap 仍要求白名单授权。黑名单优先。
+- 模式按主机匹配，包含该主机的所有端口和路径。`*.example.com` 覆盖该域名及其子域名。旧式裸 `.example.com` 仍然兼容，粘贴 HTTP(S) 地址时会拒绝这种隐式通配。裸主机可用逗号隔开，路径、查询、片段和注释中的逗号均归原条目。
+- “仅本地处理”默认关闭。开启后，后台向 collector 返回 `analyzeExternal: false`，跳过外链读取、分包和远程 map。内联 `data:` map 由 `parseSourcemap` 控制。联网选项保留原值，此时即使命中白名单，扩展也禁止读取远程资源。
 
 **为什么**：
-- 被动分析只处理浏览器本来就加载了的内容（加上 D1 那次重复获取），风险很低；
+- 重新读取页面已加载的脚本会产生额外网络请求（D1）。仅本地处理适合要求扩展对站点零请求的场景。
 - 主动拉取会产生页面从未发出过的请求，应该只发往使用者明确确认过授权的目标；
 - 内联 `data:` sourcemap 不产生网络请求，所以只要开启了 sourcemap 解析就处理，不要求白名单。
 
-**实现方式**：content script 静态注册在所有 http/https 页面上，启动时问一次后台"我要不要工作"，不在范围内就什么都不做。
+**实现方式**　`evaluateScope` 判断顶层页面，`evaluateFrameScope` 对跨源 frame 再检查独立的白名单授权。设置页的授权预览用同一份名单解析逻辑和当前草稿计算顶层决策，全程在本地完成。
 
 **备选方案**：用 `chrome.scripting.registerContentScripts` 按白名单动态注册，非白名单页面完全不注入。这样更省资源，但"全部站点排除黑名单"模式不好表达；修改白名单后还要重新注册，而已经打开的页面又需要单独处理。复杂度换来的收益有限。
 
-撤销授权时后台立即采用新设置并中止下载。启用原先关闭的功能后，已打开的页面可能需要重扫或刷新。跨源 iframe 须独立命中白名单。
+后台在初始化、接收消息、执行任务和恢复快照时核对授权。`lostAccess` 还检查已合并结果的 frame 和资源来源。撤权或切换到仅本地处理时，中止受影响任务并清空对应报告。重新开放功能后可刷新或重新扫描。
 
 ### D11. 拉取闸门：把"边界"写进代码
 
-**决策**：插件的每一个网络请求，都必须先调用 `core/fetch-policy.js` 的 `checkFetch()`。这个函数是纯函数，有完整的单测。
+**决策**　后台先按当前文档、会话期限、运行模式和功能开关决定能否联网。读取站点资源前统一调用 `core/fetch-policy.js` 的 `checkFetch()`。扩展包内的规则文件通过 `chrome.runtime.getURL` 定位。
 
 | 请求类型 | 条件 |
 |---|---|
@@ -408,7 +434,7 @@ URL 里的主机名不受这个限制，因为 `scheme://` 已经足以证明它
 
 **另外两道保护**：
 - 下载器会识别 HTML 响应（`content-type` 或正文开头），直接丢弃。SPA 服务器对不存在的路径常常返回 `index.html` 和 200，不识别的话会把首页当成 chunk 去分析，还会产生一堆"成功"的假象。
-- 同一个 URL 每页只请求一次（`tab.seen`）。
+- 外链文件按来源 frame 的 origin 和资源 URL 去重（`tab.seen`），区分不同来源的授权上下文。
 
 **已知局限**：
 - 重新获取使用 `redirect: 'error'`。依赖重定向才能访问的脚本或 map 会跳过。
@@ -476,55 +502,66 @@ publicPath 的取法：
 
 **找注释时为什么只看文件末尾**：规范要求注释在最后。只看末尾一段，能避免匹配到 source-map 库代码里的 `"//# sourceMappingURL="+url` 字符串。另外还会排除值以引号或 `+` 开头的假引用。
 
-**已知局限**：
-- map 里没有 `sourcesContent` 时只能拿到文件路径列表（"JS 文件"标签页会显示这些路径，也有一定价值）；
-- 单个 map 的上限是 30MB，分析时间上限 30 秒。
+**输入限制**　内联和远程 map 共用同一字节上限。解码内联 Base64 前先估算字节数。解析 JSON 前按 UTF-8 字节复核大小，并检查嵌套深度及字符串以外的结构符号数量。错误提示只给出原因类别，避免解析器回显源码。
 
-### D14. 状态存储：内存 + storage.session；设置存 storage.local
+**分段与路径**　同一个 map 的所有分段共享来源条数和路径总长度预算。展开 `sourceRoot` 后超长的路径会连同对应内容跳过。分段残缺、内容类型异常或遍历超限时，保留可用记录并标记截断。`sourcesTotal` 和 `sourcesWithContent` 统计已遍历分段的原始条数与含非空源码的条数，`analyzedSources` 统计实际进入分析的条数。缺少 `sourcesContent` 时只能列出路径。
 
-**决策**：
+### D14. 状态存储与恢复
 
 | 数据 | 存在哪里 | 原因 |
 |---|---|---|
-| 设置 | `chrome.storage.local` | 需要持久保存；在扩展页面里能直接读写，service worker 监听 `onChanged` 实时更新 |
-| 每个标签页的结果 | 内存中的 `TabState`，防抖 400ms 写入 `chrome.storage.session` 的 `tab:<id>` | 见下 |
+| 设置 | `chrome.storage.local` 的 `settings` | 需要跨浏览器会话保存，后台通过 `onChanged` 跟踪变更 |
+| 分析中的标签页 | 后台内存中的 `TabState` | 在这里按原始值去重并检查来源授权 |
+| 脱敏报告 | `chrome.storage.session` 的 `tab:<id>` | 扩展页面可直接读取，退出浏览器即清除 |
+| 统计模式、最近的分类 | 扩展来源的 `localStorage` | 在弹窗和结果窗口间同步显示偏好 |
+| 隐藏来源 | 扩展标签页的 `sessionStorage` | 在列表和对比选择器间复用同一遮蔽偏好 |
+| 本地导入的匿名统计 | 当前工具的页面内存 | 清空或离开时释放，下载由用户明确触发 |
 
-**为什么结果要写进 `storage.session`**：
-- MV3 的 service worker 空闲约 30 秒就会被浏览器回收，全局变量随之丢失。写进 `storage.session` 后，被唤醒时可以恢复（`getTab` 会懒加载）；
-- 弹窗直接读 `storage.session` 并监听变化，不依赖 service worker 是否醒着，打开就能显示；
-- `storage.session` 在内存中，关闭浏览器就清除，符合"数据只在本地、不长期留存"的预期。
+**并发保存**　`shared/storage.js` 通过同源 Web Locks 串行执行“读取、合并、写入”。设置页和弹窗快捷授权保存时都带上编辑基线 `expected`。其他窗口修改设置后，干净的表单自动同步，有未保存修改的表单保留草稿并提示重新载入，避免覆盖刚撤销的访问权。后台将本地设置的访问级别限制到受信任的扩展上下文。
 
-**备选方案**：
-- IndexedDB：容量大、能持久保存，适合以后做"按站点汇总的历史记录"，但第一版不需要持久化；
-- 弹窗通过消息向后台要数据：会把 service worker 唤醒，而且弹窗和后台之间多了一层耦合。
+**偏好备份**　`settings-backup.js` 定义 `jsferret-preferences` 版本 1。导出的 JSON 只取草稿中的最低置信度、会话清理期限、脚本数和请求次数上限、请求间隔、JS 与 map 大小上限、分包深度。站点名单、开关、规则和分析结果留在原处。导入时校验大小、版本、完整字段集合、类型与取值范围。确认差异后只修改草稿，点击保存才写入设置。
 
-**service worker 保活**：
-- 每个扩展 API 调用都会重置空闲计时，正常处理时 `storage` 写入已经足够；
-- 但分析一个大 sourcemap 期间可能长时间没有 API 调用，所以 `pipeline.js` 在有任务时每 20 秒调用一次无副作用的 `chrome.runtime.getPlatformInfo()` 续命，空闲后停止（`track()`）。
+**快照写入**　`schedulePersist` 将短时间内的改动合并为一次写入，延迟 400ms。`withStorage` 按标签页串行读写和删除，配合 `generation` 丢弃失效操作，避免慢写在清空或关闭后恢复旧报告。
 
-**已知局限**：
-- service worker 万一在任务进行中被回收，队列会丢失。恢复时会把"排队中"和"处理中"的文件标记为中断，提示用户重新扫描；
+**统一脱敏**　`core/privacy.js` 的 `sanitizeSnapshot` 在快照序列化、弹窗显示和导出时按字段构造新对象。先从所有置信度下的 `secret` 和 `pii` 建立匹配索引，再清理其他类别、路径、来源、标签和失败原因，最后才应用显示阈值。这样即便低置信度敏感项被筛掉，也能遮住它在高置信度结果里的重复内容。
+
+- 页面和 frame 只保留可公开的 HTTP(S) origin。文件和发现路径去掉查询参数和片段，内联文件用固定编号标识。含有凭据、异常编码或已识别敏感值的路径会显示为“已脱敏”。
+- 快照用序号代替含原文的发现键和文件 ID，省去代码片段、校验器说明、分包模板、原始外链去重键。`frameOrigins`、`activeOrigins` 和文件授权信息供恢复时复核。
+- 若规则层无法在时限内继续、敏感规则超过匹配预算，或合并时丢弃了敏感项，后台将本轮 `privacyLimited` 设为真。如果站点 origin 本身包含敏感值，序列化时也会启用此限制。缺少该标记且记录过丢弃发现的旧快照同样处理。
+- 受限快照的所有发现值和文件路径均显示为“已脱敏”，隐藏页面、frame 和资源来源，移除标签、规则 ID、来源明细、原因和源码路径列表，并清空 `seen`。报告只展示统计、固定类别和状态。后台的 `originHidden` 会同时检查分析限制和内存中最新的敏感值，避免写入新快照前继续展示原站点。
+
+**写入失败**　完整写入失败时，`slimSnapshot` 每条发现只留一处来源并省去 map 源码路径列表。再次失败则移除旧快照、清空并暂停，尝试保存 `storageError` 状态。会话管理页按浏览器实际配额和占用展示空间。
+
+**清理失败**　若覆盖和删除旧快照均失败，后台作废报告、向页面发送失效通知并计划一分钟后重试。对已有有效标识的快照，后台还用最近一次成功写入的随机 `savedReportId` 建立 `jsferret.cleanup.<UUID>` 闹钟。标记独立于会话存储，省去站点和明细。后台重启先读取标记，遇到匹配的旧报告时优先清理。确认旧快照已删除或被替换后移除标记。浏览器持续拒绝存储和闹钟操作时，无法确保物理清除。没有有效旧标识的历史记录也无法按编号跨重启重试。
+
+**后台重启**　`restoreTabs` 先核对已打开的标签页、当前顶层文档、授权和期限。关闭或换页留下的快照会被删除。旧版数据先经脱敏再写回 v3，未完成的文件标为中断，排队计数归零。
+
+恢复时读取设置或单个标签页快照遇到短暂错误，后台会重试。持续无法核验设置时，清空并暂停相关页面。单页记录损坏或持续读取失败时，移除该页快照。枚举会话键失败时尝试从存储内容恢复键列表，仍无法枚举则逐一检查当前打开的标签页。
+
+报告中若有敏感项，恢复后已失去用来识别重复原文的索引。仍能核实来源授权时，后台停止收集并保留只读报告（`frozen`）。触发 `privacyLimited` 后，来源只存在于运行中的后台内存。后台重启后无法再核实来源时，清空并暂停该页。刷新或重新扫描可重新分析。正在处理任务时，`pipeline.track` 定期调用 `chrome.runtime.getPlatformInfo()` 降低运行中断的机会，空闲后停止。
 
 ### D15. 页面生命周期：token、SPA、往返缓存、预渲染
 
-**决策**：每个文档的 collector 启动时生成一个随机 token。后台只认顶层 frame（`sender.frameId === 0`）发来的 token：token 变了就意味着换了页面，作废旧任务（`generation++`，同时丢弃队列中这个标签页的任务）并清空结果。
+浏览器的 `documentId` 标识一份文档，后台签发的 `token` 标识一轮收集。同一文档可以重新扫描，同一轮也可以包含多个已获授权的 frame。两者一起校验，才能识别旧页面的迟到消息和同页上一轮的迟到消息。
 
-各种情况的处理：
+会话管理页使用独立的匿名 `reportId` 标识报告。`TabState.reset()` 用 `crypto.randomUUID()` 生成新标识。恢复时沿用有效的 UUID v4，旧版缺失或格式错误时生成新标识。同页重新扫描会更换标识。即使跨文档累积沿用同一份报告，清理前仍要核对 `documentId`。
 
 | 情况 | 处理 |
 |---|---|
-| SPA 内部路由（pushState） | 不会重新执行 content script，token 不变，结果继续累积；新加载的脚本由两个 Observer 收集 |
-| 往返缓存（bfcache）恢复 | 页面不重新执行 content script，但后台的状态已经属于别的页面。collector 监听 `pageshow` 事件，`persisted` 为 true 时换一个新 token 重新开始 |
-| 预渲染（Speculation Rules） | 页面在用户真正打开之前就已经运行。collector 检测到 `document.prerendering` 时，等 `prerenderingchange` 事件再开始，避免提前覆盖当前标签页的结果 |
-| iframe | 每个 frame 一个 collector，结果并入所属标签页。子 frame 沿用顶层页面的作用域 |
-| 跨页面累积（可选） | 新文档与旧文档同源，且两个页面都在作用域内时保留结果 |
+| 顶层导航 | `webNavigation.onCommitted` 触发后中止旧请求。切换文档时递增 `generation`，使旧队列和迟到的分析结果失效 |
+| SPA 内部路由 | 文档未变化，沿用本轮收集状态 |
+| 往返缓存（bfcache） | `pagehide` 停止观察，`pageshow.persisted` 时重新请求初始化。collector 的 `revision` 会使上次初始化的迟到回复失效 |
+| 预渲染 | 等 `prerenderingchange` 后再初始化，后台只认可活动文档 |
+| iframe | 后台按浏览器给出的 `frameId` 查活动文档，复核来源和顶层 ID、授权及本轮 token。子文档导航会中止其旧请求 |
+| 跨页面累积 | 仅在显式启用、新旧页面同源且均有权限、旧报告可写且仍有效时保留结果。中断的旧任务标为跳过 |
+| 清空 | 取消队列和下载，发送 `STOP`，清除数据并保留暂停状态。同一文档中新建 frame 也无法恢复收集 |
+| 重新扫描 | 校验当前文档和授权，清空旧报告并发送 `RESEND`。缺少接收者时尝试补注入 collector |
 
-**为什么不用 `sender.documentId`**：用它也可以实现，但要求 Chrome 106 以上。自己生成 token 更直观，还能在 bfcache 恢复时主动换掉。
+**自动清理**　`retentionMinutes` 默认为 0，按标签页和浏览器生命周期清理。可选 15 分钟、1 小时、4 小时或 24 小时。`expiresAt` 从 `startedAt` 计算，追加结果、后台唤醒和同源累积均沿用原起点。开启清理时缺失起点的旧报告按过期处理。隐藏来源的报告同样受保留期限约束。
 
-**过期消息**：
-- 顶层 frame 发来的 `SCRIPTS` 如果 token 不匹配，直接丢弃；
-- 队列里的任务记录了创建时的 `generation`，执行前和每个 `await` 之后都会检查，过期就放弃；
-- 子 frame 没有这种校验（它们拿不到顶层页面的 token），极端情况下旧页面的 iframe 消息可能混进来。
+后台用一个 `chrome.alarms` 一次性闹钟跟踪最近期限、恢复和清理重试时间。另有按报告编号区分的清理失败标记（D14）。`alarmQueue` 串行安排闹钟的创建和取消，每次执行时重新读取各会话的期限，避免较早的调度请求迟到并覆盖新设置。更新失败时重试一次。到期后清空、暂停、更新角标，再计算下一次唤醒时间。
+
+恢复快照、接收消息、发起请求、处理分析结果和写入快照前也会核对期限。分析时取文件时间预算与会话期限中较早的一项。修改保留期限时同时核对新旧设置，缩短后已到期的报告立即清理，延长时已过期的报告仍须清理。弹窗和会话管理页同步移除到期内容，弹窗在复制、导出时再次检查。
 
 ### D16. 队列、限速、预算与 ReDoS 防护
 
@@ -546,13 +583,14 @@ publicPath 的取法：
 
 **ReDoS 防护**：页面 JS 是不可信输入，恶意页面可以构造让某个正则回溯爆炸的字符串，把 service worker 卡死。对策有三条：
 - 所有规则的量词都有上限（`{1,64}`，而不是 `+`），并避免可以重叠的相邻量词；
-- `test/unit/redos.test.js` 用 19 种病态输入（每种 100KB）跑每一条规则，任何一条超过 400ms 都算测试失败。新增规则会被自动纳入检查；
-- 每个文件有时间预算，每条规则有匹配次数上限（300）。
+- `test/unit/redos.test.js` 使用约 100KB 的病态输入逐条测试内置规则，单次用时达到 400ms 就会失败。
+- 每个文件有时间预算，每条规则有匹配次数上限（300）。预算在匹配之间检查，单次正则执行仍可能超过预算。
 
-### D17. UI：弹窗直接读 storage；所有网页数据当作文本渲染
+### D17. 界面、报告核验和会话管理
 
 **决策**：
-- 弹窗读 `storage.session` 中的 `tab:<id>`，并监听它的变化，变化时防抖 250ms 重新渲染；
+- 弹窗直接读取 `storage.session` 中的 `tab:<id>`。设置、当前顶层文档或快照发生变化时先核对身份和授权。原标签页关闭、替换或失去授权时同步清除旧内容。
+- 弹窗通过 `VERIFY_REPORT` 请求后台复核正常和来源隐藏的报告。后台只接受来自弹窗的请求，核对标签页、当前顶层文档、报告编号、来源、授权和期限，拒绝暂停、清理失败和存储异常的记录。来源隐藏时还核验本轮 token，兼容仅携带 token 的早期匿名请求。复核通过后弹窗才展示结果。复核期间和清空后，界面继续隐藏受限文档的站点名和导出基址。
 - 通过 `?tabId=` 参数，弹窗也可以作为独立页面打开（"新标签页"按钮）：Chrome 弹窗失去焦点就会关闭，最大只有 800×600，独立页面适合长时间查看；
 - 所有 DOM 都通过 `shared/dom.js` 的 `h()` 构造，字符串子节点一律是文本节点。**整个项目不使用 `innerHTML`**。
 
@@ -563,46 +601,80 @@ publicPath 的取法：
 
 **交互细节**：
 - 同根域的域名和 URL 排在前面；
-- 搜索会匹配值、标签、说明和来源文件；
-- 导出和复制遵循当前的置信度筛选（复制还遵循搜索）；
+- 搜索可匹配值、标签和来源文件。文件列表还支持按状态和处理原因筛选。
+- 复制遵循当前列表筛选。脱敏项禁用单项复制，含脱敏项的列表也会禁用整批复制。报告导出使用当前最低置信度，独立于搜索条件和文件状态筛选。
 - 列表每次渲染 300 条，点"显示更多"再加载；
 - 按 `/` 聚焦搜索框。
+
+**仅显示统计**　开启后立即移除弹窗的站点、明细、搜索内容、导出前缀和明细操作，只保留类别和文件计数、状态、清空和匿名下载。扩展窗口通过 `storage` 事件响应开启操作，使用事件中的值处理快速开关。主动切回明细时重新核对文档和授权。设置页仍显示用户填写的授权名单。
+
+**来源遮蔽**　会话页的“隐藏来源”开关也影响当前标签页中的对比选择器。开启统计模式或读取隐私偏好失败时自动遮蔽来源，移除搜索词、勾选和待确认操作，关闭已有明文来源的选择器。退出统计模式后保留当前标签页的遮蔽状态，手动取消勾选后才显示来源。
+
+**报告状态**　`core/report.js` 统一判定处理进度和结果完整性。`ok` 与 `cached` 计入已处理，`queued` 与 `running` 计入待处理。截断单独计数，已处理的文件也可能只分析了一部分。存在待处理、跳过、拦截、错误、截断、丢弃、暂停、精简、隐私限制或存储失败时，报告标记为不完整。只读状态描述能否继续追加数据，单独展示。
+
+**会话管理**　`sessions/` 向后台请求当前有报告或存储错误的页面摘要。`hasReport` 将只有遗漏计数的空列表也视为报告，可查看、导出和清空。后台读取存储占用后再核对会话和权限，返回可公开的来源、标签页、文档与报告标识、文件和发现计数、实际占用、更新与清理时间，以及处理中、不完整、只读、精简、保存失败和清理失败标记。来源受限时列表显示“来源已隐藏”。
+
+会话列表支持按站点筛选、按最近更新或占用排序。可以逐项勾选，也可以全选当前筛选结果。更改搜索词会重置选择。排序和刷新仅保留仍可见且 `tabId`、`documentId`、`reportId` 均匹配的选项。若重新扫描、换页或到期导致勾选失效，页面取消正在显示的“清空所选”确认。
+
+**多选取样**　选择 1 至 30 份可用报告后，会话页按勾选编号逐项请求 `SESSION_SUMMARY` 并验证返回的摘要。全选使用当时的列表顺序，之后排序和刷新保留编号。取样期间改选、撤权、到期或出错时整批取消。单选可下载一份匿名 JSON 或作为对比基准，多选可下载合集、对比或查看趋势。统计时间为后台生成各份摘要的时间。
+
+单页清空和“清空所选”都使用 `CLEAR`，后台逐条核对原文档和报告标识。单页按钮忽略同一组鼠标连击中第二次及后续点击，避免列表上移后误清下一行。批量操作先显示所选数量，默认聚焦取消按钮，支持 Esc 返回。确认后每批最多发送 8 条请求，部分失败时分别显示成功和失败数量，随后刷新列表。
+
+“清空全部”覆盖筛选外的站点。弹出确认时，页面记录所有报告的 `reportId` 并显示总数。刷新后如果出现新增、移除或替换的报告，页面取消原确认。排序或同一份报告的进度更新可保留确认。提交时将原标识集合放入 `CLEAR_ALL` 的 `expectedReports` 字段，后台在清理前再次核对，集合有变化时拒绝整批请求并提示重新确认。旧版省略该字段的请求仍受支持。
+
+全清请求会撤销仍在核对中的初始化和重扫请求。核对通过后，后台暂停已授权的收集，清理内存中及尚未加载的存储记录。
+
+清理失败时，后台保留可重试的失败状态，列表显示“清理失败”。无法枚举存储记录时，后台核对总占用与已加载记录的占用之和。存在无法确认的剩余记录时，返回清理失败提示。清理后若读取最新列表失败，页面移除旧站点和占用信息，同时保留本次操作结果并提示重试。
 
 ### D18. 导出格式
 
 | 格式 | 设计考虑 |
 |---|---|
-| JSON | 包含全部类别、来源和文件列表，以及导出时间、页面地址、置信度阈值等元数据，便于脚本二次处理 |
-| TXT | 按类别分组，每行"值 + [置信度 \| 标签 \| 说明]"，便于人工阅读和写报告 |
-| 接口路径列表 | 只有 api 类别，排序去重，一行一个，可以直接当作 Intruder 或 Web Fuzzer 的字典 |
-| 完整 URL 列表 | api 路径加上前缀（默认是页面 origin，可以改成网关地址，比如 `https://gw.target.com/prefix`），再加上 url 类别中与前缀同根域的 http(s) URL。其他站点的 URL 不是测试目标，所以不导出 |
+| JSON | 脱敏后的各类发现、来源和文件记录，附页面 origin、时间、阈值、完整性、隐私限制、只读和精简状态 |
+| TXT | 按类别分组，列出脱敏值、置信度、标签和报告处理状态 |
+| 接口路径列表 | 仅保留可公开的 api 路径，排序去重 |
+| 完整 URL 列表 | 使用指定的 HTTP(S) 前缀补全路径，保留同根域的可公开 URL。前缀含凭据、查询或片段时拒绝导出 |
+| 统计摘要 JSON | `format: "summary"`、版本、时间、阈值、各类计数和报告状态。内容与文件名均省略站点、路径、规则和发现值 |
 
-占位符 `{id}` 原样保留，因为替换成什么值取决于具体的测试。下载用 `Blob` 加 `<a download>`，不需要 `downloads` 权限。
+弹窗导出先经过 `sanitizeSnapshot`。下载使用 `Blob` 和 `<a download>`。
 
-### D19. 不用构建工具：原生 ES 模块
+**离线报告脱敏**　用户可混合选择或拖入完整报告、匿名摘要和合集。页面先检查数量和每份大小，用 `File.slice()` 仅保留内容，清空文件控件。为兼容 WebKit 在本地文件中的 Worker，页面用 `FileReader` 逐份读取 `ArrayBuffer`，使用转移列表将缓冲区的所有权交给 Worker。页面和 Worker 都受 `connect-src 'none'` 限制。
 
-**决策**：
-- service worker 用 `"type": "module"` 加载；
-- 弹窗和设置页用 `<script type="module">`；
-- `core/` 在浏览器和 Node 22 中都能直接 `import`（相对路径都带 `.js` 扩展名，只用两边都有的全局对象：`atob`、`TextDecoder`、`URL`）。
+Worker 严格解码 UTF-8。对于最多 32 KiB 的文件，先尝试校验并重新序列化匿名摘要或合集。其余输入交给 `core/anonymize.js` 检查 JSON 结构、完整报告格式、类别和计数，按固定类别、置信度和文件状态重新统计。Worker 仅返回校验过的匿名统计及转换状态，或固定的失败标识。页面通过 `parseSummaryFile` 复核，按合集展开后的摘要数累计，整批成功后才开放预览和下载。发生错误时只提示失败序号和固定原因。更换文件、清空和离页都会取消读取、终止 Worker 并断开待交付的传输。
 
-**唯一的例外**：MV3 的静态 content script 不支持 ES 模块，所以 `collector.js` 是一个自包含的普通脚本，消息常量从 `shared/messages.js` 复制了一份，文件里注明了"两边一起改"。它刻意不依赖 `core/`，因为它只做收集。
+当前完整报告生成版本 1 摘要。旧版完整报告生成版本 0 摘要，保留原导出时间和阈值，用 `incomplete: true` 和 `null` 记录缺失的状态和计数。`summaryCompleteness` 对版本 0 结合文件状态判断，有未成功处理的文件时显示“不完整”，否则显示“完整性未知”。无版本号的早期摘要保留已有完整性标记，允许只读、精简和截断信息缺失。导出单份和合集时均恢复原格式。页面与打印用“—”表示未知计数，CSV 留空。页面使用导出当时的本地 UTC 偏移，保留非零毫秒，便于区分夏令时回拨和同秒取样。
 
-**规则 JSON 的加载**：service worker 用 `fetch(chrome.runtime.getURL('rules/rules.json'))` 读取。没有用 `import … with { type: 'json' }`，因为 JSON 模块要 Chrome 123 才支持，而我们的最低版本是 110。
+**摘要和合集**　`core/summary.js` 校验精确字段集合、版本、标准时间、阈值、状态和各组计数的一致性。`format: "collection"` 版本 1 按输入顺序容纳 2 至 30 份独立摘要，禁止嵌套。任一项无效就拒绝整份文件。序列化后再次验证，确保下载结果可重新导入。
 
-**代价**：
-- 不能用 npm 包。所有功能都是自己实现的，所以才有手写扫描器、精简后缀表这些取舍；
-- 没有类型检查，靠单测覆盖弥补。
+**工具间传递**　扩展的会话管理和脱敏页通过 `window.open` 打开对比或趋势页，趋势页也能把当前区间送到对比页。接收方断开 `opener`，校验原窗口的来源和路径，再创建一次性的 `MessageChannel`。发送方核对目标窗口和来源后才开始取样，浏览器阻止跳转时可下载再导入。接收方确认收到匿名文本后沿用文件导入校验。10 秒超时、源页撤销、改选、接收页先操作或离开时关闭传输。地址、历史和存储均省去报告内容。
+
+**摘要对比**　`compare/` 支持同时打开两份独立摘要，也可在 A、B 两侧分别导入单份或合集。双选及首次打开合集时取最早和最新的摘要，同一时间按输入顺序排列。可分别重选合集成员或交换 A 和 B。替换文件失败时恢复已校验的原摘要与筛选，会话取样核验失败时清除对应一侧。清空、再次双选和单侧替换会使旧双选请求失效。
+
+按 B 减 A 计算发现、文件、置信度、截断及丢弃共 21 项指标。“仅看变化”只隐藏已知差值为零的项，表格和打印保留未知项，CSV 始终包含全部指标。阈值不同、结果不完整或完整性未知时提示。
+
+扩展中的对比页和会话管理页还可请求 `SESSION_SUMMARY`。后台核对当前授权、标签页、文档、来源、报告编号和期限后，按设置中的最低置信度生成一次性统计。后续进度变化时需重新取样。对比页只在选择器打开期间订阅 `SESSIONS_INVALIDATED`，收到通知、切入后台或打印前即清空候选并关闭选择器。
+
+**摘要趋势**　`trends/` 支持多选、追加和移除，对全部摘要按导出时间进行稳定排序。超过两份时，可通过时间线下标选择首尾区间。统计、图表、表格、合集、CSV、打印和“对比首尾”均使用选定区间。未知点保留空缺，相邻增减和首尾差值只在两个端点均已知时计算。指标概览按区间内已知的最小值和最大值判断波动，也列出有缺失值的指标。点击概览项即可定位该指标的图表和数据表。
+
+添加或移除摘要重置区间，单步撤销移除可恢复原顺序、区间、面板状态和键盘焦点。成功导入、清空或离开时清除撤销记录。趋势图另行预绘宽 2100 像素的浅色打印版，避免窄屏或深色模式影响打印。
+
+**打印与下载**　打印视图保留警告和统计，隐藏操作控件。合并打印仅在用户明确勾选后生成每份独立起页的匿名摘要，保持输入顺序。清空、替换或取消勾选时移除批量版面。CSV 仅使用固定文案、规范时间和整数，带 UTF-8 BOM，使用 CRLF 换行。命令行 `tools/anonymize.mjs` 和浏览器共享校验与格式化逻辑，支持单份标准输入、`--collection` 多份常规文件和 `--csv` 输出。输入按顺序限量读取，全部成功后才写入标准输出。
+
+### D19. 原生扩展与单文件离线版
+
+扩展直接使用 ES 模块。后台通过 `"type": "module"` 加载，扩展页面和独立 Worker 同样使用模块模式。静态 content script 是自包含的普通脚本，消息常量与 `shared/messages.js` 同步。后台通过 `fetch(chrome.runtime.getURL(...))` 读取随包提供的 JSON。浏览器和 Node 共用 `core/` 中的纯函数。
+
+`npm run build:reports` 使用 esbuild 将三个报告工具的页面模板、样式、图标、模块和 Worker 代码内嵌到 `dist/JSFerret-Reports.html`。构建时为脚本和样式计算 CSP 哈希，禁用网络连接，通过临时文件和重命名生成输出。单文件版只载入报告工具，使用 Blob Worker 处理报告，导航历史只记录工具名。普通切换或浏览器前进、后退时先清空旧视图。脱敏页和趋势页的快捷链接通过页面内存传递统计，沿用正常导入校验，并将焦点移到目标页标题。
 
 ### D20. 测试策略
 
-见第 11 节。
+扩展、离线 HTML 和命令行共用格式验证。第 11 节列出各层的验证入口、样例与浏览器范围。
 
 ---
 
 ## 6. 提取引擎详解
 
-入口是 `createEngine({rules, filters, customRules, disabledRules})`，它返回一个对象，核心方法是 `analyze(text, {file, via, deadline, ...})`，输出 `{findings, jsRefs, truncated, stats}`。
+入口是 `createEngine({rules, filters, customRules, disabledRules, snippets})`，它返回一个对象，核心方法是 `analyze(text, {file, via, deadline, ...})`，输出 `{findings, jsRefs, truncated, privacyLimited, stats}`。扩展后台传入 `snippets: false`。`stats.droppedFindings` 记录合并时因超过上限而丢弃的发现数，后台会把文件、源码和标签页各层的遗漏计入报告。
 
 ### 6.1 规则层
 
@@ -658,7 +730,7 @@ http.post(`/api/order/${e.orderId}/cancel`)
 1. 扫描器得到模板字面量，值为 `/api/order/{orderId}/cancel`；
 2. 上下文是 `…http.post(`，命中 `apiContextPatterns`；
 3. 分类器判定为接口，置信度 high；
-4. 生成发现 `{category:'api', value:'/api/order/{orderId}/cancel', label:'接口', confidence:'high', sources:[{file, line, snippet}]}`。
+4. 扩展后台得到发现 `{category:'api', value:'/api/order/{orderId}/cancel', label:'接口', confidence:'high', sources:[{file, line}]}`。
 
 ---
 
@@ -717,7 +789,7 @@ http.post(`/api/order/${e.orderId}/cancel`)
 
 ## 8. 核心数据结构
 
-**发现（finding）**，定义在 `core/findings.js`：
+**分析中的发现（finding）**　在 `core/findings.js` 中定义。下例展示后台内存中的字段。
 
 ```js
 {
@@ -725,12 +797,12 @@ http.post(`/api/order/${e.orderId}/cancel`)
   category: 'api',                    // api url domain ip secret pii
   value: '/api/v1/user',
   label: '接口',                       // 规则名或分类器给的标签
-  ruleId: 'aliyun-ak-id',             // 可选
+  ruleId,                             // 规则命中时可选
   confidence: 'high',
-  note: 'alg=HS256 exp=2030-01-01',   // 可选，校验器说明
-  root: 'target.com',                 // 仅 domain
+  note,                               // 可选，校验器说明仅供分析
+  root,                               // 仅 domain
   count: 3,
-  sources: [{ file: 'https://…/main.js', line: 1, snippet: '…axios.get("/api/v1/user")…', via: 'https://…/main.js.map' }],
+  sources: [{ file: 'src/index.js', line: 1, via: 'https://example.test/main.js.map' }],
 }
 ```
 
@@ -742,27 +814,31 @@ http.post(`/api/order/${e.orderId}/cancel`)
   kind: 'inline' | 'loaded' | 'chunk' | 'sourcemap',
   status: 'queued' | 'running' | 'ok' | 'cached' | 'error' | 'skipped' | 'blocked',
   reason, bytes, findings,           // 失败/跳过原因、大小、发现数
-  from, via, depth, frame, guessed,  // 谁引用了它、怎么发现的、递归深度、所在 frame、是否猜测的 map
+  from, via, depth, frame, guessed,   // 来源、引用方式、深度、frame 和猜测标记
+  granted, inlineMap, includesModules, // 授权和分析选项复核
   truncated,                         // 超时或超量，结果不完整
   sources, sourcesTotal, sourcesWithContent, analyzedSources,   // 仅 sourcemap
 }
 ```
 
-**标签页快照**：`storage.session` 中的 `tab:<id>`，是 `TabState.toJSON()` 的结果：
+**标签页快照**　`TabState.toJSON()` 写入 `storage.session` 的 `tab:<id>`。以下是 v3 的主要字段。
 
 ```js
 {
-  v: 1, tabId, token, pageUrl,
+  v: 3, tabId, documentId, reportId, token, pageUrl,  // pageUrl 仅保留可公开的 origin
   scope: { enabled, active, reason, host },
   startedAt, updatedAt,
-  findings: [...], files: [...],
+  paused, expired, frozen, slim, storageError, privacyLimited,
+  frameOrigins: [...], activeOrigins: [...],
+  findings: [...], files: [...],             // 脱敏后的字段，序号形式的 key 和 id
   stats: { loaded, active, pending, droppedFiles, droppedFindings },
-  chunkTemplates: [{ parts, baseUrl, key, from }], chunkIds: [...],
-  seen: [...], inlineCount,
+  seen: [...], inlineCount, inlineChars,     // 仅保存符合格式的内联去重键，受限时为空
 }
 ```
 
-**设置**：`storage.local` 中的 `settings`。默认值和每个字段的含义见 `core/settings.js` 里的 `DEFAULT_SETTINGS`；所有读取都要经过 `normalizeSettings()`，它负责容错和取值范围限制。
+`token` 用于后台核对本轮收集消息和来源隐藏时的弹窗授权请求。会话管理页和摘要对比页使用 `reportId` 核对所选报告。弹窗展示数据只保留 token 是否有效的布尔标记，导出格式省略内部标识。清空后的快照保留文档 ID 和暂停原因，更换报告标识，移除页面地址、收集标识和分析数据。
+
+**设置**　`storage.local` 中的 `settings` 经 `normalizeSettings()` 规范化。字段、默认值与兼容处理见 `core/settings.js`。可备份字段由 `core/settings-backup.js` 单独列出。
 
 ---
 
@@ -770,10 +846,15 @@ http.post(`/api/order/${e.orderId}/cancel`)
 
 | 项目 | 值 | 位置 |
 |---|---|---|
-| 单个内联脚本 | 2,000,000 字符 | `collector.js` |
-| 单条消息 | 8,000,000 字符 | `collector.js` |
-| 单个 JS 文件 | 10MB（可设置） | `settings.maxFileSizeMB` |
-| 单个 sourcemap | 30MB（可设置） | `settings.maxSourcemapSizeMB` |
+| 单个内联脚本 | 2,000,000 字符，类型字段最多 128 字符 | `collector.js` |
+| 每个 frame 每轮收集 | 内联最多 500 个，累计 16,000,000 字符。外链最多 2000 条，单条最多 4096 字符 | `collector.js` |
+| 每个 frame 每轮记录的遗漏 | 最多 2500 个，超长内容取最多 384 个字符计算去重样本 | `collector.js` |
+| 单条消息 | 内联文本最多 8,000,000 字符，外链最多 128 条 | `collector.js` |
+| 单个 JS 文件 | 默认 10 MiB（可设置） | `settings.maxFileSizeMB` |
+| 单个 sourcemap | 默认 30 MiB，可设置为 1 至 200 MiB | `settings.maxSourcemapSizeMB` |
+| map 的 JSON 结构 | 嵌套深度 32，字符串之外的 `{`、`[` 和逗号合计最多 250,000 个 | `sourcemap.js` |
+| map 的分段 | 最多 4096 个，最多向下 5 层 | `sourcemap.js` |
+| map 的源码记录 | 最多 2000 条。路径每条最多 4096 字符，合计最多 524,288 字符 | `sourcemap.js` |
 | 单个文件分析时间 | 15 秒 | `pipeline.js` |
 | 单个 sourcemap 分析时间 | 30 秒 | `pipeline.js` |
 | 每条规则每个文件的匹配次数 | 300 | `extractor.js` |
@@ -788,6 +869,11 @@ http.post(`/api/order/${e.orderId}/cancel`)
 | 单次请求超时 | 20 秒 | `fetcher.js` |
 | 每标签页内联分析 | 500 个，累计 1600 万字符 | `pipeline.js` |
 | 后台下载队列 | 每条队列最多 512 项（含运行中） | `fetcher.js` |
+| 偏好备份 | 16 KiB | `settings-backup.js` |
+| 单份完整报告导入 | 16 MiB，嵌套深度 32，结构项最多 500,000 个 | `anonymize.js`、`json-limits.js` |
+| 批量转换 | 页面混合输入展开后共 1 至 30 份，命令行单份标准输入或 2 至 30 个文件 | `redact.js`、`anonymize.mjs` |
+| 统计摘要或合集 | 每个文件 32 KiB，每个合集 2 至 30 份摘要 | `summary.js` |
+| 趋势区间 | 整条时间线最多 30 份，选区至少 2 份 | `trends.js` |
 
 ---
 
@@ -798,11 +884,13 @@ http.post(`/api/order/${e.orderId}/cancel`)
 | 恶意页面诱导插件请求任意 URL（CSRF、内网探测） | 拉取闸门（D11）：限制路径，跨源主动拉取须显式授权，拒绝重定向 |
 | 恶意页面让插件请求接口、违反边界 | 提取结果从不被请求；JSONP 不重拉；E2E 用服务器日志验证 |
 | 恶意脚本让正则回溯爆炸，卡死后台 | 有上限的量词、ReDoS 测试、时间预算、匹配次数上限（D16） |
-| 超大文件或超大 map 耗尽内存 | 流式下载加大小上限（`content-length` 不可信，边读边计数） |
+| 超大文件或超大 map 耗尽内存 | 流式下载并按实际字节计数，解析 map 前检查结构，遍历时限制分段、来源与展开后的路径 |
 | 页面数据注入扩展页面 | 不使用 `innerHTML`；只用文本节点（D17） |
 | 自定义规则执行代码 | 规则是纯数据，校验器只能从注册表里选（D6） |
-| 网页伪造扩展消息 | 没有 `externally_connectable`；后台检查 `sender.id` |
-| 数据外泄 | 没有任何外部请求、遥测或统计；数据只在 `storage.local` 和 `storage.session` 中 |
+| 网页伪造消息或旧页面重放 | 后台核对扩展 ID、消息来源、文档身份、授权、token 和有效期 |
+| 敏感值重复出现在公开字段 | 在筛选置信度前统一脱敏。核对不充分时隐藏来源、路径和明细。后台恢复时清除无法核实来源的报告 |
+| 设置或报告被意外导入 | 偏好备份、完整报告和统计摘要分别校验格式、大小、字段和值。偏好导入先预览差异。完整报告只用于离线生成匿名摘要 |
+| 撤权、清空后旧任务回写 | 取消任务，按标签页串行写入，核对 generation 与文档 ID |
 | 测试数据被当成真实泄露 | 假密钥在运行时用拼接方式生成，仓库里没有完整的密钥字面量 |
 
 ---
@@ -811,28 +899,36 @@ http.post(`/api/order/${e.orderId}/cancel`)
 
 | 层次 | 内容 | 命令 |
 |---|---|---|
-| 单元测试 | 扫描器、分类器、校验器、域名、作用域、请求策略、导出和合并 | `npm test` |
+| 单元测试 | 扫描器、分类器、校验器、域名、作用域、请求策略、消息来源、存储、脱敏、导出与文件导入 | `npm test` |
 | 规则样例 | 每条规则至少一个命中和一个不命中的样例，测试会检查是否有遗漏 | 同上 |
-| ReDoS | 每条规则 × 19 种 100KB 病态输入，各 400ms 预算 | 同上 |
-| 真实构建产物 | webpack 4、webpack 5（5 种配置）、Vite 5 的产物，验证分包还原完整；真实的 `.map` 用于验证 sourcemap 解析 | 同上 |
-| 端到端测试 | 真实 Chromium 加载插件，访问本地测试站点 | `npm run test:e2e` |
+| ReDoS | 逐条检查内置规则在病态输入上的执行时间 | 同上 |
+| 真实构建产物 | 使用 webpack 4、webpack 5、Vite 5 的产物和真实 `.map` 文件验证解析行为 | 同上 |
+| 扩展端到端测试 | Chromium 加载扩展副本，访问本地合成测试站点 | `npm run test:e2e` |
+| 单文件离线工具 | 临时构建，验证可重复生成、断网打开与跨浏览器操作 | `npm run test:reports` |
 
 **单元测试的约束**：
 - 零依赖，只用 Node 内置的 `node:test`；
 - 使用纯函数和网络模拟，不需要浏览器。
 
-**端到端测试的内容**：
-- 测试站点（`test/site/`）把 15 个场景放在同一个页面里。站点会记录每一个请求和它的 `Sec-Fetch-*` 头。
-- 测试检查：
-  - 每个场景的发现都被提取出来；
-  - 插件发出的请求（`Sec-Fetch-Dest: empty`）全部是 `.js` 或 `.map`；
-  - 提取出的接口从未被任何一方请求过（测试页面自己的接口调用都写在从不执行的函数里）；
-  - 越界引用被拦截、JSONP 不被重拉、同一文件没有被重复请求；
-  - 非白名单站点上插件不发任何请求，角标为空；
-  - 角标、弹窗（搜索、HTML 注入检查、两种导出的下载内容）、设置页（非法输入被拒、保存生效）、重新扫描都正常；
-  - 截图保存到 `test/e2e/output/`。
+`collector.test.js` 在 Node 隔离上下文中运行收集器，验证超长脚本、跨批次计数、重复回调、停止与重新授权。`sourcemap.test.js` 覆盖 UTF-8 字节边界、解码失败、JSON 结构与多分段共享预算。`service-worker.test.js` 和 `tab-state.test.js` 通过模拟浏览器事件和存储故障检查授权撤回、到期清理、后台恢复与迟到写入。
 
-Playwright 是锁定版本的开发依赖。用 `npm ci` 和 `npx playwright install chromium` 安装端到端测试环境。
+`anonymize.test.js` 核对同一份报告在不同置信度下直接导出和离线转换得到的计数，覆盖旧版未知值、错误格式、冲突计数、UTF-8 字节和结构上限。`summary.test.js` 验证摘要、合集格式与差值计算。`trends.test.js` 和 `report-csv.test.js` 验证区间、稳定排序、未知值与 CSV 表格。`anonymize-cli.test.js` 通过实际子进程核对单份和多份导出、输入上限以及错误输出。
+
+**端到端测试的内容**：
+- 本地站点（`test/site/`）记录每个请求及其 `Sec-Fetch-*` 头，用于核对资源范围、去重和仅本地处理时扩展发出的请求数。
+- `test/e2e/run.mjs` 检查弹窗、角标、文件状态、搜索、HTML 注入防护、实际下载文件、设置和精确授权、会话管理、重新扫描与撤权。
+- `popup-privacy.mjs` 验证仅显示统计、跨窗口同步、切换时的核验和匿名下载。
+- `preferences.mjs` 验证备份导入、草稿与保存的边界，以及仅本地处理时的内联脚本、内联 map 和站点请求记录。
+- `lifecycle.mjs` 验证后台重启、只读恢复、到期清理、配额不足与释放空间后的恢复。
+- `limits.mjs` 使用本地合成页面验证内联脚本截断、纯遗漏报告、隐私限制触发后的来源隐藏、后台复核、匿名导出和清理。
+- `selection.mjs` 验证键盘选择、筛选和排序、批量确认、同页重扫、旧报告标识拒绝、部分失败反馈、筛选外报告保留、通信中断后的重试及暗色窄屏布局。还会验证会话来源遮蔽、统计模式联动、多选导出及报告集合变化时页面和后台对全清请求的处理。
+- `redact.mjs` 验证完整报告离线转换、旧版未知值、错误与超限输入、匿名下载、深浅色窄屏、单份和多份打印页数、替换取消及向其他工具的一次性交接。
+- `compare.mjs` 验证拒绝完整报告、按 B 减 A 计算差值、交换基准、提示阈值差异、清空和窄屏本地对比，并检查键盘打印、单份摘要保护及 A4 PDF 的生成。
+- `live-compare.mjs` 验证主动选择会话、与摘要文件混合对比、会话变化后重新选择、清空或取消时丢弃迟到结果，以及打印时隐藏选择器。截图保存在 `test/e2e/output/`。
+- `trends.mjs` 验证时间线、区间、导出、撤销、旧版未知值、打印和键盘操作。
+- `offline.mjs` 在 Chromium、Firefox 和 WebKit 中验证本地 HTML 的导入、切页、快捷跳转、区间下载和合并打印。
+
+使用 `npm ci` 安装锁定的开发依赖。扩展端到端测试需要 `npx playwright install chromium`，运行两套浏览器测试时使用 `npx playwright install chromium firefox webkit`。
 
 **测试中踩过的坑**：
 - Playwright 默认的 headless shell 不支持扩展，需要 `channel: 'chromium'`；
@@ -853,17 +949,16 @@ Playwright 是锁定版本的开发依赖。用 `npm ci` 和 `npx playwright ins
 - **分包**：自定义 chunkFilename、Module Federation、非 webpack 的加载器可能还原不出来；裸相对路径的候选地址可能 404（D12）。
 - **Sourcemap**：要求地址以 `.map` 结尾；没有 `sourcesContent` 时只有路径列表（D11、D13）。
 - **设置变更**：已打开页面启用新功能时可能需要重新扫描（D10）。
-- **结果规模**：每个标签页最多 5000 条发现；`storage.session` 是所有标签页共享的 10MB 配额（D9）。
-- **service worker 回收**：进行中的任务可能中断，需要重新扫描（D14）。
-- **iframe 消息**：子 frame 的消息没有 token 校验，页面切换的瞬间可能混入旧页面 iframe 的结果（D15）。
+- **结果规模**　每个标签页最多 5000 条发现。共享存储配额不足时会精简来源，再次写入失败会暂停并清除该页结果（D14）。
+- **后台恢复**　未完成的任务会中断。含敏感项且能核实来源的报告会转为只读，无法核实来源的报告会被清空（D14）。原始查询参数已移除，恢复后无法完整重建外链去重记录。
+- **保留期限**　浏览器可能延迟执行闹钟。弹窗、会话页和后台分别检查期限（D15）。
+- **清理失败**　持续拒绝存储写入、删除和闹钟登记时无法保证物理删除。旧版快照缺少报告编号时，跨后台重启的失败标记无法关联（D14）。
+- **统计解释**　两份摘要的计数相同，也可能来自不同的发现集合。旧版未知项、阈值差异与处理状态都会影响比较（D18）。
+- **报告大小**　完整报告可能超过离线转换的大小或结构限制。仍有原会话时可直接导出匿名统计。
 
 ---
 
 ## 13. 后续可以做的事
 
-- **按站点汇总的历史**：用 IndexedDB 按根域名持久化，跨标签页、跨会话合并，并标出"新出现"的接口。
-- **offscreen + Web Worker 多线程分析**（D3）。
-- **还原 baseURL**：识别 `axios.create({baseURL})` 和 `instance.get(path)` 的组合，给出拼接后的建议。
-- **导出 HAR 或 Burp 站点地图格式**；可选的"把占位符替换为示例值"。
-- **DevTools 面板**：在面板里查看结果，还可以借助 `getContent()` 直接拿到响应体，避免重新获取（D1）。
-- **规则热更新**：从用户指定的本地文件导入规则包。
+- 在不同浏览器的实际扩展环境中复核后台休眠、唤醒和打印。
+- 对照低内存设备的实际表现，评估大型报告的增量解析。
