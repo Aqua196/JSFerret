@@ -296,7 +296,7 @@ async function importFiles(selected) {
 }
 
 export function importSummaryText(text) {
-  applyImport(mergeTrendFiles(summaries, [inspectSummaryFile(text)]));
+  return applyImport(mergeTrendFiles(summaries, [inspectSummaryFile(text)]));
 }
 
 function applyImport(result) {
@@ -305,7 +305,7 @@ function applyImport(result) {
     $('feedback').textContent = summaries.length === 1 ? '已保留 1 份摘要。' + addOneMore : '';
     $('error').textContent = `本批未导入。第 ${result.fileNumber} 个文件${importErrors[result.error]}`;
     controls();
-    return;
+    return false;
   }
   const added = result.summaries.length - summaries.length;
   const filtered = selectedSummaries().length < summaries.length;
@@ -318,6 +318,7 @@ function applyImport(result) {
   if (filtered) $('feedback').textContent += '已恢复全部时间范围。';
   resetRange();
   render();
+  return true;
 }
 
 bindFileInput(input, pick, importFiles);

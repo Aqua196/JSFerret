@@ -68,39 +68,56 @@ function receive(importSummaryText) {
   }
 
   const { port1, port2 } = new MessageChannel();
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const error = document.getElementById('error');
   const status = document.createElement('p');
   status.className = 'hint';
   status.setAttribute('role', 'status');
   status.textContent = '正在接收匿名摘要…';
-  document.getElementById('error').before(status);
+  error.before(status);
   const timer = setTimeout(failed, timeout);
   function close(received = false) {
+    if (signal.aborted) return;
+    lifetime.abort();
     clearTimeout(timer);
     status.remove();
     port1.postMessage(received);
     port1.close();
-    window.removeEventListener('pagehide', cancel);
-    document.removeEventListener('click', cancel, true);
-    document.removeEventListener('change', cancel, true);
-    document.removeEventListener('drop', cancel, true);
-  }
-  function cancel() {
-    close();
   }
   function failed() {
+    if (signal.aborted) return;
     close();
-    document.getElementById('error').textContent = '未收到匿名摘要，请返回原页面重试或手动导入。';
+    error.textContent = '未收到匿名摘要，请返回原页面重试或手动导入。';
+    document.getElementById('btn-clear').disabled = false;
   }
-  window.addEventListener('pagehide', cancel);
-  document.addEventListener('click', cancel, true);
-  document.addEventListener('change', cancel, true);
-  document.addEventListener('drop', cancel, true);
-  port1.onmessage = ({ data }) => {
+  // 用户改用其他数据源时才取消。点击标题、调整隐私选项或取消选文件均可继续接收。
+  window.addEventListener('pagehide', () => close(), { signal });
+  const capture = { capture: true, signal };
+  document.addEventListener('click', ({ target }) => {
+    if (target.closest('#btn-clear, #session-a, #session-b')) close();
+  }, capture);
+  document.addEventListener('change', ({ target }) => {
+    if (target.matches('input[type=file]') && target.files.length) close();
+  }, capture);
+  document.addEventListener('drop', ({ target, dataTransfer }) => {
+    if (dataTransfer?.files.length && target.closest('.drop-area')) close();
+  }, capture);
+  port1.onmessage = async ({ data }) => {
+    if (signal.aborted) return;
     if (typeof data !== 'string') return failed();
-    close(true);
-    importSummaryText(data);
+    try {
+      close(await importSummaryText(data));
+    } catch {
+      failed();
+    }
   };
-  opener.postMessage(ready, location.origin, [port2]);
+  port1.onmessageerror = failed;
+  try {
+    opener.postMessage(ready, location.origin, [port2]);
+  } catch {
+    failed();
+  }
 }
 
 function bindLinks({ summaryText, summarySignal }, destinations) {

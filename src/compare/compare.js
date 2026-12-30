@@ -167,7 +167,7 @@ export async function readSummaries(side, read, failure, { replaceFile = false }
   } catch {
     result = replaceFile ? { error: 'read' } : null;
   }
-  if (entries[side] !== entry) return;
+  if (entries[side] !== entry) return false;
   const items = result?.summaries;
   if (!items) {
     const error = result?.error ? '文件' + importErrors[result.error] : failure;
@@ -175,7 +175,7 @@ export async function readSummaries(side, read, failure, { replaceFile = false }
       ? { summary: entry.summary, collection: entry.collection, error: error + ' 已保留原摘要。' }
       : { error };
     render();
-    return;
+    return false;
   }
   changesOnly.checked = false;
   if (items.length === 1) {
@@ -187,6 +187,7 @@ export async function readSummaries(side, read, failure, { replaceFile = false }
     if (side === 'b' || (!entries.b?.summary && !entries.b?.loading)) entries.b = { collection: items, summary: items.at(-1) };
   }
   render();
+  return true;
 }
 
 export function importSummaryText(text) {

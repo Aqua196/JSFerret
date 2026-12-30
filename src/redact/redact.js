@@ -295,12 +295,14 @@ export function importSummaryText(text) {
   const items = parseSummaryFile(text);
   if (!items) {
     $('error').textContent = '会话摘要无效，请返回会话管理重新选择。';
-    return;
+    $('btn-clear').disabled = false;
+    return false;
   }
   resetPreview();
   $('btn-clear').disabled = false;
   showResults(items, 0);
   $('feedback').textContent = `已按勾选顺序载入 ${items.length} 份会话摘要。时间为本次取样时间。`;
+  return true;
 }
 
 preview.addEventListener('change', renderSummary);

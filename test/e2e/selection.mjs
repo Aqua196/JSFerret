@@ -107,6 +107,24 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
       return reply;
     };
   }, MSG.SESSION_SUMMARY);
+  for (const [button, title, results] of [[preview, '预览', '#result'], [compare, '对比', '#comparison'], [trends, '趋势', '#timeline']]) {
+    await delaySample();
+    const target = await open(button);
+    try {
+      await sessions.waitForFunction(() => !!window.nextSample);
+      await target.click('h1');
+      await target.press('#hide-time', 'Space');
+      const waiting = await target.getByText('正在接收匿名摘要…', { exact: true }).isVisible();
+      await sessions.evaluate(() => window.nextSample());
+      await target.waitForSelector(results);
+      await status.filter({ hasText: '已在新标签页打开' }).waitFor();
+      check(`会话直达：等待${title}时点击标题及隐藏时间仍能接收，按新隐私选项显示`,
+        waiting && await target.isChecked('#hide-time') && !await target.locator('time, [datetime]').count() &&
+        await target.isDisabled('#btn-collection') && await anonymous(target));
+    } finally {
+      await target.close();
+    }
+  }
   await delaySample();
   const cancelled = await open(trends);
   try {
@@ -116,6 +134,9 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
     await sessions.evaluate(() => window.nextSample());
     check('会话直达：改选立即取消旧取样并通知接收页', (await status.innerText()).includes('已变化') &&
       await cancelled.isHidden('#timeline') && await anonymous(cancelled));
+    await cancelled.press('#btn-clear', 'Enter');
+    check('会话直达：接收失败提示可以用键盘清除', !await cancelled.textContent('#error') &&
+      await cancelled.evaluate(() => document.activeElement.id === 'btn-pick'));
   } finally {
     await cancelled.close();
   }
