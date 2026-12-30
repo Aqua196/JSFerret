@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>JSFerret 摘要趋势</title>
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/reports.css">
+  <link rel="stylesheet" href="trends.css">
+</head>
+<body>
+  <header>
+    <img src="../../icons/icon48.png" width="32" height="32" alt="">
+    <h1>JSFerret 摘要趋势</h1>
+    <a id="btn-sessions" href="../sessions/sessions.html">返回会话管理</a>
+  </header>
+  <main>
+    <section id="source" class="drop-area" aria-labelledby="source-title">
+      <div class="heading">
+        <h2 id="source-title">按时间查看统计变化</h2>
+        <input id="files" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
+        <button id="btn-pick" type="button" class="primary" aria-describedby="hint">导入摘要</button>
+        <button id="btn-clear" type="button" disabled>清空</button>
+        <div class="heading">
+          <button id="btn-collection" type="button" disabled>下载合集 JSON</button>
+          <button id="btn-csv" type="button" disabled>下载 CSV</button>
+          <button id="btn-print" type="button" disabled>打印 / 保存 PDF</button>
+        </div>
+      </div>
+      <p id="hint" class="hint">拖入 JSFerret 摘要或合集 JSON，共 2 至 30 份摘要，每个文件最多 32 KiB。<br>按原导出时间排序，离开本页时清空。</p>
+      <p id="feedback" role="status"></p>
+      <p id="error" role="alert"></p>
+    </section>
+    <section id="timeline" aria-labelledby="timeline-title" hidden>
+      <div class="heading">
+        <h2 id="timeline-title"></h2>
+        <label for="metric">查看指标</label>
+        <select id="metric" aria-controls="overview warnings trend-chart results"></select>
+        <a id="btn-compare" href="../compare/compare.html" title="在新标签页对比当前区间内的首尾摘要，可改选其他摘要" hidden>对比首尾</a>
+        <button type="button" id="btn-range" aria-expanded="false" aria-controls="range-panel" hidden>时间范围</button>
+      </div>
+      <div id="range-panel" role="group" aria-label="时间范围" hidden>
+        <label>起始摘要<select id="range-start" aria-controls="overview warnings trend-chart results"></select></label>
+        <label>结束摘要<select id="range-end" aria-controls="overview warnings trend-chart results"></select></label>
+        <button type="button" id="btn-range-clear" disabled>显示全部</button>
+      </div>
+      <p id="range-note" role="status"></p>
+      <div id="overview" role="status" aria-atomic="true"></div>
+      <div id="warnings" role="note" hidden></div>
+      <table id="results" aria-labelledby="timeline-title">
+        <thead>
+          <tr>
+            <th scope="col" aria-sort="ascending">导出时间</th>
+            <th scope="col">最低置信度</th>
+            <th scope="col">报告状态</th>
+            <th scope="col" id="metric-title"></th>
+            <th scope="col">较上一份</th>
+            <th scope="col" class="action">操作</th>
+          </tr>
+        </thead>
+        <tbody id="points"></tbody>
+      </table>
+    </section>
+    <div id="undo-removal" hidden>
+      <span id="removed-summary"></span>
+      <button id="btn-undo" type="button" aria-describedby="removed-summary"
+        aria-keyshortcuts="Control+Z Meta+Z" title="撤销移除（Ctrl+Z 或 ⌘Z）">撤销移除</button>
+    </div>
+  </main>
+  <script type="module" src="trends.js"></script>
+  <script type="module" src="../shared/report-transfer.js"></script>
+</body>
+</html>

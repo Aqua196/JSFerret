@@ -52,6 +52,7 @@ export function findingKey(category, value) {
 export function mergeFindings(target, incoming, { maxSources = 3, maxFindings = 5000 } = {}) {
   let added = 0;
   let dropped = 0;
+  let droppedPrivate = false;
   for (const f of incoming) {
     const key = f.key || findingKey(f.category, f.value);
     const existing = target.get(key);
@@ -73,6 +74,7 @@ export function mergeFindings(target, incoming, { maxSources = 3, maxFindings = 
     }
     if (target.size >= maxFindings) {
       dropped++;
+      if (f.category === 'secret' || f.category === 'pii') droppedPrivate = true;
       continue;
     }
     target.set(key, {
@@ -84,7 +86,7 @@ export function mergeFindings(target, incoming, { maxSources = 3, maxFindings = 
     });
     added++;
   }
-  return { added, dropped };
+  return droppedPrivate ? { added, dropped, droppedPrivate } : { added, dropped };
 }
 
 /** 排序：置信度高的在前，同置信度按出现次数、再按值字母序。 */

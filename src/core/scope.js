@@ -11,54 +11,61 @@
 //   example.com      只匹配 example.com 本身
 //   *.example.com    匹配 example.com 及其所有子域
 //   10.0.0.5         IP 精确匹配
-//   可以带协议/端口/路径（会被忽略），# 开头为注释
+//   可以带 HTTP(S) 协议、端口和路径，# 开头为注释
+
+import { isIPv4, safeURL } from './domain.js';
 
 /** 把一条模式规范化为 { wildcard, host }，不合法时返回 null。 */
 export function parsePattern(line) {
-  let s = String(line || '').trim().toLowerCase();
-  if (!s || s.startsWith('#')) return null;
-  s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, ''); // 协议
-  s = s.split(/[/?#]/)[0]; // 路径
-  s = s.replace(/:\d+$/, ''); // 端口
-  let wildcard = false;
-  if (s.startsWith('*.')) {
-    wildcard = true;
-    s = s.slice(2);
-  } else if (s.startsWith('.')) {
-    wildcard = true;
-    s = s.slice(1);
+  const text = String(line || '').trim().toLowerCase();
+  const bare = text.replace(/^https?:\/\//, '');
+  const authority = bare.split(/[/?#]/, 1)[0];
+  const match = /^(\*?\.)?(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::(\d+))?$/.exec(authority);
+  if (!match) return null;
+  const [, prefix, rawHost, port] = match;
+  if (Number(port) > 65535) return null;
+  // 保留旧版 .example.com 简写，但粘贴 URL 时不把开头的点解释为通配授权。
+  if (prefix === '.' && bare !== text) return null;
+  const wildcard = !!prefix;
+  const host = rawHost.replace(/\.$/, '');
+  if (host.startsWith('[')) {
+    const url = safeURL('http://' + host);
+    return url && !wildcard ? { wildcard, host: url.hostname } : null;
   }
-  if (!wildcard && /^\[[a-f0-9:.]+\]$/.test(s)) {
-    try {
-      return { wildcard: false, host: new URL(`http://${s}`).hostname };
-    } catch {
-      return null;
-    }
-  }
-  if (!/^[a-z0-9.-]+$/.test(s) || s.startsWith('.') || s.endsWith('.') || s.includes('..')) return null;
-  return { wildcard, host: s };
+  if (host.length > 253 || host.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
+  // 禁止浏览器自动展开数字地址（例如 127.1）以及将 IP 当作通配后缀。
+  if (/(?:^|\.)(?:\d+|0x[a-f0-9]*)$/.test(host) && (wildcard || !isIPv4(host))) return null;
+  return { wildcard, host };
+}
+
+// 裸主机可用逗号分隔。路径、查询、片段和注释里的逗号都属于本条输入。
+function splitPatternLine(line) {
+  const boundary = line.search(/[/?#]/);
+  if (boundary < 0) return line.split(',');
+  const items = line.slice(0, boundary).split(',');
+  items[items.length - 1] += line.slice(boundary);
+  return items;
 }
 
 /** 解析多行文本（或数组）为模式字符串数组，同时返回不合法的行。 */
 export function parsePatternList(input) {
-  const lines = Array.isArray(input) ? input : String(input || '').split(/[\r\n,]+/);
-  const patterns = [];
+  const lines = Array.isArray(input) ? input : String(input || '').split(/[\r\n]+/).flatMap(splitPatternLine);
+  const patterns = new Set();
   const invalid = [];
   for (const raw of lines) {
     const t = String(raw).trim();
     if (!t || t.startsWith('#')) continue;
     const p = parsePattern(t);
     if (!p) invalid.push(t);
-    else {
-      const norm = (p.wildcard ? '*.' : '') + p.host;
-      if (!patterns.includes(norm)) patterns.push(norm);
-    }
+    else patterns.add((p.wildcard ? '*.' : '') + p.host);
   }
-  return { patterns, invalid };
+  return { patterns: [...patterns], invalid };
 }
 
 export function hostMatchesPattern(host, pattern) {
-  const p = parsePattern(pattern);
+  // 既有规范化条目直接匹配。新表单收紧语法后，旧版保存的黑名单仍须生效。
+  const stored = /^(\*\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*)$/.exec(pattern || '');
+  const p = stored ? { wildcard: !!stored[1], host: stored[2] } : parsePattern(pattern);
   if (!p) return false;
   const h = String(host || '').toLowerCase().replace(/\.$/, '');
   if (h === p.host) return true;
@@ -101,6 +108,37 @@ export function evaluateFrameScope(pageUrl, frameUrl, settings) {
   const frame = evaluateScope(frameUrl, settings);
   if (!frame.enabled || new URL(pageUrl).origin === new URL(frameUrl).origin) return frame;
   return frame.active ? { ...frame, active: page.active } : { ...frame, enabled: false, reason: 'not-whitelisted' };
+}
+
+/** 发现可能合并了多个来源，任何一个来源撤权均使这一页的旧结果失效。 */
+export function lostAccess(tab, next, prev) {
+  const scope = evaluateScope(tab.pageUrl, next);
+  if (!scope.enabled || (tab.scope?.active && !scope.active)) return true;
+  // 切换时中断队列，包括尚未向后台发送第一批外链的旧收集器。
+  if (next.localOnly && prev && !prev.localOnly) return true;
+  if ((prev?.analyzeInline && !next.analyzeInline) || (prev?.analyzeExternal && !next.analyzeExternal)) return true;
+  for (const origin of tab.frameOrigins || []) {
+    if (!evaluateFrameScope(tab.pageUrl, origin, next).enabled) return true;
+  }
+  for (const origin of tab.activeOrigins || []) {
+    if (next.localOnly || !origin || !evaluateFrameScope(tab.pageUrl, origin, next).active) return true;
+  }
+  return (tab.files || []).some((file) => {
+    if (file.frame && !evaluateFrameScope(tab.pageUrl, file.frame, next).enabled) return true;
+    if (file.kind === 'inline') return !next.analyzeInline;
+    if (next.localOnly && !file.inlineMap) return true;
+    if (file.kind === 'loaded' && !next.analyzeExternal) return true;
+    if (file.kind === 'chunk' && !next.fetchChunks) return true;
+    if (file.kind === 'sourcemap') {
+      if (!next.parseSourcemap || (file.guessed && !next.guessSourcemap)) return true;
+      if ((prev?.sourcemapNodeModules || file.includesModules) && !next.sourcemapNodeModules) return true;
+    }
+    if (file.status === 'blocked' || file.status === 'skipped' || file.inlineMap) return false;
+    const host = safeURL(file.resourceOrigin || file.url)?.hostname;
+    if (!host) return file.kind === 'loaded' && !!file.redacted;
+    return hostMatchesList(host, next.blacklist) ||
+      ((file.granted || hostMatchesList(host, prev?.whitelist)) && !hostMatchesList(host, next.whitelist));
+  });
 }
 
 export const SCOPE_REASON_TEXT = {

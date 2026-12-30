@@ -7,9 +7,9 @@
   --bg-3: #eceef2;
   --fg: #1f2328;
   --fg-2: #57606a;
-  --fg-3: #8b949e;
+  --fg-3: #5b6877;
   --border: #d8dee4;
-  --accent: #2563eb;
+  --accent: #2056cb;
   --accent-2: #1d4ed8;
   --accent-bg: #e8effe;
   --accent-fg: #ffffff;
@@ -19,7 +19,7 @@
   --med-bg: #fff4d6;
   --low: #57606a;
   --low-bg: #eef0f3;
-  --ok: #1a7f37;
+  --ok: #176c33;
   --ok-bg: #dcf5e3;
   --warn-bg: #fff8e5;
   --warn-border: #f0d48a;
@@ -37,9 +37,9 @@
     --bg-3: #1f2732;
     --fg: #e6edf3;
     --fg-2: #a7b1bc;
-    --fg-3: #6e7781;
+    --fg-3: #9aa8ba;
     --border: #2d3743;
-    --accent: #5b8def;
+    --accent: #89afff;
     --accent-2: #7aa2f7;
     --accent-bg: #1c2a44;
     --accent-fg: #0b1220;
@@ -82,7 +82,7 @@ button {
   white-space: nowrap;
 }
 button:hover { background: var(--bg-3); }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -121,6 +121,8 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
   position: fixed;
   right: 12px;
   bottom: 12px;
+  max-width: calc(100vw - 24px);
+  overflow-wrap: anywhere;
   background: var(--fg);
   color: var(--bg);
   padding: 6px 12px;
@@ -133,4 +135,8 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; }
   z-index: 10;
 }
 #toast.show { opacity: 1; transform: none; }
-#toast.error { background: var(--high); color: #fff; }
+#toast.error { background: var(--high); color: var(--bg); }
+
+@media (prefers-reduced-motion: reduce) {
+  #toast { transition: none; transform: none; }
+}

@@ -1,0 +1,101 @@
+.source { background: var(--bg-2); padding: 12px; border-radius: 6px; }
+.source button { color: var(--accent); background: var(--bg); }
+.source button:hover { background: var(--accent-bg); }
+.source time { display: block; font-size: 13px; color: var(--fg); }
+.source select { width: 100%; margin-top: 10px; text-overflow: ellipsis; }
+@media screen {
+  .position { display: none; }
+  #tables:has(.wide) { grid-template-columns: minmax(0, 1fr); }
+  #tables:has(.wide) th:first-child { width: 22%; }
+  #tables td { white-space: nowrap; }
+}
+@media screen and (min-width: 880px), screen and (min-width: 460px) and (max-width: 740px) {
+  .source select:not([hidden]) + p time { display: none; }
+}
+#session-picker {
+  width: min(480px, 100% - 24px);
+  max-width: none;
+  max-height: min(600px, 100dvh - 24px);
+  padding: 18px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+#session-picker::backdrop { background: rgb(10 16 24 / 45%); }
+#session-picker[open] { display: flex; flex-direction: column; }
+#picker-status { color: var(--fg-2); margin-top: 16px; }
+#picker-list { overflow-y: auto; overscroll-behavior: contain; padding: 3px; margin: 12px -3px -3px; }
+#picker-list:empty { display: none; }
+.candidate {
+  display: flex;
+  width: 100%;
+  padding: 10px 12px;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  white-space: normal;
+}
+.candidate + .candidate { margin-top: 8px; }
+.candidate:enabled:hover { background: var(--accent-bg); border-color: var(--accent); }
+.candidate:disabled { opacity: 1; color: var(--fg-2); background: var(--bg-2); }
+.candidate-details { flex: 1; min-width: 0; }
+.candidate strong { display: block; overflow-wrap: anywhere; }
+.candidate small { display: block; margin-top: 2px; font-size: 12px; color: var(--fg-2); }
+.candidate:enabled .candidate-action { color: var(--accent); }
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+table { table-layout: fixed; }
+th:first-child { width: 34%; }
+.delta { color: var(--fg-2); }
+.changed { font-weight: 600; color: var(--accent); }
+.filter { display: flex; align-items: center; gap: 6px; min-height: 34px; padding-inline: 4px; cursor: pointer; }
+#changes-only { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+#change-summary { color: var(--fg-2); }
+#tables:empty { display: none; }
+
+/* 在小屏幕上逐行呈现长整数，避免在数字中间折行或让用户横向滚动。 */
+@media screen and (max-width: 680px) {
+  #tables:has(.wide) :is(table, thead, tbody, tr) { display: block; }
+  #tables:has(.wide) th:first-child { display: block; width: auto; }
+  #tables:has(.wide) thead th:not(:first-child) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  #tables:has(.wide) td { display: flex; justify-content: space-between; gap: 8px; padding-block: 3px; }
+  #tables:has(.wide) td::before { content: attr(data-label); color: var(--fg-2); font-weight: 400; }
+  #tables:has(.wide) tbody tr { padding-bottom: 6px; }
+}
+@media screen and (max-width: 400px) {
+  .source h3 { flex-basis: 100%; }
+  .source select { padding-inline: 4px; font-size: 12px; }
+  #session-picker { padding: 12px; }
+}
+@media screen and (max-width: 310px) {
+  #result-title { flex-basis: 100%; }
+  .filter { margin-inline-start: auto; }
+}
+@media print {
+  #session-picker[open], #session-picker::backdrop, #source-title, .source select, .filter, p[role="alert"] { display: none; }
+  section + section { margin-top: 4mm; }
+  .sources { margin: 0; gap: 6mm; }
+  .source { padding: 2mm 0; border-top: 1pt solid var(--fg); border-radius: 0; }
+  .source time::before { content: "摘要时间 "; }
+  #warnings { margin-top: 2mm; }
+  #tables { display: block; margin: 0; }
+  table { margin-top: 3mm; }
+  #tables th, #tables td { padding: 2px 6px; }
+  th:first-child { width: 22%; }
+  header, .heading, #change-summary, #warnings { break-after: avoid; }
+  .sources, #warnings { break-inside: avoid; }
+}

@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JSFerret 设置</title>
   <link rel="stylesheet" href="../shared/base.css">
@@ -12,38 +13,60 @@
     <img src="../../icons/icon48.png" width="32" height="32" alt="">
     <div>
       <h1>JSFerret 设置</h1>
-      <p class="sub">被动提取网页 JS 中的隐藏接口与敏感信息 · 仅用于已获授权的安全测试与 SRC 范围内的目标</p>
+      <p class="sub">仅在获得授权的站点使用。修改运行范围后，点击保存生效。</p>
     </div>
+    <a id="link-sessions" href="../sessions/sessions.html" target="_blank" rel="noopener noreferrer">会话管理</a>
   </header>
 
-  <form id="form" autocomplete="off" novalidate>
+  <nav id="section-nav" aria-label="设置分区">
+    <div id="section-links"></div>
+    <div id="section-picker">
+      <label for="section-select">设置分区</label>
+      <select id="section-select"></select>
+      <button type="button" id="btn-jump">前往</button>
+    </div>
+  </nav>
+
+  <form id="form" autocomplete="off" novalidate inert>
     <section>
-      <h2>运行范围</h2>
+      <h2 id="scope" tabindex="-1">运行范围</h2>
       <label class="switch-row">
         <input type="checkbox" name="enabled">
-        <span><b>启用插件</b><small>总开关。关闭后不在任何页面运行。</small></span>
+        <span><b>启用插件</b><small>关闭后停止收集，取消待处理任务并清空所有页面结果。撤销站点授权会清空受影响标签页的结果。</small></span>
       </label>
+      <label class="switch-row">
+        <input type="checkbox" name="localOnly">
+        <span><b>仅本地处理</b><small>扩展只分析内联脚本和可选的内联 sourcemap，禁止联网读取站点资源。关闭此模式后恢复原有联网选项。</small></span>
+      </label>
+      <p id="local-only-warning" role="status" hidden>当前没有可处理的内容。请在下方勾选「分析内联脚本」。</p>
       <fieldset class="radios">
         <legend>模式</legend>
         <label><input type="radio" name="scopeMode" value="whitelist"> <b>仅白名单站点</b>（推荐）<small>只在白名单中的站点运行。</small></label>
-        <label><input type="radio" name="scopeMode" value="all"> <b>全部站点（排除黑名单）</b><small>所有站点都做被动分析；主动拉取（分包 / 远程 sourcemap）仍然只对白名单站点生效。</small></label>
+        <label><input type="radio" name="scopeMode" value="all"> <b>全部站点（排除黑名单）</b><small>黑名单以外的站点均可运行。联网拉取分包和远程 sourcemap 仍需白名单授权。</small></label>
       </fieldset>
       <div class="two-col">
         <label class="field">
           <span>白名单 <small>每行一个</small></span>
-          <textarea name="whitelist" rows="6" spellcheck="false" placeholder="target.com&#10;*.target.com&#10;10.0.0.5"></textarea>
+          <textarea name="whitelist" rows="6" spellcheck="false" aria-describedby="pattern-help" aria-errormessage="pattern-errors" placeholder="target.com&#10;*.target.com&#10;10.0.0.5"></textarea>
         </label>
         <label class="field">
           <span>黑名单 <small>优先级最高</small></span>
-          <textarea name="blacklist" rows="6" spellcheck="false" placeholder="*.bank.com"></textarea>
+          <textarea name="blacklist" rows="6" spellcheck="false" aria-describedby="pattern-help" aria-errormessage="pattern-errors" placeholder="*.bank.com"></textarea>
         </label>
       </div>
-      <p class="hint"><code>target.com</code> 只匹配该域名本身；<code>*.target.com</code> 匹配它和所有子域名。可以粘贴带协议/路径的 URL，会自动取主机名。<code>#</code> 开头的行是注释。</p>
-      <p id="pattern-errors" class="error" hidden></p>
+      <p id="pattern-help" class="hint"><code>target.com</code> 只匹配该域名。<code>*.target.com</code> 也匹配所有子域名。HTTP(S) 地址请每行粘贴一个，保存时仅保留主机名，涵盖所有端口和路径。以 <code>#</code> 开头可添加注释。</p>
+      <p id="pattern-errors" role="alert" class="error" hidden></p>
+      <div class="preview">
+        <label for="scope-preview">授权预览</label>
+        <span id="scope-preview-help">使用当前草稿，在本地判断，不保存地址。</span>
+        <input id="scope-preview" type="search" autocomplete="off" autocapitalize="off" spellcheck="false"
+          inputmode="url" placeholder="输入 HTTP(S) 地址或主机名" aria-describedby="scope-preview-help scope-preview-result">
+        <output id="scope-preview-result" for="scope-preview" aria-live="polite" aria-atomic="true" data-reason="empty"></output>
+      </div>
     </section>
 
     <section>
-      <h2>被动分析</h2>
+      <h2 id="analysis" tabindex="-1">被动分析</h2>
       <label class="switch-row">
         <input type="checkbox" name="analyzeInline">
         <span><b>分析内联脚本</b><small>页面里的 &lt;script&gt; 文本，包括 type="application/json" 的状态数据。</small></span>
@@ -55,18 +78,18 @@
     </section>
 
     <section>
-      <h2>增强功能 <span class="chip medium">会产生新请求 · 仅白名单站点</span></h2>
+      <h2 id="features" tabindex="-1">增强功能 <span id="network-hint" class="chip medium">新请求仅限白名单站点</span><span id="local-hint" class="chip ok" hidden>仅内联 sourcemap</span></h2>
       <label class="switch-row">
         <input type="checkbox" name="fetchChunks">
         <span><b>拉取页面尚未加载的分包</b><small>从 webpack 运行时和代码引用发现分包。只请求 .js 或 .mjs，跨源地址须加入白名单。</small></span>
       </label>
       <label class="field inline">
         <span>分包递归深度</span>
-        <input type="number" name="chunkDepth" min="1" max="10">
+        <input type="number" name="chunkDepth" min="1" max="10" required>
       </label>
       <label class="switch-row">
         <input type="checkbox" name="parseSourcemap">
-        <span><b>解析 sourcemap</b><small>根据 sourceMappingURL 注释或 SourceMap 响应头拉取 .map，从还原的源码中提取。内联的 data: sourcemap 不需要网络请求，非白名单站点也会处理。</small></span>
+        <span><b>解析 sourcemap</b><small>在本地解析脚本内嵌的 data: sourcemap。允许联网时，还可根据 sourceMappingURL 注释或 SourceMap 响应头读取白名单站点的 .map 文件。</small></span>
       </label>
       <label class="switch-row sub-option">
         <input type="checkbox" name="guessSourcemap">
@@ -79,24 +102,34 @@
     </section>
 
     <section>
-      <h2>限制</h2>
+      <h2 id="limits" tabindex="-1">限制</h2>
       <div class="grid">
-        <label class="field"><span>每页最多重新获取的已加载脚本</span><input type="number" name="maxLoadedScripts" min="0" max="5000"></label>
-        <label class="field"><span>每页最多主动拉取次数 <small>分包 + sourcemap，含失败</small></span><input type="number" name="maxActiveFetches" min="0" max="5000"></label>
-        <label class="field"><span>主动拉取的请求间隔（毫秒）</span><input type="number" name="requestIntervalMs" min="0" max="60000" step="50"></label>
-        <label class="field"><span>单个 JS 大小上限（MB）</span><input type="number" name="maxFileSizeMB" min="1" max="100"></label>
-        <label class="field"><span>单个 sourcemap 大小上限（MB）</span><input type="number" name="maxSourcemapSizeMB" min="1" max="200"></label>
+        <label class="field"><span>每页最多重新获取的已加载脚本</span><input type="number" name="maxLoadedScripts" min="0" max="5000" required></label>
+        <label class="field"><span>每页最多主动拉取次数 <small>分包 + sourcemap，含失败</small></span><input type="number" name="maxActiveFetches" min="0" max="5000" required></label>
+        <label class="field"><span>主动拉取的请求间隔（毫秒）</span><input type="number" name="requestIntervalMs" min="0" max="60000" required></label>
+        <label class="field"><span>单个 JS 大小上限（MB）</span><input type="number" name="maxFileSizeMB" min="1" max="100" required></label>
+        <label class="field"><span>单个 sourcemap 大小上限（MB）</span><input type="number" name="maxSourcemapSizeMB" min="1" max="200" required></label>
       </div>
     </section>
 
     <section>
-      <h2>显示与结果</h2>
+      <h2 id="display" tabindex="-1">显示与结果</h2>
       <label class="field inline">
         <span>默认最低置信度 <small>影响角标计数和弹窗默认筛选</small></span>
         <select name="minConfidence">
           <option value="low">全部</option>
           <option value="medium">中及以上</option>
           <option value="high">仅高</option>
+        </select>
+      </label>
+      <label class="field inline">
+        <span>会话自动清理 <small>从本轮分析开始计时。到期清空结果并暂停收集，刷新或重新扫描可恢复。</small></span>
+        <select name="retentionMinutes">
+          <option value="0">关闭标签页或浏览器时</option>
+          <option value="15">15 分钟</option>
+          <option value="60">1 小时</option>
+          <option value="240">4 小时</option>
+          <option value="1440">24 小时</option>
         </select>
       </label>
       <label class="switch-row">
@@ -106,35 +139,58 @@
     </section>
 
     <section>
-      <h2>检测规则</h2>
-      <p class="hint">内置规则在扩展目录的 <code>rules/rules.json</code>，误报过滤表在 <code>rules/filters.json</code>。修改后在扩展管理页点"重新加载"生效。这里可以禁用单条内置规则，或添加自定义规则（同 id 会覆盖内置规则）。</p>
-      <div id="rule-table" class="rule-table"></div>
+      <h2 id="rules" tabindex="-1">检测规则</h2>
+      <p class="hint">内置规则在扩展目录的 <code>rules/rules.json</code>，误报过滤表在 <code>rules/filters.json</code>。修改后在扩展管理页点"重新加载"生效。这里可以禁用单条内置规则，或添加自定义规则（同 id 会覆盖内置规则）。<a href="#custom-rules">跳至自定义规则</a></p>
+      <div id="rule-table" class="rule-table" role="region" aria-label="内置规则" tabindex="0"></div>
       <label class="field">
         <span>自定义规则 <small>JSON 数组，格式与 rules.json 中的单条规则相同</small></span>
-        <textarea name="customRules" rows="8" spellcheck="false" class="mono"></textarea>
+        <textarea id="custom-rules" name="customRules" rows="8" spellcheck="false" class="mono" aria-errormessage="rule-errors"></textarea>
       </label>
       <div class="row-buttons">
         <button type="button" id="btn-rule-example">插入示例</button>
         <button type="button" id="btn-rule-check">校验</button>
       </div>
-      <p id="rule-errors" class="error" hidden></p>
+      <p id="rule-errors" role="alert" class="error" hidden></p>
+    </section>
+
+    <section>
+      <h2 id="backup" tabindex="-1">偏好备份</h2>
+      <p class="hint" id="backup-help">导出当前草稿中的置信度、清理期限、资源限制和分包深度。授权范围、功能开关、规则和分析结果均保留在本机。导入 JSON 文件后可先核对差异，文件上限 16 KiB。</p>
+      <div class="row-buttons">
+        <button type="button" id="btn-backup-export" aria-describedby="backup-help">导出偏好</button>
+        <button type="button" id="btn-backup-import" aria-describedby="backup-help" aria-controls="backup-preview">导入偏好</button>
+      </div>
+      <p id="backup-status" role="status" aria-atomic="true"></p>
+      <div id="backup-preview" tabindex="-1" role="region" aria-labelledby="backup-status" hidden>
+        <table aria-label="偏好差异">
+          <thead><tr><th scope="col">偏好项</th><th scope="col">当前草稿</th><th scope="col">备份</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="row-buttons">
+          <button type="button" id="btn-backup-apply" class="primary">应用到草稿</button>
+          <button type="button" id="btn-backup-cancel">取消</button>
+        </div>
+      </div>
     </section>
 
     <section class="about">
-      <h2>边界与隐私</h2>
+      <h2 id="privacy" tabindex="-1">边界与隐私</h2>
       <ul>
         <li>插件只会请求 JS 和 sourcemap 这类静态资源，<b>不会对提取出的接口发起任何请求</b>。所有请求都经过统一的拉取闸门检查。</li>
-        <li>所有数据只保存在本机浏览器中（设置在 storage.local，结果在 storage.session，关闭浏览器即清除），不向任何外部服务器发送。</li>
+        <li>设置保存在本机浏览器。分析结果保存在浏览器会话内存中，关闭标签页、退出浏览器或达到清理期限时清除。手动清空后，当前页面暂停收集，刷新或重新扫描可恢复。</li>
+        <li>弹窗和导出会隐藏识别出的密钥与个人信息。报告会省略源码片段、网址里的账号密码、查询参数和片段标识。</li>
         <li>请只在已获得授权的目标、或 SRC 公布的测试范围内使用。</li>
       </ul>
     </section>
-
-    <div class="save-bar">
-      <span id="save-status"></span>
-      <button type="button" id="btn-reset">恢复默认</button>
-      <button type="submit" class="primary" id="btn-save">保存</button>
-    </div>
   </form>
+  <input type="file" id="backup-file" accept=".json,application/json" hidden>
+  <footer class="save-bar">
+    <span id="save-status" role="status" aria-atomic="true">正在读取设置…</span>
+    <button type="button" id="btn-reload" hidden>重新载入</button>
+    <button type="button" id="btn-undo-reset" hidden>撤销重置</button>
+    <button type="button" id="btn-reset" disabled>恢复默认</button>
+    <button type="submit" class="primary" id="btn-save" form="form" disabled>保存</button>
+  </footer>
 
   <script type="module" src="options.js"></script>
 </body>

@@ -46,6 +46,10 @@ export class Lane {
       }
       return true;
     });
+    if (!this.queue.length && this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     return dropped;
   }
 
@@ -69,7 +73,7 @@ export class Lane {
       this.lastStart = Date.now();
       Promise.resolve()
         .then(job.fn)
-        .catch((e) => console.warn('[JSFerret] job failed', e))
+        .catch(() => console.warn('[JSFerret] 后台任务失败'))
         .finally(() => {
           this.running--;
           this.pump();
@@ -111,7 +115,7 @@ async function downloadText(url, { credentials, maxBytes, signal }) {
       signal,
     });
   } catch (e) {
-    return { ok: false, reason: e && e.name === 'TimeoutError' ? '超时' : `网络错误：${e && e.message ? e.message : e}` };
+    return { ok: false, reason: e?.name === 'TimeoutError' ? '超时' : '网络错误' };
   }
   const contentType = res.headers.get('content-type') || '';
   const meta = {
@@ -143,7 +147,7 @@ async function downloadText(url, { credentials, maxBytes, signal }) {
       try {
         r = await reader.read();
       } catch (e) {
-        return { ok: false, reason: `读取失败：${e && e.message ? e.message : e}`, ...meta };
+        return { ok: false, reason: e?.name === 'TimeoutError' ? '超时' : '读取失败', ...meta };
       }
       if (r.done) break;
       total += r.value.byteLength;

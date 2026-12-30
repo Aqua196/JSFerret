@@ -1,6 +1,7 @@
 // 设置的默认值与规范化（纯函数）。读写 chrome.storage 的部分在 src/shared/storage.js。
 
 export const SETTINGS_KEY = 'settings';
+export const RETENTION_MINUTES = Object.freeze([0, 15, 60, 240, 1440]);
 
 export const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
@@ -9,6 +10,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   whitelist: [],
   blacklist: [],
 
+  localOnly: false, // 只处理内联数据，扩展不向站点发起请求
   analyzeInline: true, // 分析内联 <script>
   analyzeExternal: true, // 重新拉取页面已加载的外链 JS 并分析
   fetchChunks: false, // 主动拉取 webpack/Vite 等尚未加载的分包（需白名单）
@@ -24,6 +26,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   chunkDepth: 3, // chunk 递归发现的最大深度
 
   accumulateAcrossPages: false, // 同一标签页跳转到同站点新页面时保留之前的结果
+  retentionMinutes: 0, // 从本轮分析开始计时，0 表示仅按页面和浏览器生命周期清除
   minConfidence: 'low', // 角标计数与弹窗默认显示的最低置信度
 
   customRules: '', // 自定义规则（JSON 文本）
@@ -50,6 +53,7 @@ export function normalizeSettings(input) {
     scopeMode: s.scopeMode === 'all' ? 'all' : 'whitelist',
     whitelist: stringList(s.whitelist),
     blacklist: stringList(s.blacklist),
+    localOnly: !!s.localOnly,
     analyzeInline: !!s.analyzeInline,
     analyzeExternal: !!s.analyzeExternal,
     fetchChunks: !!s.fetchChunks,
@@ -63,6 +67,7 @@ export function normalizeSettings(input) {
     maxSourcemapSizeMB: clampInt(s.maxSourcemapSizeMB, 1, 200, d.maxSourcemapSizeMB),
     chunkDepth: clampInt(s.chunkDepth, 1, 10, d.chunkDepth),
     accumulateAcrossPages: !!s.accumulateAcrossPages,
+    retentionMinutes: RETENTION_MINUTES.includes(s.retentionMinutes) ? s.retentionMinutes : d.retentionMinutes,
     minConfidence: ['low', 'medium', 'high'].includes(s.minConfidence) ? s.minConfidence : 'low',
     customRules: typeof s.customRules === 'string' ? s.customRules : '',
     disabledRules: stringList(s.disabledRules),

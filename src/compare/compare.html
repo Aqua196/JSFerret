@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>JSFerret 摘要对比</title>
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/reports.css">
+  <link rel="stylesheet" href="compare.css">
+</head>
+<body>
+  <header>
+    <img src="../../icons/icon48.png" width="32" height="32" alt="">
+    <h1>JSFerret 摘要对比</h1>
+    <a id="btn-sessions" href="../sessions/sessions.html">返回会话管理</a>
+  </header>
+  <main>
+    <section aria-labelledby="source-title">
+      <div class="heading">
+        <h2 id="source-title">统计摘要</h2>
+        <button type="button" id="btn-swap" disabled>交换顺序</button>
+        <button type="button" id="btn-clear" disabled>清空</button>
+        <div class="heading">
+          <button type="button" id="btn-csv" disabled>下载全部指标 CSV</button>
+          <button type="button" id="btn-print" class="primary" disabled>打印 / 保存 PDF</button>
+        </div>
+      </div>
+      <p class="hint">拖入统计摘要或合集 JSON，每个文件最多 32 KiB。两侧都为空时，导入合集会自动对比最早和最新的摘要。<span class="extension-only">选择会话会取当时的统计，重新选择即可更新。</span>离开时自动清空。</p>
+      <div class="sources">
+        <div class="source drop-area">
+          <div class="heading">
+            <h3>基准 A</h3>
+            <input id="file-a" type="file" accept=".json,application/json" autocomplete="off" hidden>
+            <button id="pick-a" type="button" aria-label="导入 JSON 作为基准 A" aria-describedby="meta-a error-a">导入 JSON</button>
+            <button id="session-a" class="extension-only" type="button" aria-label="从会话选择基准 A" aria-haspopup="dialog" aria-controls="session-picker" aria-describedby="meta-a error-a">从会话选择</button>
+          </div>
+          <select id="collection-a" aria-label="从合集中选择基准 A" aria-describedby="meta-a" autocomplete="off" hidden></select>
+          <p id="meta-a" role="status"></p>
+          <p id="error-a" role="alert"></p>
+        </div>
+        <div class="source drop-area">
+          <div class="heading">
+            <h3>对比 B</h3>
+            <input id="file-b" type="file" accept=".json,application/json" autocomplete="off" hidden>
+            <button id="pick-b" type="button" aria-label="导入 JSON 作为对比 B" aria-describedby="meta-b error-b">导入 JSON</button>
+            <button id="session-b" class="extension-only" type="button" aria-label="从会话选择对比 B" aria-haspopup="dialog" aria-controls="session-picker" aria-describedby="meta-b error-b">从会话选择</button>
+          </div>
+          <select id="collection-b" aria-label="从合集中选择对比 B" aria-describedby="meta-b" autocomplete="off" hidden></select>
+          <p id="meta-b" role="status"></p>
+          <p id="error-b" role="alert"></p>
+        </div>
+      </div>
+      <p id="error" role="alert"></p>
+      <p id="feedback" role="status" class="visually-hidden"></p>
+    </section>
+    <section id="comparison" aria-labelledby="result-title" hidden>
+      <div class="heading">
+        <h2 id="result-title">计数变化</h2>
+        <span class="hint">差值为 B − A</span>
+        <label class="filter">
+          <input id="changes-only" type="checkbox" autocomplete="off" aria-controls="change-summary tables">
+          仅看变化
+        </label>
+      </div>
+      <p id="change-summary" role="status" aria-atomic="true"></p>
+      <div id="warnings" role="alert" hidden></div>
+      <div id="tables"></div>
+    </section>
+  </main>
+  <dialog id="session-picker" aria-labelledby="picker-title" aria-describedby="picker-hint">
+    <div class="heading">
+      <h2 id="picker-title"></h2>
+      <button id="picker-cancel" type="button" autofocus>取消</button>
+    </div>
+    <p id="picker-hint" class="hint">按设置中的最低置信度生成摘要。选定后仅保留匿名统计。</p>
+    <p id="picker-status" role="status"></p>
+    <div id="picker-list"></div>
+  </dialog>
+  <script type="module" src="compare.js"></script>
+  <script type="module" src="session-picker.js"></script>
+  <script type="module" src="../shared/report-transfer.js"></script>
+</body>
+</html>

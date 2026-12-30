@@ -1,0 +1,147 @@
+import { CATEGORIES, CONFIDENCE_RANK, confidenceAtLeast } from './findings.js';
+
+export const SUMMARY_MAX_BYTES = 32 * 1024;
+export const MAX_SUMMARIES = 30;
+export const SUMMARY_FILE_STATUSES = ['ok', 'cached', 'queued', 'running', 'skipped', 'blocked', 'error'];
+
+const LEVELS = Object.keys(CONFIDENCE_RANK);
+const LOSSES = ['truncatedFiles', 'droppedFiles', 'droppedFindings'];
+const LEGACY_FIELDS = ['tool', 'format', 'exportedAt', 'minConfidence', 'incomplete',
+  'droppedFiles', 'droppedFindings', 'counts', 'confidence', 'files'];
+const FIELDS = [...LEGACY_FIELDS, 'version', 'frozen', 'slim', 'truncatedFiles'];
+
+function exactFields(value, fields) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === fields.length && fields.every((key) => Object.hasOwn(value, key));
+}
+
+function isCount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function total(group) {
+  return Object.values(group).reduce((sum, count) => sum + count, 0);
+}
+
+function allFilesDone(files) {
+  return total(files) === files.ok + files.cached;
+}
+
+// 旧版完整报告转成的 v0 摘要固定写入 incomplete:true。仅凭成功文件数无法确认是否有截断或丢弃。
+export function summaryCompleteness(summary) {
+  if (summary.version === 0 && allFilesDone(summary.files)) return 'unknown';
+  return summary.incomplete ? 'incomplete' : 'complete';
+}
+
+function validCounts(group, keys) {
+  return exactFields(group, keys) && keys.every((key) => isCount(group[key])) && isCount(total(group));
+}
+
+// 失败时丢弃原文，避免将文件内容或 JSON 解析异常带到页面。
+function decode(text) {
+  if (typeof text !== 'string' || text.length > SUMMARY_MAX_BYTES ||
+      new TextEncoder().encode(text).length > SUMMARY_MAX_BYTES) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function validateSummary(summary) {
+  if (summary?.tool !== 'JSFerret' || summary.format !== 'summary') return null;
+  const legacy = exactFields(summary, LEGACY_FIELDS);
+  const converted = summary.version === 0;
+  if (converted) {
+    // 旧版完整报告没有这些统计。专用格式显式保留未知，避免比较时误算成零。
+    if (!exactFields(summary, FIELDS) || summary.incomplete !== true ||
+        ['frozen', 'slim', ...LOSSES].some((field) => summary[field] !== null)) return null;
+  } else if (!legacy) {
+    if (!Object.hasOwn(summary, 'version')) summary.version = 1;
+    if (!exactFields(summary, FIELDS) || summary.version !== 1) return null;
+    if (typeof summary.frozen !== 'boolean' || typeof summary.slim !== 'boolean' ||
+        !isCount(summary.truncatedFiles)) return null;
+  }
+
+  const { exportedAt, minConfidence, counts, confidence, files } = summary;
+  if (typeof exportedAt !== 'string' || !Number.isFinite(Date.parse(exportedAt)) ||
+      new Date(exportedAt).toISOString() !== exportedAt) return null;
+  if (!LEVELS.includes(minConfidence) || typeof summary.incomplete !== 'boolean') return null;
+  if (!converted && (!isCount(summary.droppedFiles) || !isCount(summary.droppedFindings))) return null;
+  if (!validCounts(counts, CATEGORIES) ||
+      !validCounts(confidence, LEVELS) || !validCounts(files, SUMMARY_FILE_STATUSES)) return null;
+
+  // 同一批发现从两个维度统计，总数必须相等。截断是独立标志，不能重复计入文件总数。
+  if (total(counts) !== total(confidence) || (!legacy && !converted && summary.truncatedFiles > total(files))) return null;
+  if (LEVELS.some((level) => confidence[level] && !confidenceAtLeast(level, minConfidence))) return null;
+  if (!summary.incomplete && (summary.slim || LOSSES.some((key) => summary[key]) || !allFilesDone(files))) return null;
+  // 最初的无版本号摘要缺少这三项。保留未知值，防止生成虚假的增减。
+  return legacy ? { ...summary, frozen: null, slim: null, truncatedFiles: null } : summary;
+}
+
+/** 单份接口用于会话和 Worker 的回传值，拒绝合集。 */
+export function parseSummary(text) {
+  return validateSummary(decode(text));
+}
+
+/** 只接受单份匿名摘要或一层合集，内部任一项无效时拒绝整个文件。 */
+export function parseSummaryFile(text) {
+  const file = decode(text);
+  if (file?.format !== 'collection') {
+    const summary = validateSummary(file);
+    return summary ? [summary] : null;
+  }
+  if (!exactFields(file, ['tool', 'format', 'version', 'summaries']) ||
+      file.tool !== 'JSFerret' || file.version !== 1 || !Array.isArray(file.summaries) ||
+      file.summaries.length < 2 || file.summaries.length > MAX_SUMMARIES) return null;
+  const summaries = file.summaries.map(validateSummary);
+  return summaries.includes(null) ? null : summaries;
+}
+
+function restoreLegacyFields(summary) {
+  // 无版本号的早期摘要在读取时补上了三个 null。写回时要按旧格式省略它们。
+  if (summary?.version === undefined && summary?.frozen === null &&
+      summary.slim === null && summary.truncatedFiles === null) {
+    const { frozen, slim, truncatedFiles, ...legacy } = summary;
+    return legacy;
+  }
+  return summary;
+}
+
+/** 合集按输入顺序保存，单文件仍遵守 32 KiB 限制。下载前重新验证全部字段。 */
+export function exportSummaryCollection(summaries) {
+  if (!Array.isArray(summaries) || summaries.length < 2 || summaries.length > MAX_SUMMARIES) return null;
+  const text = JSON.stringify({
+    tool: 'JSFerret', format: 'collection', version: 1,
+    summaries: summaries.map(restoreLegacyFields),
+  });
+  return parseSummaryFile(text) ? text : null;
+}
+
+function difference(a, b) {
+  return { a, b, delta: a === null || b === null ? null : b - a };
+}
+
+function differences(a, b, fields) {
+  return Object.fromEntries(fields.map((key) => [key, difference(a[key], b[key])]));
+}
+
+/** 以用户选择的 A 为基准，不按导出时间重新排序。 */
+export function compareSummaries(a, b) {
+  const states = [summaryCompleteness(a), summaryCompleteness(b)];
+  return {
+    thresholdMismatch: a.minConfidence !== b.minConfidence,
+    incomplete: states.includes('incomplete'),
+    unknownCompleteness: states.includes('unknown'),
+    counts: {
+      total: difference(total(a.counts), total(b.counts)),
+      ...differences(a.counts, b.counts, CATEGORIES),
+    },
+    files: {
+      total: difference(total(a.files), total(b.files)),
+      ...differences(a.files, b.files, SUMMARY_FILE_STATUSES),
+    },
+    confidence: differences(a.confidence, b.confidence, LEVELS.slice().reverse()),
+    losses: differences(a, b, LOSSES),
+  };
+}

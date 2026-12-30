@@ -2,19 +2,37 @@
 // 关闭功能和撤销授权后，后台立即采用新设置。
 
 import { h, toast } from '../shared/dom.js';
-import { loadSettings, saveSettings } from '../shared/storage.js';
+import { loadSettings, onSettingsChanged, sameSettings, saveSettings } from '../shared/storage.js';
 import { DEFAULT_SETTINGS, normalizeSettings } from '../core/settings.js';
-import { parsePatternList } from '../core/scope.js';
+import { evaluateScope, parsePattern, parsePatternList } from '../core/scope.js';
+import { safeURL } from '../core/domain.js';
 import { parseCustomRules } from '../core/rules.js';
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
+import { setupBackup } from './backup.js';
+import { setupNavigation } from './navigation.js';
 
 const form = document.getElementById('form');
-const BOOL_FIELDS = ['enabled', 'analyzeInline', 'analyzeExternal', 'fetchChunks', 'parseSourcemap', 'guessSourcemap', 'sourcemapNodeModules', 'accumulateAcrossPages'];
+const reloadButton = document.getElementById('btn-reload');
+const resetButton = document.getElementById('btn-reset');
+const undoButton = document.getElementById('btn-undo-reset');
+const saveButton = document.getElementById('btn-save');
+const preview = document.getElementById('scope-preview');
+const previewResult = document.getElementById('scope-preview-result');
+const resetBackup = setupBackup(form, markDirty);
+const alignInitialSection = setupNavigation(form);
+const BOOL_FIELDS = ['localOnly', 'analyzeInline', 'analyzeExternal', 'fetchChunks', 'parseSourcemap', 'guessSourcemap', 'sourcemapNodeModules', 'accumulateAcrossPages'];
 const NUM_FIELDS = ['maxLoadedScripts', 'maxActiveFetches', 'requestIntervalMs', 'maxFileSizeMB', 'maxSourcemapSizeMB', 'chunkDepth'];
+const NETWORK_LIMITS = ['maxLoadedScripts', 'maxActiveFetches', 'requestIntervalMs', 'maxFileSizeMB'];
 
-let builtinRules = [];
 let disabledRules = new Set();
+let baseline = null;
+let savedDraft = null;
+let beforeReset = null;
+let busy = false;
+let dirty = false;
+let conflict = false;
+let pendingChange = null;
 
 const RULE_EXAMPLE = [
   {
@@ -37,64 +55,213 @@ const RULE_EXAMPLE = [
   },
 ];
 
+// 一个旧数组元素始终占一行，嵌入的换行符不能变成独立授权。
+function patternLine(value) {
+  return value.replace(/[\r\n]+/g, '↵');
+}
+
 function fill(s) {
+  resetBackup();
+  form.elements.enabled.checked = s.enabled;
   for (const k of BOOL_FIELDS) form.elements[k].checked = !!s[k];
   for (const k of NUM_FIELDS) form.elements[k].value = s[k];
   for (const r of form.elements.scopeMode) r.checked = r.value === s.scopeMode;
-  form.elements.whitelist.value = s.whitelist.join('\n');
-  form.elements.blacklist.value = s.blacklist.join('\n');
+  form.elements.whitelist.value = s.whitelist.map(patternLine).join('\n');
+  form.elements.blacklist.value = s.blacklist.map(patternLine).join('\n');
   form.elements.minConfidence.value = s.minConfidence;
+  form.elements.retentionMinutes.value = s.retentionMinutes;
   form.elements.customRules.value = s.customRules;
   disabledRules = new Set(s.disabledRules);
-  renderRules();
+  for (const input of form.querySelectorAll('[data-rule-id]')) {
+    input.checked = !disabledRules.has(input.dataset.ruleId);
+    input.closest('tr').classList.toggle('off', !input.checked);
+  }
   syncDependent();
+  clearErrors();
+  updatePreview();
+}
+
+// 保留用户正在编辑的原文，包括空白、无效输入和未保存的名单。快照只留在此页内存。
+function draftValues() {
+  const fields = form.elements;
+  const values = {
+    enabled: fields.enabled.checked,
+    scopeMode: fields.scopeMode.value,
+    whitelist: fields.whitelist.value.split('\n'),
+    blacklist: fields.blacklist.value.split('\n'),
+    minConfidence: fields.minConfidence.value,
+    retentionMinutes: fields.retentionMinutes.value,
+    customRules: fields.customRules.value,
+    disabledRules: [...disabledRules].sort(),
+  };
+  for (const key of BOOL_FIELDS) values[key] = fields[key].checked;
+  for (const key of NUM_FIELDS) values[key] = fields[key].value;
+  return values;
+}
+
+// 历史名单按数组元素保存，同一行中的逗号可能原本属于一条无效规则。
+// 即使用户编辑了相邻行，也只解析新输入的行，避免扩大授权范围。
+function readPatterns(name) {
+  const text = form.elements[name].value;
+  const saved = baseline[name];
+  if (text === saved.map(patternLine).join('\n')) return { patterns: saved, invalid: [] };
+  const original = new Map(saved.map((value) => [patternLine(value), value]));
+  const patterns = new Set();
+  const invalid = [];
+  for (const line of text.split('\n')) {
+    const value = line.trim();
+    if (original.has(value)) {
+      patterns.add(original.get(value));
+      continue;
+    }
+    const parsed = parsePatternList(value);
+    for (const pattern of parsed.patterns) patterns.add(pattern);
+    invalid.push(...parsed.invalid);
+  }
+  return { patterns: [...patterns], invalid };
+}
+
+function readScope(errors) {
+  const wl = readPatterns('whitelist');
+  const bl = readPatterns('blacklist');
+  if (wl.invalid.length) errors.whitelist = `白名单有 ${wl.invalid.length} 项格式错误，请检查域名或 IP 地址。`;
+  if (bl.invalid.length) errors.blacklist = `黑名单有 ${bl.invalid.length} 项格式错误，请检查域名或 IP 地址。`;
+  return {
+    enabled: form.elements.enabled.checked,
+    scopeMode: form.elements.scopeMode.value,
+    whitelist: wl.patterns,
+    blacklist: bl.patterns,
+  };
+}
+
+const PREVIEW_TEXT = {
+  empty: '',
+  'invalid-url': '请输入一个有效的 HTTP(S) 地址或主机名。',
+  'invalid-pattern': '请先修正黑白名单中的格式错误。',
+  disabled: '已停用。插件总开关已关闭。',
+  blacklist: '不运行。黑名单优先于白名单。',
+  'not-whitelisted': '不运行。仅白名单模式下，此站点未获授权。',
+  'local-only': '仅本地处理。只分析内联脚本和已启用的内联 sourcemap。',
+  'local-empty': '仅本地处理。内联脚本分析已关闭，当前没有可处理的内容。',
+  whitelisted: '命中白名单。主动拉取还需开启对应的增强功能。',
+  'all-sites': '仅被动分析。全部站点模式下，此站点未命中白名单。',
+};
+
+function showPreview(reason) {
+  if (previewResult.dataset.reason === reason) return;
+  previewResult.dataset.reason = reason;
+  previewResult.textContent = PREVIEW_TEXT[reason];
+}
+
+// 仅预览顶层页面的授权范围。保存时沿用同一份名单解析逻辑。
+function updatePreview(typedCharacter = false) {
+  const address = preview.value.trim();
+  if (!address) return showPreview('empty');
+  const explicit = /^https?:\/\/[^/]/i.test(address);
+  const bareHost = /^(?:\[[a-f\d:.]+\]|[^:/?#@]+)(?::\d+)?$/i.test(address);
+  const url = safeURL(explicit ? address : 'https://' + address);
+  const host = url && parsePattern(url.hostname);
+  if (!host || host.wildcard || (!explicit && !bareHost) || /[\s\\]/.test(address)) {
+    const hasPath = /[\\/]/.test(address.replace(/^https?:\/\//i, ''));
+    if (/[?#@]/.test(address) || (!typedCharacter && hasPath)) preview.value = '';
+    return showPreview('invalid-url');
+  }
+  if (url.username || url.password || /[?#@]/.test(address) || (!typedCharacter && explicit && url.pathname !== '/')) {
+    // 逐字输入时保留分隔符，防止下一字符拼进主机名。粘贴或失焦只保留来源。
+    const separator = typedCharacter ? address.match(/[?#]/)?.[0] : '';
+    preview.value = url.origin + (separator || '');
+  }
+  const errors = {};
+  const scope = readScope(errors);
+  if (errors.whitelist || errors.blacklist) return showPreview('invalid-pattern');
+  const result = evaluateScope(url.origin, scope);
+  if (result.enabled && form.elements.localOnly.checked) {
+    return showPreview(form.elements.analyzeInline.checked ? 'local-only' : 'local-empty');
+  }
+  showPreview(result.reason);
 }
 
 /** 从表单读出设置；同时返回校验错误。 */
 function read() {
-  const errors = { patterns: [], rules: [] };
-  const wl = parsePatternList(form.elements.whitelist.value);
-  const bl = parsePatternList(form.elements.blacklist.value);
-  if (wl.invalid.length) errors.patterns.push(`白名单中无法识别的行：${wl.invalid.join('、')}`);
-  if (bl.invalid.length) errors.patterns.push(`黑名单中无法识别的行：${bl.invalid.join('、')}`);
+  const errors = {};
   const custom = parseCustomRules(form.elements.customRules.value);
-  errors.rules.push(...custom.errors);
+  if (custom.errors.length) errors.customRules = custom.errors.join('\n');
   const raw = {
-    scopeMode: form.elements.scopeMode.value,
-    whitelist: wl.patterns,
-    blacklist: bl.patterns,
+    ...readScope(errors),
     minConfidence: form.elements.minConfidence.value,
+    retentionMinutes: Number(form.elements.retentionMinutes.value),
     customRules: form.elements.customRules.value,
     disabledRules: [...disabledRules],
   };
   for (const k of BOOL_FIELDS) raw[k] = form.elements[k].checked;
-  for (const k of NUM_FIELDS) raw[k] = form.elements[k].value;
+  for (const k of NUM_FIELDS) {
+    const input = form.elements[k];
+    raw[k] = input.disabled && !input.value ? baseline[k] : input.value;
+  }
   return { settings: normalizeSettings(raw), errors };
 }
 
-function showErrors(errors) {
-  const pe = document.getElementById('pattern-errors');
-  pe.hidden = !errors.patterns.length;
-  pe.textContent = errors.patterns.join('\n');
-  const re = document.getElementById('rule-errors');
-  re.hidden = !errors.rules.length;
-  re.textContent = errors.rules.join('\n');
+function showErrors(id, messages) {
+  const box = document.getElementById(id);
+  box.textContent = messages.filter(Boolean).join('\n');
+  box.hidden = !box.textContent;
+}
+
+function setFieldError(name, message = '') {
+  const input = form.elements[name];
+  input.setCustomValidity(message);
+  if (message) input.setAttribute('aria-invalid', 'true');
+  else input.removeAttribute('aria-invalid');
+  const group = input.getAttribute('aria-errormessage');
+  const fields = form.querySelectorAll(`[aria-errormessage="${group}"]`);
+  showErrors(group, [...fields].map((field) => field.validationMessage));
+}
+
+function clearErrors() {
+  for (const input of form.querySelectorAll('[aria-invalid]')) setFieldError(input.name);
+}
+
+function validate(errors) {
+  clearErrors();
+  for (const [name, message] of Object.entries(errors)) setFieldError(name, message);
+  const invalid = form.querySelector('textarea:invalid, input:invalid');
+  if (!invalid) return true;
+  invalid.focus();
+  if (!invalid.validity.customError) invalid.reportValidity();
+  setStatus('请检查标出的设置后再保存。', 'failed');
+  return false;
 }
 
 function syncDependent() {
-  const sm = form.elements.parseSourcemap.checked;
-  form.elements.guessSourcemap.disabled = !sm;
-  form.elements.sourcemapNodeModules.disabled = !sm;
-  form.elements.chunkDepth.disabled = !form.elements.fetchChunks.checked;
+  const fields = form.elements;
+  const local = fields.localOnly.checked;
+  const sm = fields.parseSourcemap.checked;
+  fields.analyzeExternal.disabled = local;
+  fields.fetchChunks.disabled = local;
+  fields.guessSourcemap.disabled = local || !sm;
+  fields.sourcemapNodeModules.disabled = !sm;
+  document.getElementById('network-hint').hidden = local;
+  document.getElementById('local-hint').hidden = !local;
+  document.getElementById('local-only-warning').hidden = !local || fields.analyzeInline.checked;
+  for (const name of [...NETWORK_LIMITS, 'chunkDepth']) {
+    const disabled = local || (name === 'chunkDepth' && !fields.fetchChunks.checked);
+    const input = fields[name];
+    // 避免禁用输入后跳过浏览器校验，把无效的临时值误存为新的联网限制。
+    if (disabled && !input.disabled && !input.validity.valid) {
+      input.value = baseline[name];
+      resetBackup();
+    }
+    input.disabled = disabled;
+  }
 }
 
 function setStatus(text, cls = '') {
   const el = document.getElementById('save-status');
-  el.textContent = text;
+  if (el.textContent !== text) el.textContent = text;
   el.className = cls;
 }
 
-function renderRules() {
+function renderRules(builtinRules) {
   const box = document.getElementById('rule-table');
   box.replaceChildren();
   if (!builtinRules.length) return;
@@ -103,13 +270,14 @@ function renderRules() {
     return h('tr', { class: on ? '' : 'off' },
       h('td', null, h('input', {
         type: 'checkbox',
+        dataset: { ruleId: r.id },
         checked: on,
         'aria-label': `启用规则 ${r.id}`,
         onchange: (e) => {
           if (e.target.checked) disabledRules.delete(r.id);
           else disabledRules.add(r.id);
-          renderRules();
-          setStatus('有未保存的修改', 'dirty');
+          e.target.closest('tr').classList.toggle('off', !e.target.checked);
+          markDirty();
         },
       })),
       h('td', null, r.name, h('br'), h('code', null, r.id)),
@@ -118,58 +286,202 @@ function renderRules() {
       h('td', null, (r.validators || []).map((v) => (typeof v === 'string' ? v : `${v.name}(${v.value})`)).join(', ')),
     );
   });
-  box.append(h('table', null,
+  box.append(h('table', { 'aria-label': '内置规则' },
     h('thead', null, h('tr', null, h('th', null, '启用'), h('th', null, '规则'), h('th', null, '类别'), h('th', null, '置信度'), h('th', null, '校验器'))),
     h('tbody', null, rows)));
 }
 
-async function init() {
+async function loadRules() {
   try {
     const res = await fetch(chrome.runtime.getURL('rules/rules.json'));
-    builtinRules = (await res.json()).rules || [];
+    renderRules((await res.json()).rules);
   } catch {
-    builtinRules = [];
+    document.getElementById('rule-table').textContent = '内置规则读取失败，请重新加载扩展。';
   }
-  fill(await loadSettings());
-  setStatus('');
 }
 
-form.addEventListener('input', () => {
-  syncDependent();
-  setStatus('有未保存的修改', 'dirty');
-});
+function syncActions() {
+  form.inert = busy || !baseline;
+  form.setAttribute('aria-busy', String(busy));
+  saveButton.disabled = busy || !baseline || conflict;
+  resetButton.disabled = saveButton.disabled;
+  resetButton.hidden = !!beforeReset;
+  undoButton.hidden = !beforeReset;
+  undoButton.disabled = busy;
+  document.getElementById('btn-backup-import').disabled = saveButton.disabled;
+  reloadButton.hidden = !conflict && (busy || !!baseline);
+  reloadButton.disabled = busy;
+}
 
-form.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const { settings, errors } = read();
-  showErrors(errors);
-  if (errors.patterns.length || errors.rules.length) {
-    setStatus('有错误，未保存', 'dirty');
+function warnOnLeave(event) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function setDirty(value) {
+  if (value === dirty) return;
+  dirty = value;
+  if (dirty) window.addEventListener('beforeunload', warnOnLeave);
+  else window.removeEventListener('beforeunload', warnOnLeave);
+}
+
+function markDirty() {
+  setDirty(!!beforeReset || !sameSettings(draftValues(), savedDraft));
+  if (conflict) {
+    setStatus(dirty ? '其他页面已更新设置。草稿已保留，重新载入会替换草稿。' : '其他页面已更新设置，请重新载入。', 'failed');
+  } else if (dirty) {
+    setStatus('有未保存的修改', 'dirty');
+  } else {
+    setStatus('当前设置与已保存的内容一致。', 'ok');
+  }
+}
+
+function showConflict() {
+  resetBackup();
+  conflict = true;
+  setStatus('其他页面已更新设置。草稿已保留，重新载入会替换草稿。', 'failed');
+  syncActions();
+}
+
+function useSettings(settings, message) {
+  baseline = settings;
+  conflict = false;
+  beforeReset = null;
+  setDirty(false);
+  fill(settings);
+  savedDraft = draftValues();
+  setStatus(message, 'ok');
+  syncActions();
+}
+
+function settingsChanged(next) {
+  // 异步读写期间的通知可能来自本页。操作结束后用最新通知和新基线比较。
+  if (busy) {
+    pendingChange = next;
     return;
   }
-  const saved = await saveSettings(settings);
-  fill(saved);
-  setStatus('已保存。要在已打开的页面启用新功能，请重新扫描或刷新。', 'ok');
-  toast('已保存');
+  if (sameSettings(next, baseline)) {
+    if (conflict) {
+      conflict = false;
+      syncActions();
+      setStatus(dirty ? '其他页面已还原设置，当前草稿可继续保存。' : '当前设置已同步。', dirty ? 'dirty' : 'ok');
+    }
+    return;
+  }
+  if (dirty) showConflict();
+  else useSettings(next, '已同步其他页面保存的设置。');
+}
+
+async function updateSettings(draft) {
+  if (busy) return;
+  const focused = document.activeElement;
+  resetBackup();
+  busy = true;
+  syncActions();
+  setStatus(draft ? '正在保存…' : '正在读取设置…');
+  try {
+    if (draft) {
+      const saved = await saveSettings(draft, { expected: baseline });
+      useSettings(saved, saved.enabled ? '已保存。刷新页面或重新扫描可启用新功能。' : '已保存。插件已停用。');
+    } else {
+      const settings = await loadSettings();
+      useSettings(settings, focused === reloadButton ? '已载入最新设置。' : '');
+    }
+  } catch (error) {
+    if (error.name === 'SettingsConflictError') showConflict();
+    else if (draft) setStatus('保存失败。已保留修改，请检查扩展存储后重试。', 'failed');
+    else setStatus('读取设置失败，请重新载入。', 'failed');
+  } finally {
+    busy = false;
+    syncActions();
+    if (pendingChange) {
+      settingsChanged(pendingChange);
+      pendingChange = null;
+    }
+    if (focused === reloadButton && reloadButton.hidden) form.elements.enabled.focus();
+    else if (document.activeElement === document.body) focused.focus({ preventScroll: true });
+  }
+}
+
+form.addEventListener('input', (e) => {
+  if (e.target.hasAttribute('data-rule-id')) return;
+  if (e.target === preview) {
+    updatePreview(e.inputType === 'insertText' && e.data?.length === 1);
+    return;
+  }
+  if (['enabled', 'scopeMode', 'whitelist', 'blacklist', 'localOnly', 'analyzeInline'].includes(e.target.name)) updatePreview();
+  if (['localOnly', 'analyzeInline', 'parseSourcemap', 'fetchChunks'].includes(e.target.name)) syncDependent();
+  if (e.target.validity?.customError) setFieldError(e.target.name);
+  markDirty();
 });
 
-document.getElementById('btn-reset').addEventListener('click', () => {
-  if (!confirm('恢复所有默认设置？（白名单、黑名单和自定义规则也会被清空）')) return;
+preview.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) e.preventDefault();
+});
+preview.addEventListener('blur', () => updatePreview());
+
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (saveButton.disabled) return;
+  const { settings, errors } = read();
+  if (validate(errors)) updateSettings(settings);
+});
+
+reloadButton.addEventListener('click', () => {
+  if (dirty && !confirm('重新载入会覆盖本页尚未保存的修改。确定继续？')) return;
+  updateSettings();
+});
+
+resetButton.addEventListener('click', () => {
+  // 原生数字框不会暴露未输完的值（如 1e），覆盖后无法通过快照恢复。
+  const incomplete = NUM_FIELDS.map((name) => form.elements[name]).find((field) => field.validity.badInput);
+  if (incomplete) {
+    incomplete.reportValidity();
+    setStatus('请先补全或清空未输入完的数字，再恢复默认。', 'failed');
+    return;
+  }
+  if (!confirm('将当前草稿恢复为默认设置？白名单、黑名单和自定义规则会清空。保存前可撤销。')) return;
+  const draft = draftValues();
   fill(normalizeSettings({ ...DEFAULT_SETTINGS }));
-  setStatus('已恢复默认值，点"保存"生效', 'dirty');
+  const defaults = draftValues();
+  if (sameSettings(draft, defaults)) {
+    setStatus(dirty ? '草稿已经是默认设置，点击保存生效。' : '当前已是默认设置。', dirty ? 'dirty' : 'ok');
+    return;
+  }
+  beforeReset = { draft, defaults };
+  setDirty(true);
+  setStatus('已恢复默认值。保存前可撤销重置。', 'dirty');
+  syncActions();
+  undoButton.focus();
+});
+
+undoButton.addEventListener('click', () => {
+  if (!beforeReset || busy) return;
+  if (!sameSettings(draftValues(), beforeReset.defaults) &&
+      !confirm('撤销重置将替换重置后的修改，恢复重置前的草稿。确定继续？')) return;
+  fill(beforeReset.draft);
+  beforeReset = null;
+  markDirty();
+  syncActions();
+  if (!conflict) setStatus(dirty ? '已恢复重置前的草稿，点击保存生效。' : '已撤销重置。', dirty ? 'dirty' : 'ok');
+  (conflict ? reloadButton : resetButton).focus();
 });
 
 document.getElementById('btn-rule-example').addEventListener('click', () => {
   const ta = form.elements.customRules;
   if (ta.value.trim() && !confirm('替换当前的自定义规则为示例？')) return;
   ta.value = JSON.stringify(RULE_EXAMPLE, null, 2);
-  setStatus('有未保存的修改', 'dirty');
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
 });
 
 document.getElementById('btn-rule-check').addEventListener('click', () => {
   const { rules, errors } = parseCustomRules(form.elements.customRules.value);
-  showErrors({ patterns: [], rules: errors });
-  if (!errors.length) toast(rules.length ? `${rules.length} 条自定义规则全部有效` : '没有自定义规则');
+  setFieldError('customRules', errors.join('\n'));
+  if (errors.length) form.elements.customRules.focus();
+  else toast(rules.length ? `${rules.length} 条自定义规则全部有效` : '没有自定义规则');
 });
 
-init();
+onSettingsChanged(settingsChanged);
+await updateSettings();
+await loadRules();
+alignInitialSection();

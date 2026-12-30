@@ -1,0 +1,128 @@
+/* 报告页和单文件版共用同一套导入、表格与打印布局。 */
+html, body { background: var(--bg-2); }
+body {
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 28px 22px 42px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+header, .heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+header { gap: 12px; margin-bottom: 22px; }
+h1, h2, h3 { flex: 1; margin: 0; }
+h1 { font-size: 21px; }
+h2 { font-size: 16px; }
+h3 { font-size: 14px; }
+a { color: var(--accent); }
+header a { text-decoration: none; padding: 7px 0; }
+header a:hover { text-decoration: underline; }
+button, select { min-height: 34px; }
+button { padding: 5px 12px; }
+button.primary { font-weight: 600; }
+main {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+section { padding: 20px 22px; }
+section + section { border-top: 1px solid var(--border); }
+p { margin: 8px 0 0; }
+p:empty { display: none; }
+.hint, #feedback, #meta, .source p { font-size: 13px; color: var(--fg-2); }
+#error, .source [role="alert"] { color: var(--high); }
+#warning, #warnings {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+}
+#warnings p:first-child { margin: 0; }
+table { width: 100%; border-collapse: collapse; align-self: start; }
+thead { background: var(--bg-2); color: var(--fg-2); font-size: 12px; }
+tbody th { font-weight: 400; }
+tbody tr + tr { border-top: 1px solid var(--border); }
+tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
+.total th, .total td { font-weight: 600; }
+.sources, #tables, .summary-tables {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 24px;
+  margin-top: 16px;
+}
+:is(#tables, .summary-tables) :is(th, td) { padding: 6px 9px; text-align: right; }
+:is(#tables, .summary-tables) th:first-child { text-align: left; }
+
+@media screen {
+  /* 导入后收起投放区域，给统计表和图表留出空间。 */
+  #source.drop-area:has(+ [hidden]) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    margin: 18px;
+    padding: clamp(24px, 6vw, 58px) 16px;
+    border: 1px dashed var(--fg-3);
+    border-radius: 9px;
+    background: var(--bg-2);
+  }
+  #source.drop-area:has(+ [hidden]) .heading { display: contents; }
+  #source.drop-area:has(+ [hidden]) h2 { font-size: 20px; }
+  #source.drop-area:has(+ [hidden]) .hint { line-height: 1.75; }
+  #source.drop-area:has(+ [hidden]) button { order: 1; margin-top: 20px; padding: 8px 20px; }
+  #source.drop-area:has(+ [hidden]) button:disabled { display: none; }
+  #source.drop-area:has(+ [hidden]) #btn-clear { margin-top: 8px; }
+  #source:not(:has(+ [hidden])) br { display: none; }
+  .source.drop-area { border: 1px dashed var(--fg-3); }
+  .source:has(time) { border: 1px solid var(--border); }
+  .drop-area.dragging {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background: var(--accent-bg) !important;
+  }
+}
+
+@media screen and (max-width: 740px) {
+  body { padding: 16px 10px; }
+  header { gap: 8px; margin-bottom: 14px; }
+  h1 { font-size: 17px; }
+  section { padding: 12px; }
+  #source.drop-area:has(+ [hidden]) { margin: 10px; }
+  #source.drop-area:has(+ [hidden]) h2 { font-size: 17px; }
+  .sources, #tables { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #tables th, #tables td { padding: 5px 4px; }
+}
+@media screen and (max-width: 560px) {
+  #source-title { flex-basis: 100%; }
+}
+@media screen and (max-width: 460px) {
+  button { padding-inline: 8px; }
+}
+@media (forced-colors: active) {
+  .drop-area.dragging { outline-color: Highlight; }
+}
+
+@page { margin: 12mm; }
+@media print {
+  :root {
+    color-scheme: light;
+    --bg: white;
+    --bg-2: white;
+    --bg-3: #e5ebf0;
+    --fg: #15191f;
+    --fg-2: #343d47;
+    --border: #bdc6d0;
+    --accent: #163d77;
+    --accent-bg: white;
+    --warn-bg: white;
+    --warn-border: #825615;
+  }
+  body:has(#btn-print:disabled), #source, button, a, #feedback, p.hint, nav { display: none; }
+  body { max-width: none; padding: 0; font-size: 10pt; }
+  header { margin-bottom: 3mm; }
+  main, section + section { border: 0; }
+  section { padding: 0; }
+  #warning, #warnings { padding: 2mm; border-left-width: 3pt; border-radius: 0; }
+  :is(#tables, .summary-tables) table, tr { break-inside: avoid; }
+  thead { border-bottom: 1pt solid var(--fg); }
+}

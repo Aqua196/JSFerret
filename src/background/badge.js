@@ -7,6 +7,11 @@ const COLOR_SECRET = '#d93025';
 const THROTTLE_MS = 300;
 const timers = new Map();
 
+export function cancelBadge(tabId) {
+  clearTimeout(timers.get(tabId));
+  timers.delete(tabId);
+}
+
 export function updateBadge(tab, settings) {
   if (timers.has(tab.tabId)) return;
   timers.set(
@@ -19,6 +24,7 @@ export function updateBadge(tab, settings) {
 }
 
 export async function applyBadge(tab, settings) {
+  cancelBadge(tab.tabId);
   let count = 0;
   let hasSecret = false;
   for (const f of tab.findings.values()) {

@@ -68,9 +68,10 @@ function makeContext(text, start, end, filters) {
  *   filters       filters.json 对象
  *   customRules   用户自定义规则（同 id 会覆盖内置规则）
  *   disabledRules 被禁用的规则 id 列表
+ *   snippets      是否生成来源片段，扩展后台关闭
  * 返回 { rules, errors, analyze(text, options) }。
  */
-export function createEngine({ rules = [], filters = {}, customRules = [], disabledRules = [] } = {}) {
+export function createEngine({ rules = [], filters = {}, customRules = [], disabledRules = [], snippets = true } = {}) {
   const compiledFilters = compileFilters(filters);
   const disabled = new Set(disabledRules);
   const { rules: compiled, errors } = compileRules([...rules, ...customRules]);
@@ -101,14 +102,20 @@ export function createEngine({ rules = [], filters = {}, customRules = [], disab
     const found = new Map();
     const jsRefs = new Set();
     let truncated = false;
-    const stats = { rulesRun: 0, literals: 0, ms: 0 };
+    const stats = { rulesRun: 0, literals: 0, ms: 0, droppedFindings: 0 };
+    let privacyLimited = false;
     const t0 = now();
 
     const add = (f, srcText, lineOf, start, end) => {
-      const source = { file, line: lineOf(start), snippet: makeSnippet(srcText, start, end) };
+      const source = { file, line: lineOf(start) };
+      if (snippets) source.snippet = makeSnippet(srcText, start, end);
       if (via) source.via = via;
       const r = mergeFindings(found, [{ ...f, key: findingKey(f.category, f.value), sources: [source] }], { maxSources: 1, maxFindings });
-      if (r.dropped) truncated = true;
+      if (r.dropped) {
+        stats.droppedFindings += r.dropped;
+        truncated = true;
+        if (r.droppedPrivate) privacyLimited = true;
+      }
     };
 
     // —— 第 1 层：规则 ——
@@ -117,6 +124,7 @@ export function createEngine({ rules = [], filters = {}, customRules = [], disab
     for (const rule of active) {
       if (now() > deadline) {
         truncated = true;
+        privacyLimited = true;
         break;
       }
       stats.rulesRun++;
@@ -125,13 +133,15 @@ export function createEngine({ rules = [], filters = {}, customRules = [], disab
       let count = 0;
       let m;
       while ((m = re.exec(norm)) !== null) {
-        if (m[0].length === 0) {
-          re.lastIndex++;
-          continue;
-        }
-        if (++count > maxMatchesPerRule) {
+        if (++count > maxMatchesPerRule || now() > deadline) {
           truncated = true;
+          if (rule.category === 'secret' || rule.category === 'pii') privacyLimited = true;
           break;
+        }
+        if (m[0].length === 0) {
+          // Unicode 模式下停在代理对中间会回退到同一位置。空匹配也占用预算。
+          re.lastIndex += re.unicode && norm.codePointAt(re.lastIndex) > 0xffff ? 2 : 1;
+          continue;
         }
         const raw = m[rule.group];
         if (!raw) continue;
@@ -177,7 +187,7 @@ export function createEngine({ rules = [], filters = {}, customRules = [], disab
     }
 
     stats.ms = now() - t0;
-    return { findings: [...found.values()], jsRefs: [...jsRefs], truncated, stats };
+    return { findings: [...found.values()], jsRefs: [...jsRefs], truncated, privacyLimited, stats };
   }
 
   return { rules: active, allRules: compiled, errors, filters: compiledFilters, analyze };

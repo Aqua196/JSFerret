@@ -8,20 +8,37 @@ export async function loadSettings() {
   return normalizeSettings(r[SETTINGS_KEY]);
 }
 
-/** 合并保存：只传要改的字段。返回保存后的完整设置。 */
-export async function saveSettings(patch) {
-  const current = await loadSettings();
-  const next = normalizeSettings({ ...current, ...patch });
-  await chrome.storage.local.set({ [SETTINGS_KEY]: next });
-  return next;
+/** 比较 loadSettings 和 onSettingsChanged 返回的规范化设置（字段顺序固定）。 */
+export function sameSettings(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** 同一扩展的所有窗口共用写锁。整页编辑时用 expected 防止旧表单恢复刚撤销的授权。 */
+export async function saveSettings(patch, { expected } = {}) {
+  return navigator.locks.request('jsferret.settings', async () => {
+    const current = await loadSettings();
+    if (expected && !sameSettings(current, expected)) {
+      const error = new Error('其他页面已更新设置，请重新载入后再保存。');
+      error.name = 'SettingsConflictError';
+      throw error;
+    }
+    const next = normalizeSettings({ ...current, ...patch });
+    await chrome.storage.local.set({ [SETTINGS_KEY]: next });
+    return next;
+  });
 }
 
 /** 监听设置变化，回调参数为 (新设置, 旧设置)。 */
 export function onSettingsChanged(callback) {
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes[SETTINGS_KEY]) return;
-    callback(normalizeSettings(changes[SETTINGS_KEY].newValue), normalizeSettings(changes[SETTINGS_KEY].oldValue));
-  });
+  const listener = (changes) => {
+    const change = changes[SETTINGS_KEY];
+    if (!change) return;
+    const next = normalizeSettings(change.newValue);
+    const previous = normalizeSettings(change.oldValue);
+    if (!sameSettings(next, previous)) callback(next, previous);
+  };
+  chrome.storage.local.onChanged.addListener(listener);
+  return () => chrome.storage.local.onChanged.removeListener(listener);
 }
 
 /** 读取某个标签页的结果快照（popup 用）。 */
@@ -29,14 +46,4 @@ export async function loadTabSnapshot(tabId) {
   const key = tabKey(tabId);
   const r = await chrome.storage.session.get(key);
   return r[key] || null;
-}
-
-/** 监听某个标签页结果的变化（popup 用）。返回取消监听的函数。 */
-export function onTabSnapshotChanged(tabId, callback) {
-  const key = tabKey(tabId);
-  const listener = (changes, area) => {
-    if (area === 'session' && changes[key]) callback(changes[key].newValue || null);
-  };
-  chrome.storage.onChanged.addListener(listener);
-  return () => chrome.storage.onChanged.removeListener(listener);
 }
