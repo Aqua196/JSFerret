@@ -60,6 +60,19 @@ test('趋势 CSV 保留时间顺序、同一时刻的重复项与完整数值列
   assert.equal(item['丢弃发现'], '3');
 });
 
+test('隐藏时间的对比和全量 CSV 只保留序号或 A/B，不读取时间，不改变输入次序', () => {
+  const copy = { ...a, get exportedAt() { throw new Error('禁止读取时间'); } };
+  const hidden = { hideTime: true };
+  const comparison = rows(exportComparisonCSV(b, copy, hidden));
+  const expected = rows(exportComparisonCSV(b, a));
+  expected.splice(1, 1);
+  assert.deepEqual(comparison, expected);
+  const collection = rows(exportTrendsCSV([b, copy, b], hidden));
+  assert.deepEqual(collection.map(([identifier]) => identifier), ['区间序号', '1', '2', '3']);
+  assert.deepEqual(collection.map((row) => row.slice(1)), rows(exportTrendsCSV([b, a, b])).map((row) => row.slice(1)));
+  assert.doesNotMatch([...comparison, ...collection].flat().join(','), /时间|UTC|2026/);
+});
+
 test('当前指标 CSV 从区间首份重新编号，不读取导出时间，文件状态可单独辨认', () => {
   const copy = { ...a, get exportedAt() { throw new Error('时间不属于当前指标导出'); } };
   assert.deepEqual(rows(exportTrendMetricCSV([copy, b, b], 'files.ok')), [

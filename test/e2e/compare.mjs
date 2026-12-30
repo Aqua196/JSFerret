@@ -170,9 +170,38 @@ export async function checkComparison({ context, popup, original, report, shots,
     await page.locator('.source time:visible').count() === 2 &&
     (await page.innerText('#meta-a')).includes('第 2 / 3 份') && (await page.innerText('#meta-b')).includes('第 1 / 3 份'));
   await page.emulateMedia({ media: 'screen' });
+  const hideTime = page.getByRole('checkbox', { name: '隐藏导出时间' });
+  await hideTime.press('Space');
+  const sources = page.locator('.sources');
+  check('摘要对比：隐藏导出时间后页面、选项和辅助文字仅保留编号及统计',
+    await hideTime.isChecked() && await page.isDisabled('#btn-collection') && await page.isHidden('#btn-collection') &&
+    !await page.locator('time, [datetime]').count() && !/2026[-/]|UTC/.test(await sources.ariaSnapshot()) &&
+    (await sources.locator('option').allTextContents()).every((text) => /^第 [123] \/ 3 份$/.test(text)) &&
+    await page.textContent('#error-pair') === pairError && await filter.isChecked() && Number(await value()) === -delta &&
+    await page.evaluate(() => document.activeElement.id === 'hide-time' && document.documentElement.scrollWidth <= innerWidth));
+  const [privateCsv] = await Promise.all([page.waitForEvent('download'), page.click('#btn-csv')]);
+  const withoutTime = await readFile(await privateCsv.path(), 'utf8');
+  check('摘要对比：隐藏时间的 CSV 只省去导出时间行，保留完整指标',
+    withoutTime === contents.split('\r\n').filter((row) => !row.startsWith('摘要,导出时间')).join('\r\n') &&
+    !withoutTime.includes('UTC') && !withoutTime.includes(first.exportedAt) && protectedText(withoutTime));
+  await page.selectOption('#collection-a', '2');
+  await page.click('#btn-swap');
+  await page.emulateMedia({ media: 'print' });
+  const privatePrint = await page.innerText('body');
+  check('摘要对比：隐藏时间后可改选和交换，打印保留对应编号和筛选',
+    !/2026[-/]|UTC|隐藏导出时间/.test(privatePrint) && (await page.innerText('#meta-a')).includes('第 1 / 3 份') &&
+    (await page.innerText('#meta-b')).includes('第 3 / 3 份') && Number(await value()) === delta &&
+    await page.locator('#tables tbody tr:visible').count() === changed);
+  await page.emulateMedia({ media: 'screen' });
   await page.setInputFiles('#file-b', file(original));
+  await page.waitForSelector('#comparison');
+  check('摘要对比：替换文件后仍隐藏时间并禁用合集保存',
+    await hideTime.isChecked() && !await page.locator('time').count() && await page.isDisabled('#btn-collection'));
+  await hideTime.uncheck();
   await page.waitForSelector('#meta-b time');
-  check('摘要对比：更换文件时恢复全部指标', !await filter.isChecked() && await metrics.count() === total);
+  check('摘要对比：恢复显示后取回原始时间，更换文件时恢复全部指标',
+    await selected('a') === first.exportedAt && await selected('b') === JSON.parse(original).exportedAt &&
+    await page.isEnabled('#btn-collection') && !await filter.isChecked() && await metrics.count() === total);
   await page.setInputFiles('#file-a', file(collection));
   await page.waitForSelector('#collection-a');
   check('摘要合集：替换单侧后保留另一侧已有的单份摘要',
@@ -187,10 +216,11 @@ export async function checkComparison({ context, popup, original, report, shots,
     (await page.locator('#tables .delta').allTextContents()).every((text) => text === '—') &&
     (await page.textContent('#change-summary')).includes('0 项有变化，3 项无法比较') &&
     (await page.textContent('#warnings')).includes('旧版报告缺少部分统计'));
+  await hideTime.check();
   await page.click('#btn-clear');
   check('摘要合集：清空时移除所有选项和时间并禁用导出',
     !await page.locator('option, time').count() && await page.isDisabled('#btn-csv') && await page.isDisabled('#btn-print') &&
-    !await page.isChecked('#changes-only') && !await page.textContent('#change-summary'));
+    !await hideTime.isChecked() && !await page.isChecked('#changes-only') && !await page.textContent('#change-summary'));
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.press('#pick-pair', 'Enter')]);
   await chooser.setFiles(pair);
   await page.waitForSelector('#comparison');

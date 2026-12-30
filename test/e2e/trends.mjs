@@ -41,6 +41,74 @@ function sample(count, day, millis = 0) {
   return file(JSON.stringify(summary));
 }
 
+async function checkHiddenTime(page, importFiles, check, shots) {
+  const toggle = page.getByRole('checkbox', { name: '隐藏导出时间' });
+  const main = page.locator('main');
+  const noTime = async () => {
+    const markup = await main.evaluate((element) => element.outerHTML);
+    return !/<time\b|datetime=|2026[-/]|UTC|\d{2}:\d{2}:\d{2}/.test(markup + await main.ariaSnapshot());
+  };
+  const ordinals = async () => (await page.locator('#points th').allTextContents()).join();
+  const values = async () => (await page.locator('#points .value').allTextContents()).join();
+  const images = () => page.locator('#timeline canvas').evaluateAll((charts) => charts.map((chart) => chart.toDataURL()));
+  const batch = [sample(9, 0), sample(4, 0), sample(11, 0, 10), sample(1, 0, 910)];
+  await toggle.press('Space');
+  check('隐藏时间：导入前可用键盘开启并主动清空', await toggle.isChecked() && await page.isEnabled('#btn-clear'));
+  await importFiles([batch[0]]);
+  check('隐藏时间：单份摘要只显示序号，移除按钮读屏文本省略时间',
+    await noTime() && await ordinals() === '第 1 份' && await page.isDisabled('#btn-print') &&
+    await page.getByRole('button', { name: '移除第 1 份摘要', exact: true }).isVisible());
+  await importFiles(batch.slice(1).reverse());
+  check('隐藏时间：追加仍按原时间稳定排序，暂停合集与对比，两个 CSV 都可下载',
+    await noTime() && await values() === '9,4,11,1' && await page.isDisabled('#btn-collection') &&
+    await page.isHidden('#btn-compare') && await page.isEnabled('#btn-metric-csv') && await page.isEnabled('#btn-csv') &&
+    (await page.textContent('#btn-csv')).includes('无时间'));
+  const charts = await images();
+  await page.press('#btn-range', 'Enter');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('2');
+  check('隐藏时间：可按数字选择起点，表格、图表和控件采用原序号',
+    await ordinals() === '第 2 份,第 3 份,第 4 份' && await noTime() &&
+    await page.getByRole('img', { name: /按摘要序号排列，第 2 至 4 份/ }).isVisible() &&
+    (await page.innerText('#range-note')).includes('CSV 从 1 开始编号'));
+  const csv = (await downloadText(page, '#btn-csv')).trim().split('\r\n');
+  const metric = (await downloadText(page, '#btn-metric-csv')).trim().split('\r\n');
+  check('隐藏时间：两种 CSV 均从区间序号 1 起，保留计数与相邻差值', csv.length === 4 && metric.length === 4 &&
+    csv[0].startsWith('区间序号,') && metric[0].startsWith('区间序号,') && !/2026|UTC/.test([...csv, ...metric].join()) &&
+    csv.slice(1).every((row, index) => row.startsWith(index + 1 + ',') && metric[index + 1].startsWith(row.split(',').slice(0, 4).join(',') + ',')) &&
+    metric.slice(1).map((row) => row.split(',').at(-1)).join() === ',7,-10');
+  await page.locator('#points button').first().press('Enter');
+  check('隐藏时间：移除后仍隐藏原时间与所有范围选项中的时间', await toggle.isChecked() && await noTime());
+  await page.keyboard.press('Control+z');
+  check('隐藏时间：撤销恢复选区、焦点和序号', await toggle.isChecked() && await noTime() &&
+    await page.inputValue('#range-start') === '2' && await values() === '4,11,1' &&
+    await page.locator('#points button').first().evaluate((button) => button === document.activeElement));
+  await captureTimeline(page, path.join(shots, 'trends-hidden-time.png'));
+  const pdf = await page.pdf({ format: 'A4' });
+  await page.emulateMedia({ media: 'print' });
+  check('隐藏时间：PDF 使用序号图，打印内容只显示区间内的原序号',
+    await noTime() && pdf.includes('/Width 2100') && await page.isHidden('.time-privacy') &&
+    await page.getByRole('img', { name: /按摘要序号排列，第 2 至 4 份/ }).isVisible() &&
+    (await page.innerText('#results')).includes('摘要序号') && await ordinals() === '第 2 份,第 3 份,第 4 份');
+  await page.emulateMedia({ media: null });
+  await toggle.press('Space');
+  check('隐藏时间：恢复时间不重置范围，重新开放对比与合集',
+    await page.locator('#points time[datetime]').count() === 3 && await page.inputValue('#range-start') === '2' &&
+    await page.isEnabled('#btn-collection') && await page.isVisible('#btn-compare') &&
+    (await downloadText(page, '#btn-csv')).includes('2026-05-01T06:30:00.910Z'));
+  await toggle.press('Space');
+  check('隐藏时间：已有选区切换后清除时间节点和读屏字段', await noTime() && await values() === '4,11,1');
+  await page.click('#btn-clear');
+  check('隐藏时间：清空后恢复默认显示并擦除画布', !await toggle.isChecked() &&
+    await page.locator('canvas').evaluateAll((items) => items.every((canvas) => canvas.width === 0)));
+  await toggle.press('Space');
+  await importFiles([sample(9, 0), sample(4, 0, 100), sample(11, 0, 200), sample(1, 0, 300)]);
+  const spaced = await images();
+  check('隐藏时间：相同计数、不同时间间隔生成相同的屏幕图和打印图',
+    spaced.length === 2 && spaced.every((image, index) => image.length > 1000 && image === charts[index]));
+  await page.click('#btn-clear');
+}
+
 export async function checkTrends({ context, extension, shots, check, protectedText }) {
   const page = await context.newPage();
   const requests = [];
@@ -411,6 +479,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.click('#btn-clear');
     check('摘要趋势：清空后移除记录并归还焦点', !await rows.count() && await page.isEnabled('#btn-pick') &&
       await page.evaluate(() => document.activeElement.id === 'btn-pick'));
+    await checkHiddenTime(page, importFiles, check, shots);
 
     // 阻塞第一份的读取，确认用户清空后，迟到的整批结果不会重新显示。
     await page.evaluate(() => {
@@ -429,10 +498,12 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await importFiles([batch[5]]);
     await rows.last().getByRole('button').press('Enter');
     await expandMetrics.press('Enter');
+    await page.check('#hide-time');
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
     await page.press('#btn-pick', 'Control+z');
     check('摘要趋势：离开清空、处理全程无网络访问，页面和日志省略文件名与来源',
-      !await rows.count() && await undo.isHidden() && await metricsCleared() && await page.isHidden('#timeline') && !requests.length && !logs.length &&
+      !await page.isChecked('#hide-time') && !await rows.count() && await undo.isHidden() && await metricsCleared() &&
+      await page.isHidden('#timeline') && !requests.length && !logs.length &&
       protectedText(await page.content() + page.url()) && await page.getAttribute('#btn-sessions', 'href') === '../sessions/sessions.html');
   } finally {
     await page.close();

@@ -24,13 +24,17 @@
         <button id="btn-clear" type="button" disabled>清空</button>
         <div class="heading" id="exports" role="group" aria-label="导出所选范围" hidden>
           <button id="btn-metric-csv" type="button" aria-describedby="metric-title" disabled>当前指标 CSV<span>（无时间）</span></button>
-          <button id="btn-csv" type="button" disabled>全指标 CSV<span>（含 UTC 时间）</span></button>
+          <button id="btn-csv" type="button" disabled>全指标 CSV<span id="csv-time">（含 UTC 时间）</span></button>
           <button id="btn-collection" type="button" disabled>下载合集 JSON</button>
           <button id="btn-print" type="button" aria-describedby="print-hint" disabled>打印 / 保存 PDF</button>
         </div>
       </div>
       <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
       <p id="hint" class="hint"><span>拖入 JSFerret 摘要或合集 JSON，可分批追加，满 2 份可查看趋势。</span><br>按导出时间排序，最多 30 份，每个文件最多 32 KiB。离开本页时清空。</p>
+      <div class="time-privacy">
+        <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
+        <span id="time-hint">页面、打印和 CSV 使用序号。恢复显示后可下载 JSON 或对比首尾。</span>
+      </div>
       <p id="feedback" role="status"></p>
       <p id="error" role="alert"></p>
     </section>
@@ -57,7 +61,7 @@
       <table id="results" aria-labelledby="timeline-title">
         <thead>
           <tr>
-            <th scope="col" aria-sort="ascending">导出时间</th>
+            <th id="record-title" scope="col" aria-sort="ascending">导出时间</th>
             <th scope="col">最低置信度</th>
             <th scope="col">报告状态</th>
             <th scope="col" id="metric-title"></th>

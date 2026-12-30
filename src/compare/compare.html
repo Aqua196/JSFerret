@@ -26,6 +26,10 @@
           <button type="button" id="btn-print" class="primary" aria-describedby="print-hint" disabled>打印 / 保存 PDF</button>
         </div>
       </div>
+      <div class="time-privacy">
+        <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
+        <span id="time-hint">页面、打印和 CSV 省略时间。<span class="extension-only">会话选择器同时隐藏来源。</span>恢复显示后可保存合集。清空或离开后重置。</span>
+      </div>
       <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
       <div id="pair" class="drop-area">
         <input id="file-pair" type="file" accept=".json,application/json" autocomplete="off" multiple hidden>

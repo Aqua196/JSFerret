@@ -79,7 +79,8 @@ export async function checkLiveComparison({ context, popup, original, report, sh
   // 在独立的对比页中控制响应顺序，无需改变其他标签页的会话或设置。
   await page.evaluate(({ types, report }) => {
     const sample = { tabId: 42, documentId: 'private-query-marker', reportId: 'private-query-marker',
-      origin: 'https://' + 'a'.repeat(60) + '.invalid/path?private-query-marker', findings: 12, files: 4 };
+      origin: 'https://' + 'a'.repeat(60) + '.invalid/path?private-query-marker', findings: 12, files: 4,
+      updatedAt: Date.UTC(2022, 11, 21, 8, 9, 10) };
     const sessions = [sample, { ...sample, origin: '', storageError: true }, { ...sample, cleanupFailed: true },
       { ...sample, expiresAt: Date.now() - 10 }];
     const send = ({ type }) => {
@@ -105,6 +106,15 @@ export async function checkLiveComparison({ context, popup, original, report, sh
     protectedText(await page.content()) && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       [...document.querySelectorAll('#session-picker, #picker-list, .candidate')].every((el) => el.scrollWidth <= el.clientWidth)));
   await page.screenshot({ path: path.join(shots, 'compare-picker.png') });
+  await page.keyboard.press('Escape');
+  await page.check('#hide-time');
+  await page.press('#session-a', 'Enter');
+  await candidates.first().waitFor();
+  const picker = page.locator('#session-picker');
+  check('会话对比：隐藏导出时间时选择器保留编号和计数，省去来源和更新时间',
+    (await candidates.first().innerText()).includes('标签页 42') && (await candidates.first().innerText()).includes('12 条发现') &&
+    !/2022|\.invalid|localhost/.test(await picker.ariaSnapshot()) && !/2022|\.invalid|localhost/.test(await page.content()) &&
+    !await page.locator('time').count() && protectedText(await page.content()));
   await candidates.click();
   await page.waitForSelector('#error-a:not(:empty)');
   check('会话对比：拒绝完整报告并清除旧对比内容', await anonymous() && await page.isDisabled('#btn-print') &&

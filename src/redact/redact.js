@@ -15,6 +15,7 @@ const $ = (id) => page.querySelector('#' + id);
 const input = $('file');
 const preview = $('summary');
 const printAll = $('print-all');
+const hideTime = $('hide-time');
 const restore = $('btn-restore');
 let worker = null;
 let reader = null;
@@ -39,10 +40,10 @@ function summaryContent(summary) {
   const flags = [`最低置信度为${CONFIDENCE_TEXT[summary.minConfidence]}`];
   if (summary.frozen) flags.push('只读');
   if (summary.slim) flags.push('已精简');
-  const meta = [
-    h('span', {}, '原导出时间 ', h('time', { datetime: summary.exportedAt }, formatReportTime(summary.exportedAt))),
-    h('span', {}, flags.join(' · ')),
-  ];
+  const meta = [h('span', {}, flags.join(' · '))];
+  if (!hideTime.checked) {
+    meta.unshift(h('span', {}, '原导出时间 ', h('time', { datetime: summary.exportedAt }, formatReportTime(summary.exportedAt))));
+  }
   const completeness = summaryCompleteness(summary);
   let warning = '';
   if (summary.version === 0) {
@@ -67,6 +68,7 @@ function renderSummary() {
   const summary = summaries[preview.selectedIndex];
   if (!summary) return;
   const { meta, warning, tables } = summaryContent(summary);
+  if (hideTime.checked) meta.unshift(h('span', {}, `第 ${preview.selectedIndex + 1} / ${summaries.length} 份`));
   $('meta').replaceChildren(...meta);
   $('warning').textContent = warning;
   $('warning').hidden = !warning;
@@ -90,15 +92,24 @@ function renderPrintBatch() {
   }
 }
 
+function renderPreview(selectedIndex) {
+  const hidden = hideTime.checked;
+  preview.replaceChildren(...summaries.map((item, i) =>
+    h('option', { value: i }, hidden ? `第 ${i + 1} / ${summaries.length} 份` : `${i + 1} · ${formatReportTime(item.exportedAt)}`)));
+  preview.selectedIndex = selectedIndex;
+  $('btn-download').disabled = hidden;
+  $('btn-collection').disabled = hidden;
+  $('next').hidden = hidden;
+  renderSummary();
+  renderPrintBatch();
+}
+
 function showResults(results, selectedIndex) {
   previous = null;
   restore.hidden = true;
   restore.textContent = '';
   summaries = results;
   const batch = summaries.length > 1;
-  preview.replaceChildren(...summaries.map((item, i) =>
-    h('option', { value: i }, `${i + 1} · ${formatReportTime(item.exportedAt)}`)));
-  preview.selectedIndex = selectedIndex;
   $('preview').hidden = !batch;
   $('btn-trends').hidden = !batch;
   $('btn-pick').textContent = '更换报告';
@@ -108,11 +119,10 @@ function showResults(results, selectedIndex) {
   $('btn-collection').hidden = !batch;
   $('btn-download').classList.toggle('primary', !batch);
   $('btn-download').textContent = batch ? '下载本份 JSON' : '下载摘要 JSON';
-  $('btn-download').disabled = false;
   $('btn-csv').disabled = false;
   $('btn-csv').textContent = batch ? '下载全部 CSV' : '下载 CSV';
   $('btn-print').disabled = false;
-  renderSummary();
+  renderPreview(selectedIndex);
   $('result').hidden = false;
 }
 
@@ -123,10 +133,19 @@ function stopWorker() {
   worker = null;
 }
 
-export function clear() {
-  stopWorker();
+function cancelTransfer() {
   resultScope.abort();
   resultScope = new AbortController();
+}
+
+export function clear() {
+  hideTime.checked = false;
+  resetPreview();
+}
+
+function resetPreview() {
+  stopWorker();
+  cancelTransfer();
   summaries = [];
   previous = null;
   restore.hidden = true;
@@ -136,6 +155,7 @@ export function clear() {
   preview.replaceChildren();
   $('preview').hidden = true;
   $('btn-collection').hidden = true;
+  $('btn-collection').disabled = true;
   $('btn-trends').hidden = true;
   input.value = '';
   $('append-files').value = '';
@@ -154,7 +174,7 @@ export function clear() {
   $('btn-download').classList.add('primary');
   $('btn-csv').disabled = true;
   $('btn-csv').textContent = '下载 CSV';
-  $('btn-clear').disabled = true;
+  $('btn-clear').disabled = !hideTime.checked;
   $('btn-pick').textContent = '选择 JSON 文件';
   $('btn-pick').classList.add('primary');
 }
@@ -166,6 +186,7 @@ function fail(message) {
   if (previous) {
     restore.textContent = `恢复上次的 ${previous.summaries.length} 份摘要`;
     restore.hidden = false;
+    if (document.activeElement === document.body) restore.focus();
   }
 }
 
@@ -188,7 +209,7 @@ function readReports(selected, append = false) {
   const fallback = summaries.length ? { summaries, index: preview.selectedIndex } : previous;
   const results = append ? summaries.slice() : [];
   const start = results.length;
-  clear();
+  resetPreview();
   previous = fallback;
   $('btn-clear').disabled = false;
   if (!files.length || files.length + start > MAX_SUMMARIES) return fail('一次最多处理 30 份摘要。');
@@ -232,6 +253,7 @@ function readReports(selected, append = false) {
   worker = task;
   task.onmessage = ({ data }) => {
     if (worker !== task) return;
+    if (data?.error === 'processing') return fail(unavailable);
     if (data?.error === 'encoding') return fail(`第 ${index + 1} 份文件无法按 UTF-8 读取，请检查文件编码。`);
     if (data?.error === 'limit') return fail(`第 ${index + 1} 份文件包含超过 30 份摘要，请选择较小的合集。`);
     if (data?.error === 'structure') return fail(`第 ${index + 1} 份报告的 ${STRUCTURE_LIMIT_MESSAGE}`);
@@ -265,7 +287,7 @@ restore.addEventListener('click', () => {
   $('error').textContent = '';
   showResults(summaries, index);
   $('feedback').textContent = `已恢复上次的 ${summaries.length} 份摘要。`;
-  (summaries.length > 1 ? preview : $('btn-download')).focus();
+  (summaries.length > 1 ? preview : $('btn-csv')).focus();
 });
 
 // 会话管理只交接经过校验的匿名统计。原始报告仅通过文件选择器进入 Worker。
@@ -275,13 +297,18 @@ export function importSummaryText(text) {
     $('error').textContent = '会话摘要无效，请返回会话管理重新选择。';
     return;
   }
-  clear();
+  resetPreview();
   $('btn-clear').disabled = false;
   showResults(items, 0);
   $('feedback').textContent = `已按勾选顺序载入 ${items.length} 份会话摘要。时间为本次取样时间。`;
 }
 
 preview.addEventListener('change', renderSummary);
+hideTime.addEventListener('change', () => {
+  cancelTransfer();
+  if (summaries.length) renderPreview(preview.selectedIndex);
+  else $('btn-clear').disabled = !hideTime.checked && !worker && !previous && !$('error').textContent;
+});
 $('btn-clear').addEventListener('click', () => {
   clear();
   $('feedback').textContent = '已清空';
@@ -301,17 +328,20 @@ function download(filename, text, type = 'application/json') {
 }
 $('btn-download').addEventListener('click', () => {
   const summary = summaries[preview.selectedIndex];
-  if (summary) download(exportFileName('', 'summary.json'), exportSingleSummary(summary));
+  if (summary && !hideTime.checked) download(exportFileName('', 'summary.json'), exportSingleSummary(summary));
 });
 $('btn-csv').addEventListener('click', () => {
-  if (summaries.length) download('jsferret-summaries.csv', exportTrendsCSV(summaries), 'text/csv');
+  if (summaries.length) {
+    const csv = exportTrendsCSV(summaries, { hideTime: hideTime.checked });
+    download('jsferret-summaries.csv', csv, 'text/csv');
+  }
 });
 $('btn-collection').addEventListener('click', () => {
-  if (summaries.length >= 2) download('jsferret-collection.json', summaryText());
+  if (summaries.length >= 2 && !hideTime.checked) download('jsferret-collection.json', summaryText());
 });
 // 供扩展页和离线工具的显式跳转使用。仅交接通过校验的摘要。
 export function summaryText() {
-  return exportSummaryFile(summaries);
+  return hideTime.checked ? null : exportSummaryFile(summaries);
 }
 // 即使下次选取完全相同的文件，前一批的交接也已结束。
 export function summarySignal() {

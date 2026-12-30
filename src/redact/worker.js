@@ -2,7 +2,12 @@ import { MAX_REPORT_BYTES, readReportFile } from '../core/anonymize.js';
 import { exportSummaryFile } from '../core/summary.js';
 
 function readFile(bytes) {
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return { error: 'encoding' };
+  }
   const { summaries, converted, error } = readReportFile(text, bytes.byteLength);
   if (error) return { error };
   return { text: exportSummaryFile(summaries), converted };
@@ -16,7 +21,7 @@ self.onmessage = ({ data }) => {
       reply = readFile(data);
     }
   } catch {
-    reply = { error: 'encoding' };
+    reply = { error: 'processing' };
   }
   self.postMessage(reply);
 };

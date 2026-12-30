@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { anonymizeReport, MAX_REPORT_BYTES } from '../../src/core/anonymize.js';
 import { exportJSON } from '../../src/core/export.js';
 import { exportSummaryCollection, MAX_SUMMARIES, parseSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
-import { exportTrendsCSV } from '../../src/shared/report-csv.js';
+import { exportComparisonCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
 
 const cli = fileURLToPath(new URL('../../tools/anonymize.mjs', import.meta.url));
 const marker = 'private-cli-marker';
@@ -140,9 +140,81 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.equal(help.status, 0);
   assert.equal(help.stderr, '');
   assert.match(help.stdout, /--collection/);
+  assert.match(help.stdout, /--compare.*2 份.*B−A/);
+  assert.match(help.stdout, /--hide-time.*序号/);
   assert.match(help.stdout, /32 KiB/);
   assert.ok(!help.stdout.includes(marker));
   checkFailure(run({ input: current }, ['--help', marker]), /用法/);
+});
+
+test('隐藏时间的 CSV 从 1 开始编号，保留混合输入的顺序和重复项', (t) => {
+  const { valid, other } = fixture(t);
+  const summary = anonymizeReport(current);
+  const earlier = anonymizeReport(old.replace(exportedAt, '2025-01-01T00:00:00.000Z'));
+  writeFileSync(other, exportSummaryCollection([earlier, summary]));
+  const options = ['--csv', '--hide-time'];
+  const single = run({ input: current }, options);
+  assert.equal(single.status, 0);
+  assert.equal(single.stdout, exportTrendsCSV([summary], { hideTime: true }));
+  const result = run({}, [...options, '--collection', valid, other]);
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, exportTrendsCSV([summary, earlier, summary], { hideTime: true }));
+  assert.ok(!result.stdout.includes(marker));
+  assert.doesNotMatch(result.stdout, /时间|UTC|2025|2026/);
+  const lines = result.stdout.slice(1, -2).split('\r\n');
+  assert.deepEqual(lines.map((line) => line.split(',')[0]), ['区间序号', '1', '2', '3']);
+});
+
+test('对比 CSV 以输入顺序指定 A/B，支持标准输入合集、混合文件和隐藏时间', (t) => {
+  const { valid, other } = fixture(t);
+  const a = anonymizeReport(current);
+  const legacy = anonymizeReport(old);
+  const b = {
+    ...legacy, exportedAt: '2025-01-01T00:00:00.000Z',
+    counts: { ...legacy.counts, api: 4 }, confidence: { ...legacy.confidence, high: 4 },
+  };
+  const input = exportSummaryCollection([a, b]);
+  const result = run({ input }, ['--compare']);
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, exportComparisonCSV(a, b));
+  assert.ok(result.stdout.includes('摘要,导出时间（UTC）,' + a.exportedAt + ',' + b.exportedAt + ',\r\n'));
+  assert.match(result.stdout, /发现类别,合计,1,4,3\r\n/);
+  assert.match(result.stdout, /截断与丢弃,截断文件,0,,\r\n/);
+  writeFileSync(other, JSON.stringify(b));
+  const hidden = run({}, ['--compare', '--hide-time', '--collection', other, valid]);
+  assert.equal(hidden.status, 0);
+  assert.equal(hidden.stderr, '');
+  assert.equal(hidden.stdout, exportComparisonCSV(b, a, { hideTime: true }));
+  assert.ok(!hidden.stdout.includes(marker));
+  assert.doesNotMatch(hidden.stdout, /时间|UTC|2025|2026/);
+  assert.match(hidden.stdout, /发现类别,合计,4,1,-3\r\n/);
+  const same = run({}, ['--hide-time', '--compare', '--collection', valid, valid]);
+  assert.equal(same.stdout, exportComparisonCSV(a, a, { hideTime: true }));
+});
+
+test('对比须展开为两份，数量不符或输入出错时不写表头和部分结果', (t) => {
+  const { valid, other } = fixture(t);
+  const summary = anonymizeReport(current);
+  checkFailure(run({ input: current }, ['--compare']), /恰好 2 份.*共 1 份/);
+  const input = exportSummaryCollection([summary, summary, summary]);
+  checkFailure(run({ input }, ['--compare', '--hide-time']), /恰好 2 份.*共 3 份/);
+  writeFileSync(other, exportSummaryCollection([summary, summary]));
+  const args = ['--compare', '--collection', other, valid];
+  checkFailure(run({}, args), /恰好 2 份.*共 3 份/);
+  writeFileSync(valid, marker);
+  checkFailure(run({}, args), /^第 2 份报告：请输入一份/);
+});
+
+test('隐藏时间仅允许 CSV 输出，对比和趋势选项互斥且不可重复', (t) => {
+  const { valid } = fixture(t);
+  const message = /--hide-time.*--csv.*--compare.*JSON/;
+  checkFailure(run({ input: current }, ['--hide-time']), message);
+  checkFailure(run({}, ['--hide-time', '--collection', valid, valid]), message);
+  for (const args of [['--csv', '--compare'], ['--compare', '--compare'], ['--csv', '--hide-time', '--hide-time']]) {
+    checkFailure(run({ input: current }, args), /用法/);
+  }
 });
 
 test('混合报告、无版本号摘要和合集依次展开，命令行与页面的 CSV 一致', (t) => {

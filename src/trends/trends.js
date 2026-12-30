@@ -12,6 +12,7 @@ import { createTrendChart } from './chart.js';
 const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
 const input = $('files');
+const hideTime = $('hide-time');
 const metric = $('metric');
 const metricOverview = $('metric-overview');
 const metricList = $('metric-list');
@@ -103,12 +104,14 @@ function overview(trend, label) {
 }
 
 function row({ summary, value, delta }, index, peak) {
-  const time = formatReportTime(summary.exportedAt);
-  const sameTime = [summaries[index - 1], summaries[index + 1]].some((item) => item?.exportedAt === summary.exportedAt);
+  const ordinal = `第 ${index + 1} 份`;
+  const time = hideTime.checked ? '' : formatReportTime(summary.exportedAt);
+  const sameTime = !hideTime.checked &&
+    [summaries[index - 1], summaries[index + 1]].some((item) => item?.exportedAt === summary.exportedAt);
   return h('tr', {},
     h('th', { scope: 'row' },
       sameTime && h('span', { class: 'ordinal' }, `${index + 1} · `),
-      h('time', { datetime: summary.exportedAt }, time)),
+      hideTime.checked ? ordinal : h('time', { datetime: summary.exportedAt }, time)),
     h('td', { class: 'threshold' }, CONFIDENCE_TEXT[summary.minConfidence]),
     h('td', { class: 'state' }, reportStatus(summary)),
     h('td', { class: 'quantity' }, h('div', { class: 'measure' },
@@ -117,7 +120,7 @@ function row({ summary, value, delta }, index, peak) {
     )),
     h('td', { class: 'delta' }, change(delta)),
     h('td', { class: 'action' }, h('button', {
-      type: 'button', 'aria-label': `移除第 ${index + 1} 份摘要，${time}`,
+      type: 'button', 'aria-label': `移除${ordinal}摘要` + (time ? '，' + time : ''),
       onclick(event) {
         if (event.detail <= 1) remove(index);
       },
@@ -130,17 +133,21 @@ function showRangePanel(open) {
   rangeButton.setAttribute('aria-expanded', String(open));
 }
 
-function resetRange() {
+function resetRange(start = 0, end = summaries.length - 1) {
   const available = summaries.length >= 3;
   rangeButton.hidden = !available;
   if (!available) showRangePanel(false);
   for (const select of [rangeStart, rangeEnd]) {
     select.replaceChildren();
     if (!available) continue;
-    select.append(...summaries.map((summary, index) =>
-      h('option', { value: index + 1 }, `${index + 1} · ${formatReportTime(summary.exportedAt)}`)));
+    select.append(...summaries.map((summary, index) => {
+      // 序号放在开头，便于键盘输入数字定位。
+      const label = hideTime.checked ? `${index + 1} / ${summaries.length}` : `${index + 1} · ${formatReportTime(summary.exportedAt)}`;
+      return h('option', { value: index + 1 }, label);
+    }));
   }
-  rangeEnd.selectedIndex = rangeEnd.options.length - 1;
+  rangeStart.selectedIndex = start;
+  rangeEnd.selectedIndex = end;
 }
 
 function selectedSummaries() {
@@ -149,7 +156,7 @@ function selectedSummaries() {
 }
 
 export function summaryText() {
-  return pending ? null : exportSummaryCollection(selectedSummaries());
+  return pending || hideTime.checked ? null : exportSummaryCollection(selectedSummaries());
 }
 
 export function summarySignal() {
@@ -159,23 +166,23 @@ export function summarySignal() {
 function controls(selected = selectedSummaries()) {
   pick.disabled = !!pending || summaries.length === MAX_TREND_SUMMARIES;
   pick.textContent = summaries.length ? '追加摘要' : '导入摘要';
-  $('btn-clear').disabled = !pending && !summaries.length && !removed && !$('error').textContent;
+  $('btn-clear').disabled = !pending && !summaries.length && !removed && !hideTime.checked && !$('error').textContent;
   $('undo-removal').hidden = !removed;
   $('removed-summary').textContent = removed ? `已移除第 ${removed.index + 1} 份摘要` : '';
   $('btn-undo').disabled = !!pending || !removed;
   const disabled = !!pending || selected.length < 2;
-  $('btn-compare').hidden = disabled;
+  $('btn-compare').hidden = disabled || hideTime.checked;
   $('exports').hidden = selected.length < 2;
   $('btn-csv').disabled = disabled;
   $('btn-metric-csv').disabled = disabled;
-  $('btn-collection').disabled = disabled;
+  $('btn-collection').disabled = disabled || hideTime.checked;
   $('btn-print').disabled = disabled;
   $('timeline').inert = !!pending;
 }
 
 function render() {
   rangeScope.abort();
-  rangeScope = new AbortController();
+  if (!hideTime.checked) rangeScope = new AbortController();
   const selected = selectedSummaries();
   controls(selected);
   const filtered = selected.length < summaries.length;
@@ -183,11 +190,17 @@ function render() {
   for (const option of rangeEnd.options) option.disabled = option.index <= rangeStart.selectedIndex;
   $('btn-range-clear').disabled = !filtered;
   rangeButton.classList.toggle('filtered', filtered);
-  const rangeNote = filtered
+  let rangeNote = filtered
     ? `共 ${summaries.length} 份摘要，下载和打印仅包含第 ${rangeStart.value} 至 ${rangeEnd.value} 份。` : '';
+  if (filtered && hideTime.checked) rangeNote += 'CSV 从 1 开始编号。';
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
   $('timeline').hidden = !summaries.length;
-  $('timeline-title').textContent = `时间线（${selected.length} 份）`;
+  $('source-title').textContent = hideTime.checked ? '按序号查看统计变化' : '按时间查看统计变化';
+  $('csv-time').textContent = hideTime.checked ? '（无时间）' : '（含 UTC 时间）';
+  rangeButton.textContent = hideTime.checked ? '摘要范围' : '时间范围';
+  rangePanel.setAttribute('aria-label', rangeButton.textContent);
+  $('record-title').textContent = hideTime.checked ? '摘要序号' : '导出时间';
+  $('timeline-title').textContent = `${hideTime.checked ? '摘要序列' : '时间线'}（${selected.length} 份）`;
   renderMetricList(selected);
   renderMetric(selected);
 }
@@ -215,7 +228,7 @@ function renderMetric(selected) {
   $('points').classList.toggle('wide-values', digits > 6);
   const offset = Math.max(0, rangeStart.selectedIndex);
   $('points').replaceChildren(...trend.points.map((point, index) => row(point, offset + index, trend.peak)));
-  plotTrend(trend, label);
+  plotTrend(trend, label, hideTime.checked ? offset + 1 : null);
 }
 
 export function clear() {
@@ -223,6 +236,7 @@ export function clear() {
   removed = null;
   summaries = [];
   input.value = '';
+  hideTime.checked = false;
   metric.selectedIndex = 0;
   $('error').textContent = '';
   $('feedback').textContent = '';
@@ -253,9 +267,7 @@ function undoRemoval() {
   const { index, summary, start, end, expanded } = removed;
   removed = null;
   summaries.splice(index, 0, summary);
-  resetRange();
-  rangeStart.selectedIndex = start;
-  rangeEnd.selectedIndex = end;
+  resetRange(start, end);
   showRangePanel(expanded);
   $('error').textContent = '';
   $('feedback').textContent = `已恢复第 ${index + 1} 份摘要。` + (summaries.length === 1 ? addOneMore : '');
@@ -309,6 +321,10 @@ function applyImport(result) {
 }
 
 bindFileInput(input, pick, importFiles);
+hideTime.addEventListener('change', () => {
+  resetRange(rangeStart.selectedIndex, rangeEnd.selectedIndex);
+  render();
+});
 $('btn-undo').addEventListener('click', undoRemoval);
 page.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && event.repeat && event.target.closest('#points button, #btn-undo')) {
@@ -354,7 +370,7 @@ function download(filename, type, serialize) {
   const selected = selectedSummaries();
   if (pending || selected.length < 2) return;
   try {
-    const text = serialize(selected, metric.value);
+    const text = serialize(selected);
     if (!text) throw new Error();
     downloadText(filename, text, type);
     $('error').textContent = '';
@@ -362,9 +378,15 @@ function download(filename, type, serialize) {
     $('error').textContent = '下载失败，请重试。';
   }
 }
-$('btn-collection').addEventListener('click', () => download('jsferret-collection.json', 'application/json', exportSummaryCollection));
-$('btn-csv').addEventListener('click', () => download('jsferret-trends.csv', 'text/csv', exportTrendsCSV));
-$('btn-metric-csv').addEventListener('click', () => download('jsferret-trend-metric.csv', 'text/csv', exportTrendMetricCSV));
+$('btn-collection').addEventListener('click', () => {
+  if (!hideTime.checked) download('jsferret-collection.json', 'application/json', exportSummaryCollection);
+});
+$('btn-csv').addEventListener('click', () => {
+  download('jsferret-trends.csv', 'text/csv', (selected) => exportTrendsCSV(selected, { hideTime: hideTime.checked }));
+});
+$('btn-metric-csv').addEventListener('click', () => {
+  download('jsferret-trend-metric.csv', 'text/csv', (selected) => exportTrendMetricCSV(selected, metric.value));
+});
 $('btn-print').addEventListener('click', () => {
   if (!$('btn-print').disabled) window.print();
 });

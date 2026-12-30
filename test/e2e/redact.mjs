@@ -76,15 +76,34 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       await page.inputValue('#summary') === '1' && await page.getAttribute('#meta time', 'datetime') === later.exportedAt &&
       !await page.inputValue('#append-files') && !await page.isVisible('#btn-restore'));
     await page.check('#print-all');
+    await page.press('#hide-time', 'Space');
+    check('报告预览：切换隐藏时间同步清除选择器、元数据和批量打印中的时间',
+      await page.isDisabled('#btn-download') && await page.isDisabled('#btn-collection') &&
+      await page.isHidden('#btn-compare') && await page.isHidden('#btn-trends') &&
+      await page.isEnabled('#btn-csv') && await page.isChecked('#print-all') &&
+      !await page.locator('time, [datetime]').count() && !(await page.content()).includes('2030') &&
+      (await page.textContent('#meta')).includes('第 2 / 3 份'));
+    await page.emulateMedia({ media: 'print' });
+    check('报告预览：隐藏时间时合并打印用序号区分各份',
+      await page.locator('#print-batch article:visible').count() === 3 &&
+      !(await page.innerText('body')).includes('UTC') && (await page.innerText('body')).includes('第 3 / 3 份'));
+    await page.emulateMedia({ media: 'screen' });
     await page.setInputFiles('#append-files', [file(report), file(marker)]);
     await page.waitForSelector('#btn-restore');
     check('报告预览：追加无效文件时清空打印与下载，允许恢复上一批',
       await cleared() && safe(await page.content()) && (await page.innerText('#btn-restore')).includes('3 份'));
     await load('{}');
     await page.press('#btn-restore', 'Enter');
+    const restoredFocus = await page.evaluate(() => document.activeElement.id === 'summary');
+    const [hidden] = await Promise.all([page.waitForEvent('download'), page.press('#btn-csv', 'Enter')]);
+    const anonymous = await readFile(await hidden.path(), 'utf8');
+    check('报告预览：误选恢复沿用隐藏时间，CSV 只写序号并保留原始计数',
+      await page.isChecked('#hide-time') && !await page.locator('time').count() &&
+      anonymous === exportTrendsCSV([saved.summary, later, saved.summary], { hideTime: true }));
+    await page.press('#hide-time', 'Space');
     check('报告预览：连续失败后仅恢复已通过校验的匿名统计，保留预览位置和键盘焦点',
       await page.locator('#summary option').count() === 3 && await page.inputValue('#summary') === '1' &&
-      await page.evaluate(() => document.activeElement.id === 'summary') && !await page.isChecked('#print-all') &&
+      restoredFocus && !await page.isChecked('#print-all') &&
       !await page.textContent('#error') && await page.isHidden('#btn-restore') &&
       (await save()).summary?.exportedAt === later.exportedAt);
     await load('{}');
@@ -290,6 +309,11 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
         original(type, callback, options);
       };
     });
+    await page.click('#btn-compare');
+    await page.check('#hide-time');
+    check('报告预览：开启隐藏导出时间时撤销待发送的匿名摘要',
+      await page.evaluate(() => window.pendingTransfer.aborted) && await page.isHidden('#btn-compare'));
+    await page.uncheck('#hide-time');
     await page.click('#btn-compare');
     await load(report);
     check('报告脱敏：重选相同报告也会立即撤销旧交接', await page.evaluate(() => window.pendingTransfer.aborted));

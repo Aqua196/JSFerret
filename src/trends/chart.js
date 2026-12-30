@@ -3,19 +3,17 @@ import { trendTimeLabels } from '../shared/report-time.js';
 
 const counts = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 });
 
-function drawTimes(ctx, points, bottom) {
+function drawLabels(ctx, points, bottom) {
   const first = points[0];
   const last = points.at(-1);
-  const duration = last.time - first.time;
-  const labels = trendTimeLabels(points.map((point) => point.time));
-  const start = labels[0];
-  const end = labels.at(-1);
+  const start = first.label;
+  const end = last.label;
   ctx.textAlign = 'center';
-  if (!duration) {
+  if (first.position === last.position) {
     ctx.fillText(start + ' · 同时导出', first.x, bottom);
     return;
   }
-  // 保留首末刻度，中间只在有空间时标注实际导出时间。
+  // 保留首末刻度，中间只在有空间时标注。
   const halfWidth = (last.x - first.x) / 2 - 4;
   ctx.textAlign = 'left';
   ctx.fillText(start, first.x, bottom, halfWidth);
@@ -27,7 +25,7 @@ function drawTimes(ctx, points, bottom) {
   const right = last.x - ctx.measureText(end).width;
   for (let i = 1; i < points.length - 1; i++) {
     const point = points[i];
-    const label = labels[i];
+    const label = point.label;
     const half = ctx.measureText(label).width / 2;
     if (used.has(label) || point.x - half < left + 20 || point.x + half > right - 20) continue;
     ctx.fillText(label, point.x, bottom);
@@ -63,13 +61,13 @@ function draw(canvas, series, peak, { width, height }, scale) {
     ctx.stroke();
   }
 
-  const start = series[0].time;
-  const duration = series.at(-1).time - start;
-  const points = series.map(({ time, value }) => ({
-    time, x: left + (right - left) * (duration ? (time - start) / duration : 0.5),
+  const start = series[0].position;
+  const span = series.at(-1).position - start;
+  const points = series.map(({ position, label, value }) => ({
+    position, label, x: left + (right - left) * (span ? (position - start) / span : 0.5),
     y: value === null ? null : y(value),
   }));
-  drawTimes(ctx, points, height - 8);
+  drawLabels(ctx, points, height - 8);
   ctx.strokeStyle = style.getPropertyValue('--accent');
   ctx.lineWidth = 2;
   ctx.lineJoin = 'round';
@@ -78,7 +76,7 @@ function draw(canvas, series, peak, { width, height }, scale) {
   points.forEach((point, index) => {
     if (point.y === null) return;
     const previous = points[index - 1];
-    if (!previous || previous.y === null || previous.time === point.time) ctx.moveTo(point.x, point.y);
+    if (!previous || previous.y === null || previous.position === point.position) ctx.moveTo(point.x, point.y);
     else ctx.lineTo(point.x, point.y);
   });
   ctx.stroke();
@@ -113,7 +111,7 @@ export function createTrendChart(table) {
   watchResolution();
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
 
-  return (trend, label) => {
+  return (trend, label, firstOrdinal = null) => {
     if (trend.points.length < 2 || !trend.knownCount) {
       series = [];
       peak = 0;
@@ -125,13 +123,21 @@ export function createTrendChart(table) {
       }
       return;
     }
-    series = trend.points.map(({ summary, value }) => ({ time: Date.parse(summary.exportedAt), value }));
+    // 隐藏时间时连点间距也按序号计算，屏幕与打印共用同一组刻度。
+    const byOrdinal = firstOrdinal !== null;
+    const positions = trend.points.map(({ summary }, index) =>
+      byOrdinal ? firstOrdinal + index : Date.parse(summary.exportedAt));
+    const labels = byOrdinal ? positions.map((n) => `第 ${n} 份`) : trendTimeLabels(positions);
+    series = trend.points.map(({ value }, index) => ({ position: positions[index], label: labels[index], value }));
     peak = trend.peak;
+    const axis = byOrdinal ? `按摘要序号排列，第 ${firstOrdinal} 至 ${positions.at(-1)} 份` : '随导出时间变化';
     for (const chart of [canvas, paper]) {
       chart.hidden = !chart.getContext('2d');
-      chart.setAttribute('aria-label', `${label}随导出时间变化，${trend.knownCount} 个已知值，最高 ${peak}。详细数据见下表。`);
+      chart.setAttribute('aria-label', `${label}${axis}，${trend.knownCount} 个已知值，最高 ${peak}。详细数据见下表。`);
     }
     canvas.classList.toggle('flat', !peak);
+    // 在打印媒体下切换模式时，屏幕图可能暂时无法重绘，先擦除原来的时间刻度。
+    if (byOrdinal && !canvas.clientWidth) canvas.width = 0;
     redraw();
     // 首次打印时浏览器可能尚未触发重排。按 A4 留边后的宽度预绘，独立于屏幕宽度、主题与缩放。
     if (!paper.hidden) draw(paper, series, peak, { width: 700, height: peak ? 150 : 46 }, 3);

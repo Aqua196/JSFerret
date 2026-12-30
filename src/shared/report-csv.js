@@ -4,7 +4,8 @@ import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from './format.js';
 
 export const LOSS_LABELS = { truncatedFiles: '截断文件', droppedFiles: '丢弃文件', droppedFindings: '丢弃发现' };
-const metadataLabels = ['导出时间（UTC）', '最低置信度', '报告状态'];
+const timestampLabel = '导出时间（UTC）';
+const metadataLabels = ['最低置信度', '报告状态'];
 const fileLabels = Object.fromEntries(SUMMARY_FILE_STATUSES.map((key) => [key, FILE_STATUS_TEXT[key]]));
 const metrics = [
   ['counts', '发现类别', { total: '发现总数', ...CATEGORY_LABELS }],
@@ -48,7 +49,7 @@ function threshold(level) {
 }
 
 function metadata(summary) {
-  return [timestamp(summary.exportedAt), threshold(summary.minConfidence), reportStatus(summary)];
+  return [threshold(summary.minConfidence), reportStatus(summary)];
 }
 
 function number(value) {
@@ -60,26 +61,29 @@ function csv(rows) {
   return '\uFEFF' + rows.map((row) => row.join(',')).join('\r\n') + '\r\n';
 }
 
-export function exportComparisonCSV(a, b) {
+export function exportComparisonCSV(a, b, { hideTime = false } = {}) {
   const left = metadata(a);
   const right = metadata(b);
   const diff = compareSummaries(a, b);
-  return csv([
-    ['分组', '指标', '基准 A', '对比 B', '差值（B−A）'],
+  const rows = [['分组', '指标', '基准 A', '对比 B', '差值（B−A）']];
+  if (!hideTime) rows.push(['摘要', timestampLabel, timestamp(a.exportedAt), timestamp(b.exportedAt), '']);
+  rows.push(
     ...metadataLabels.map((label, i) => ['摘要', label, left[i], right[i], '']),
     ...metrics.map(({ group, key, title, label }) => {
       const item = diff[group][key];
       return [title, label, number(item.a), number(item.b), number(item.delta)];
     }),
-  ]);
+  );
+  return csv(rows);
 }
 
-export function exportTrendsCSV(summaries) {
+export function exportTrendsCSV(summaries, { hideTime = false } = {}) {
   return csv([
-    [...metadataLabels, ...metrics.map((metric) => metric.heading)],
-    ...summaries.map((summary) => {
+    [hideTime ? '区间序号' : timestampLabel, ...metadataLabels, ...metrics.map((metric) => metric.heading)],
+    ...summaries.map((summary, index) => {
       const values = compareSummaries(summary, summary);
-      return [...metadata(summary), ...metrics.map(({ group, key }) => number(values[group][key].a))];
+      const identifier = hideTime ? index + 1 : timestamp(summary.exportedAt);
+      return [identifier, ...metadata(summary), ...metrics.map(({ group, key }) => number(values[group][key].a))];
     }),
   ]);
 }
@@ -89,9 +93,9 @@ export function exportTrendMetricCSV(summaries, metric) {
   const label = trendMetricLabel(metric);
   const { points } = summaryTrend(summaries, metric);
   return csv([
-    ['区间序号', '最低置信度', '报告状态', label, '较上一份'],
+    ['区间序号', ...metadataLabels, label, '较上一份'],
     ...points.map(({ summary, value, delta }, index) => [
-      index + 1, threshold(summary.minConfidence), reportStatus(summary), number(value), number(delta),
+      index + 1, ...metadata(summary), number(value), number(delta),
     ]),
   ]);
 }

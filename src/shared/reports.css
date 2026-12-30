@@ -29,6 +29,25 @@ section + section { border-top: 1px solid var(--border); }
 p { margin: 8px 0 0; }
 p:empty { display: none; }
 .hint, #feedback, #meta, .source p { font-size: 13px; color: var(--fg-2); }
+.time-privacy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+  color: var(--fg-2);
+}
+.time-privacy label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  cursor: pointer;
+  color: var(--fg);
+}
+.time-privacy input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.time-privacy span { flex: 1 1 230px; }
+.time-privacy:not(:has(input:checked)) span { display: none; }
 #error, .source [role="alert"] { color: var(--high); }
 #warning, #warnings {
   margin-top: 12px;
@@ -123,7 +142,7 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
     --warn-bg: white;
     --warn-border: #825615;
   }
-  body:has(#btn-print:disabled), #source, button, a, #feedback, p.hint, nav { display: none; }
+  body:has(#btn-print:disabled), #source, button, a, #feedback, p.hint, nav, .time-privacy { display: none; }
   body { max-width: none; padding: 0; font-size: 10pt; }
   header { margin-bottom: 3mm; }
   main, section + section { border: 0; }

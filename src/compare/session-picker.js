@@ -20,7 +20,7 @@ function closePicker() {
   dialog.close();
 }
 
-function sessionStats(session) {
+function sessionStats(session, hideTime) {
   if (session.cleanupFailed) return '清理失败';
   if (session.storageError) return '存储空间不足';
   const count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : '—';
@@ -29,7 +29,7 @@ function sessionStats(session) {
   else if (session.incomplete) stats.push('不完整');
   if (session.frozen) stats.push('只读');
   if (session.slim) stats.push('已精简');
-  if (Number.isFinite(session.updatedAt) && Number.isFinite(new Date(session.updatedAt).getTime())) {
+  if (!hideTime && Number.isFinite(session.updatedAt) && Number.isFinite(new Date(session.updatedAt).getTime())) {
     stats.push(dates.format(session.updatedAt));
   }
   return stats.join(' · ');
@@ -37,9 +37,10 @@ function sessionStats(session) {
 
 function sessionButton(view, session) {
   const { tabId, documentId, reportId } = session;
-  const url = safeURL(session.origin);
-  const origin = !view.masked && url && /^https?:$/.test(url.protocol) ? url.origin : '标签页 ' + tabId;
-  const valid = Number.isSafeInteger(tabId) && tabId >= 0 && typeof documentId === 'string' && documentId.length > 0 &&
+  const url = !view.masked && safeURL(session.origin);
+  const validTab = Number.isSafeInteger(tabId) && tabId >= 0;
+  const origin = url && /^https?:$/.test(url.protocol) ? url.origin : '标签页 ' + (validTab ? tabId : '—');
+  const valid = validTab && typeof documentId === 'string' && documentId.length > 0 &&
     typeof reportId === 'string' && reportId.length > 0;
   const disabled = !valid || session.storageError || session.cleanupFailed;
 
@@ -53,14 +54,15 @@ function sessionButton(view, session) {
     }, '无法读取这份摘要，会话可能已变更或到期。请重新选择。');
   };
   return h('button', { type: 'button', class: 'candidate', disabled, onclick: choose },
-    h('span', { class: 'candidate-details' }, h('strong', {}, origin), h('small', {}, sessionStats(session))),
+    h('span', { class: 'candidate-details' }, h('strong', {}, origin), h('small', {}, sessionStats(session, view.hideTime))),
     h('span', { class: 'candidate-action' }, disabled ? '不可用' : '选择'),
   );
 }
 
 async function openPicker(side) {
   if (picker) return;
-  const view = { side, masked: originMask().hidden };
+  const hideTime = $('hide-time').checked;
+  const view = { side, hideTime, masked: hideTime || originMask().hidden };
   picker = view;
   $('picker-title').textContent = side === 'a' ? '选择基准 A' : '选择对比 B';
   const status = $('picker-status');
@@ -95,6 +97,7 @@ dialog.addEventListener('cancel', (event) => {
 });
 $('picker-cancel').addEventListener('click', closePicker);
 $('btn-clear').addEventListener('click', closePicker, true);
+$('hide-time').addEventListener('change', closePicker, true);
 watchOriginMask(({ hidden }) => {
   if (picker && hidden && !picker.masked) closePicker();
 });

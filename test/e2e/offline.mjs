@@ -63,8 +63,29 @@ async function checkPage(page) {
   assert.equal(await page.evaluate(() => [...document.querySelectorAll('input[type=file]')].every((e) => !e.value)), true);
   await page.emulateMedia({ media: 'print' });
   assert.equal(await page.locator('button:visible, nav:visible, input:visible, select:visible, a:visible').count(), 0);
-  assert.ok(await page.locator('table').first().isVisible());
+  assert.ok(await page.locator('table:visible').count() > 0);
   await page.emulateMedia({ media: 'screen' });
+}
+
+async function checkHiddenTime(page, csvName) {
+  await page.check('#hide-time');
+  await checkPage(page);
+  const source = await page.locator('main').evaluate((element) => element.outerHTML);
+  assert.doesNotMatch(source, /<time\b|datetime=|2026[-/]|[0-9]{2}:[0-9]{2}:[0-9]{2}/);
+  assert.ok(await page.isDisabled('#btn-collection'));
+  const csv = await downloadCsv(page, csvName);
+  assert.doesNotMatch(csv.join(''), /时间|UTC|2026/);
+  if (csvName === 'compare') {
+    assert.equal(csv.length, 24);
+    assert.ok(csv.includes('发现类别,合计,1,0,-1'));
+  } else {
+    assert.equal(csv[0].split(',')[0], '区间序号');
+    assert.deepEqual(csv.slice(1).map((row) => row.split(',')[0]), ['1', '2']);
+    assert.ok(await page.isHidden('#btn-compare'));
+  }
+  await page.uncheck('#hide-time');
+  assert.ok(await page.locator('time[datetime]').count() > 0);
+  assert.ok(await page.isEnabled('#btn-collection'));
 }
 
 async function checkNavigation(page, view) {
@@ -128,6 +149,7 @@ test('单文件离线工具', async (t) => {
       const appended = await getCollection(page);
       assert.deepEqual(parseSummaryFile(appended).map((s) => s.counts.api), [0, 1, 0, 0, 1]);
       await page.check('#print-all');
+      await page.check('#hide-time');
       await drop(page, '#source', first, '{}');
       await page.waitForSelector('#btn-restore');
       assert.ok(await page.isHidden('#result'));
@@ -136,6 +158,10 @@ test('单文件离线工具', async (t) => {
       await page.press('#btn-restore', 'Enter');
       assert.equal(await page.inputValue('#summary'), '2');
       assert.equal(await page.isChecked('#print-all'), false);
+      assert.ok(await page.isChecked('#hide-time'));
+      assert.ok(await page.isDisabled('#btn-download'));
+      assert.equal(await page.locator('time, [datetime]').count(), 0);
+      await page.uncheck('#hide-time');
       assert.equal(await getCollection(page), appended);
       assert.equal(await page.textContent('#error'), '');
       await checkPage(page);
@@ -151,6 +177,8 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.locator('#summary option').count(), 2);
       await page.selectOption('#summary', '1');
       await page.check('#print-all');
+      await checkHiddenTime(page, 'summaries');
+      assert.equal(await page.inputValue('#summary'), '1');
       assert.equal(await page.isVisible('#print-batch'), false);
       await page.emulateMedia({ media: 'print' });
       assert.equal(await page.locator('#print-batch article:visible').count(), 2);
@@ -186,6 +214,7 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-1');
       const comparison = await downloadCsv(page, 'compare');
       assert.ok(comparison.includes('发现类别,合计,1,0,-1'));
+      await checkHiddenTime(page, 'compare');
       await checkPage(page);
       await page.click('#btn-clear');
       await drop(page, '#pair', second, saved);
@@ -236,6 +265,8 @@ test('单文件离线工具', async (t) => {
       assert.equal(metricRows[0], '区间序号,最低置信度,报告状态,发现总数,较上一份');
       assert.deepEqual(metricRows.slice(1).map((row) => row.split(',').slice(-2)), [['1', ''], ['0', '-1']]);
       assert.doesNotMatch(metricRows.join(''), /2026|UTC/);
+      await checkHiddenTime(page, 'trends');
+      assert.equal(await page.inputValue('#range-start'), '2');
       assert.deepEqual(parseSummaryFile(await getCollection(page)), [parseSummary(saved), parseSummary(second)]);
       await page.press('#btn-compare', 'Enter');
       await page.waitForSelector('#comparison');

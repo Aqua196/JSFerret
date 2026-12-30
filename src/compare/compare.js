@@ -12,6 +12,7 @@ const $ = (id) => page.querySelector('#' + id);
 const entries = { a: null, b: null };
 let pendingPair = null;
 const changesOnly = $('changes-only');
+const hideTime = $('hide-time');
 const byExportTime = (a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt);
 const importErrors = {
   read: '读取失败，请重新选择文件。',
@@ -30,10 +31,11 @@ const groups = [
 ];
 
 function summaryDetails({ summary, collection }) {
+  const position = collection
+    ? h('span', { class: 'position' }, `第 ${collection.indexOf(summary) + 1} / ${collection.length} 份 · `)
+    : '';
   return [
-    h('time', { datetime: summary.exportedAt },
-      collection && h('span', { class: 'position' }, `第 ${collection.indexOf(summary) + 1} / ${collection.length} 份 · `),
-      formatReportTime(summary.exportedAt)),
+    hideTime.checked ? position : h('time', { datetime: summary.exportedAt }, position, formatReportTime(summary.exportedAt)),
     h('span', {}, `最低置信度为${CONFIDENCE_TEXT[summary.minConfidence]} · ${reportStatus(summary)}`),
   ];
 }
@@ -45,8 +47,11 @@ function renderSource(side) {
   const items = entry?.collection || [];
   select.hidden = !items.length;
   select.disabled = !!loading;
-  select.replaceChildren(...items.map((item, index) =>
-    h('option', { value: index }, `${index + 1}/${items.length} · ${formatReportTime(item.exportedAt)}`)));
+  select.replaceChildren(...items.map((item, index) => {
+    const label = hideTime.checked ? `第 ${index + 1} / ${items.length} 份`
+      : `${index + 1}/${items.length} · ${formatReportTime(item.exportedAt)}`;
+    return h('option', { value: index }, label);
+  }));
   if (items.length) select.selectedIndex = items.indexOf(entry.summary);
   const label = side === 'a' ? '基准 A' : '对比 B';
   $(`error-${side}`).textContent = entry?.error ? `${label} · ${entry.error}` : '';
@@ -99,23 +104,29 @@ function renderTables(diff) {
   $('tables').replaceChildren(...tables);
 }
 
+function renderSources() {
+  renderSource('a');
+  renderSource('b');
+  $('btn-clear').disabled = !entries.a && !entries.b && !pendingPair && !$('error-pair').textContent && !hideTime.checked;
+  // 合集必须包含原始时间。隐藏时仅允许打印和导出省去时间的 CSV。
+  const canSave = !$('comparison').hidden && !hideTime.checked;
+  $('btn-collection').disabled = !canSave;
+  $('save-pair').hidden = !canSave;
+}
+
 function render(pairError = '') {
   $('error-pair').textContent = pairError;
   $('error').textContent = '';
   $('feedback').textContent = '';
-  renderSource('a');
-  renderSource('b');
   const a = entries.a?.summary;
   const b = entries.b?.summary;
   const loading = pendingPair || entries.a?.loading || entries.b?.loading;
   const ready = Boolean(a && b) && !loading;
-  $('btn-clear').disabled = !entries.a && !entries.b && !pendingPair && !pairError;
   $('btn-swap').disabled = !ready;
   $('btn-csv').disabled = !ready;
-  $('btn-collection').disabled = !ready;
-  $('save-pair').hidden = !ready;
   $('btn-print').disabled = !ready;
   $('comparison').hidden = !ready;
+  renderSources();
   if (!ready) {
     if (!loading) changesOnly.checked = false;
     $('change-summary').textContent = '';
@@ -138,6 +149,7 @@ function render(pairError = '') {
   renderTables(diff);
 }
 
+hideTime.addEventListener('change', renderSources);
 changesOnly.addEventListener('change', () => {
   renderTables(compareSummaries(entries.a.summary, entries.b.summary));
 });
@@ -248,8 +260,11 @@ function download(filename, type, serialize) {
     $('error').textContent = '下载失败，请重试。';
   }
 }
-$('btn-csv').addEventListener('click', () => download('jsferret-compare.csv', 'text/csv', exportComparisonCSV));
+$('btn-csv').addEventListener('click', () => {
+  download('jsferret-compare.csv', 'text/csv', (a, b) => exportComparisonCSV(a, b, { hideTime: hideTime.checked }));
+});
 $('btn-collection').addEventListener('click', () => {
+  if (hideTime.checked) return;
   download('jsferret-collection.json', 'application/json', (a, b) => exportSummaryCollection([a, b]));
 });
 $('btn-print').addEventListener('click', () => window.print());
@@ -258,6 +273,7 @@ export function clear() {
   pendingPair = null;
   entries.a = null;
   entries.b = null;
+  hideTime.checked = false;
   render();
 }
 

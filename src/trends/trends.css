@@ -1,5 +1,6 @@
-label { color: var(--fg-2); font-size: 12px; }
+#timeline label { color: var(--fg-2); font-size: 12px; }
 #source:has(+ #timeline:not([hidden])) #hint span { display: none; }
+#source:has(+ #timeline[hidden]) .time-privacy { justify-content: center; }
 #exports { align-items: stretch; }
 #exports span { display: block; color: var(--fg-2); font-size: 12px; }
 #metric { min-width: 0; max-width: 100%; }
