@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; worker-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>JSFerret 摘要对比</title>
   <link rel="stylesheet" href="../shared/base.css">
   <link rel="stylesheet" href="../shared/reports.css">
@@ -35,8 +35,8 @@
         <input id="file-pair" type="file" accept=".json,application/json" autocomplete="off" multiple hidden>
         <button id="pick-pair" type="button" aria-describedby="pair-hint error-pair">同时导入</button>
         <details id="pair-guide" class="hint" open>
-          <summary id="pair-hint">拖入两份摘要、一个合集或无时间序列</summary>
-          <p>每个 JSON 最多 32 KiB。可选两个单份摘要文件，或一个含 2 至 30 份摘要的合集或无时间序列。</p>
+          <summary id="pair-hint">拖入两份报告或摘要，也可导入一个合集或无时间序列</summary>
+          <p>完整报告（每份最多 16 MiB）在本机脱敏，可与摘要混合导入。摘要、合集或无时间序列每个 JSON 最多 32 KiB。单独导入合集或序列时需含 2 至 30 份摘要。</p>
           <p>按导出时间升序，时间相同或缺失时按文件顺序。A 默认选首份，B 默认选末份。下方可单独改选或导入。<span class="extension-only">选择会话时生成摘要。</span>离开时自动清空。</p>
         </details>
       </div>

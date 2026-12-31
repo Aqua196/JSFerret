@@ -1,11 +1,9 @@
-import {
-  compareSummaries, exportSummaryFile, hasUndatedSummary, inspectSummaryFile, MAX_SUMMARIES,
-} from '../core/summary.js';
+import { compareSummaries, exportSummaryFile, hasUndatedSummary, inspectSummaryFile } from '../core/summary.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
-import { readSummaryFile } from '../shared/summary-input.js';
+import { readReportFiles, reportInputError } from '../shared/summary-input.js';
 import { reportTimeParts, setDownloadLabel, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { exportComparisonCSV } from '../shared/report-csv.js';
 import { exportComparisonHTML } from '../shared/report-html.js';
@@ -15,6 +13,7 @@ import { REPORT_GROUPS, reportStatus, signedChange } from '../shared/report-metr
 const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
 const entries = { a: null, b: null };
+const pairHint = $('pair-hint').textContent;
 let pendingPair = null;
 const changesOnly = $('changes-only');
 const hideTime = $('hide-time');
@@ -22,16 +21,13 @@ const closeMarkdown = bindMarkdown($('btn-markdown'), {
   title: '当前对比', filename: 'jsferret-compare.md',
   render: () => comparisonPreview(entries.a.summary, entries.b.summary, { changesOnly: changesOnly.checked }),
 });
-const importErrors = {
-  read: '读取失败，请重新选择文件。',
-  encoding: '无法按 UTF-8 解码，请使用 UTF-8 编码的 JSON。',
-  duplicate: '含有重复的 JSON 字段，请检查文件。',
-  size: '超过 32 KiB。完整报告请先用「报告脱敏」生成摘要。',
-  invalid: '损坏或格式不符，请从 JSFerret 重新导出匿名摘要 JSON。',
-  report: '是完整报告，请先用「报告脱敏」生成摘要。',
-  limit: `包含超过 ${MAX_SUMMARIES} 份摘要，请选择较小的合集或序列。`,
-  collection: '包含多份摘要，请单独导入这份合集或序列。',
-};
+
+// 双选需要一起交付。单侧导入可并行，替换一侧时继续读取另一侧。
+function cancelReads(...sides) {
+  pendingPair?.abort();
+  pendingPair = null;
+  for (const side of sides) entries[side]?.loading?.abort();
+}
 
 function sortIfDated(items) {
   if (hasUndatedSummary(items)) return;
@@ -131,17 +127,18 @@ function renderSources() {
     : '保存当前 A、B，再次导入按时间排序。';
 }
 
-function render(pairError = '') {
+function render(pairError = '', converted = 0) {
   $('error-pair').textContent = pairError;
   $('error').textContent = '';
-  $('feedback').textContent = '';
+  $('feedback').classList.toggle('visually-hidden', !converted);
+  $('feedback').textContent = converted ? `已在本机脱敏 ${converted} 份完整报告。` : '';
   const a = entries.a?.summary;
   const b = entries.b?.summary;
   const loading = pendingPair || entries.a?.loading || entries.b?.loading;
   const ready = Boolean(a && b) && !loading;
   if (ready && $('comparison').hidden) $('pair-guide').open = false;
   $('pick-pair').textContent = a || b ? '同时更换' : '同时导入';
-  $('pair-hint').textContent = a || b ? '拖入文件替换 A、B' : '拖入两份摘要、一个合集或无时间序列';
+  $('pair-hint').textContent = a || b ? '拖入文件替换 A、B' : pairHint;
   $('btn-swap').disabled = !ready;
   $('btn-csv').disabled = !ready;
   $('btn-current-csv').disabled = !ready;
@@ -179,22 +176,22 @@ changesOnly.addEventListener('change', () => {
 });
 
 export async function readSummaries(side, read, failure, { replaceFile = false } = {}) {
-  pendingPair = null;
+  cancelReads(side);
   // 文件替换先校验新内容。只有主动清空或会话核验失败时才丢弃已有取样。
   const previous = replaceFile ? entries[side] : null;
-  const entry = { loading: true, summary: previous?.summary, collection: previous?.collection };
+  const entry = { loading: new AbortController(), summary: previous?.summary, collection: previous?.collection };
   entries[side] = entry;
   render();
   let result;
   try {
-    result = await read();
+    result = await read(entry.loading.signal);
   } catch {
     result = replaceFile ? { error: 'read' } : null;
   }
   if (entries[side] !== entry) return false;
   const items = result?.summaries;
   if (!items) {
-    const error = result?.error ? '文件' + importErrors[result.error] : failure;
+    const error = result?.error ? '文件' + reportInputError(result.error) : failure;
     entries[side] = entry.summary
       ? { summary: entry.summary, collection: entry.collection, error: error + ' 已保留原摘要。' }
       : { error };
@@ -207,10 +204,11 @@ export async function readSummaries(side, read, failure, { replaceFile = false }
   } else {
     // 单侧导入只看该文件的顺序规则，避免默认选择取决于另一侧何时读完。
     sortIfDated(items);
-    if (side === 'a' || (!entries.a?.summary && !entries.a?.loading)) entries.a = { collection: items, summary: items[0] };
-    if (side === 'b' || (!entries.b?.summary && !entries.b?.loading)) entries.b = { collection: items, summary: items.at(-1) };
+    // 合集仅自动补齐空白侧，保留另一侧的选择、读取进度或错误提示。
+    if (side === 'a' || !entries.a) entries.a = { collection: items, summary: items[0] };
+    if (side === 'b' || !entries.b) entries.b = { collection: items, summary: items.at(-1) };
   }
-  render();
+  render('', result.converted);
   return true;
 }
 
@@ -226,29 +224,23 @@ function focusComparison(button) {
 
 async function readPair(files, keyboard) {
   // 使两侧之前挂起的读取失效，只保留已经校验过的选择。
-  pendingPair = null;
+  cancelReads('a', 'b');
   for (const side of ['a', 'b']) {
     const entry = entries[side];
     entries[side] = entry?.summary ? { summary: entry.summary, collection: entry.collection } : null;
   }
   const retained = entries.a || entries.b ? ' 已保留原摘要。' : '';
-  if (files.length > 2) return render('一次可选两个单份摘要文件。合集或无时间序列请单独导入。' + retained);
-  const request = Promise.all(Array.from(files, readSummaryFile));
+  if (files.length > 2) return render('一次可选两份完整报告或摘要。合集或无时间序列请单独导入。' + retained);
+  const singleFile = files.length === 1;
+  const request = new AbortController();
   pendingPair = request;
   render();
-  const results = await request;
+  const result = await readReportFiles(files, { signal: request.signal, singlePerFile: !singleFile });
   // 读取期间清空、重新选择任意一侧或再次导入，都应放弃这次整组替换。
   if (pendingPair !== request) return;
   pendingPair = null;
-  const singleFile = results.length === 1;
-  const items = [];
-  for (const [index, result] of results.entries()) {
-    if (!result.summaries || (!singleFile && result.summaries.length !== 1)) {
-      const reason = importErrors[result.error || 'collection'];
-      return render(`第 ${index + 1} 个文件${reason}${retained}`);
-    }
-    items.push(...result.summaries);
-  }
+  if (result.error) return render(`第 ${result.fileNumber} 个文件${reportInputError(result.error)}${retained}`);
+  const items = result.summaries;
   if (items.length < 2) return render('文件只有一份摘要，请在下方 A 或 B 单独导入。' + retained);
   sortIfDated(items);
   // 单文件的两侧共享候选列表，各自保存当前选择。
@@ -256,7 +248,7 @@ async function readPair(files, keyboard) {
   entries.a = { summary: items[0], collection };
   entries.b = { summary: items.at(-1), collection };
   changesOnly.checked = false;
-  render();
+  render('', result.converted);
   if (keyboard) focusComparison($('pick-pair'));
 }
 
@@ -266,8 +258,8 @@ for (const side of ['a', 'b']) {
   const input = $(`file-${side}`);
   const pick = $(`pick-${side}`);
   bindFileInput(input, pick, async (files, keyboard) => {
-    const success = await readSummaries(side, () => files.length === 1 ? readSummaryFile(files[0]) : null,
-      '每侧一次只能导入一个摘要、合集或序列文件。', { replaceFile: true });
+    const success = await readSummaries(side, (signal) => files.length === 1 ? readReportFiles(files, { signal }) : null,
+      '每侧一次只能导入一份完整报告、摘要、合集或无时间序列。', { replaceFile: true });
     if (success && keyboard) focusComparison(pick);
   });
   const select = $(`collection-${side}`);
@@ -319,7 +311,7 @@ $('btn-print').addEventListener('click', () => window.print());
 
 export function clear() {
   cancelFilePicker();
-  pendingPair = null;
+  cancelReads('a', 'b');
   entries.a = null;
   entries.b = null;
   $('pair-guide').open = true;

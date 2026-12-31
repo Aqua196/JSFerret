@@ -89,6 +89,7 @@ async function checkPage(page) {
   assert.equal(await page.locator('.extension-only, #session-picker').count(), 0);
   assert.ok(!(await page.content()).includes(marker));
   assert.ok(!page.url().includes(marker));
+  assert.equal(await page.evaluate(() => history.state), null);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.equal(await page.evaluate(() => [...document.querySelectorAll('input[type=file]')].every((e) => !e.value)), true);
   await page.emulateMedia({ media: 'print' });
@@ -505,10 +506,10 @@ async function checkOrganizer(page, collection, directory) {
 }
 
 async function checkPickers(page, collection) {
-  for (const [view, button, result, next] of [
-    ['redact', '#btn-pick', '#result', 'compare'],
-    ['trends', '#btn-pick', '#timeline', 'redact'],
-    ['compare', '#pick-a', '#comparison', 'trends'],
+  for (const [view, button, result, next, records] of [
+    ['redact', '#btn-pick', '#result', 'compare', '#summary option'],
+    ['trends', '#btn-pick', '#timeline', 'redact', '#points tr'],
+    ['compare', '#pick-a', '#comparison', 'trends', '#collection-a option'],
   ]) {
     await page.click(`nav [data-view=${view}]`);
     await checkNavigation(page, view);
@@ -521,9 +522,23 @@ async function checkPickers(page, collection) {
     await stale.setFiles(input(collection));
     assert.ok(await page.isHidden(result));
     assert.ok(await page.isVisible('#try-example'));
+    // 离页后让旧文件在示例打开时才读完，覆盖同一面板被重新挂载的情形。
+    const area = view === 'compare' ? '#pair' : '#source';
+    await pauseNextRead(page);
+    await drop(page, area, first, second);
+    await page.waitForFunction(() => !!window.resumeRead);
+    assert.ok(await page.isHidden('#try-example'));
+    await page.click(`nav [data-view=${next}]`);
+    await checkNavigation(page, next);
+    await page.goBack();
+    await checkNavigation(page, view);
+    assert.ok(await page.isHidden(result));
+    assert.equal(await page.locator(records).count(), 0);
     await page.check('#hide-time');
     await page.press('#try-example', 'Enter');
     await page.waitForSelector(result);
+    await page.evaluate(() => window.resumeRead());
+    assert.equal(await page.locator(records).count(), 6);
     assert.ok(await page.isChecked('#hide-time'));
     assert.equal(await page.locator('time, [datetime]').count(), 0);
     await page.press('#exit-example', 'Enter');
@@ -533,7 +548,31 @@ async function checkPickers(page, collection) {
     await current.setFiles(input(collection));
     await page.waitForSelector(result);
     assert.ok(await page.isHidden('#try-example'));
+    // 在已有内容上启动替换或追加，清空后旧结果和迟到的读取都应丢弃。
+    await pauseNextRead(page);
+    await drop(page, area, first, second);
+    await page.waitForFunction(() => !!window.resumeRead);
     await page.click('#btn-clear');
+    await page.evaluate(() => window.resumeRead());
+    assert.ok(await page.isHidden(result));
+    assert.equal(await page.locator(records).count(), 0);
+    assert.ok(await page.isVisible('#try-example'));
+    if (view === 'trends') {
+      // 空时间线仍可能保留最后一次移除。取消读取后必须先清空才能试用示例。
+      await drop(page, area, second);
+      await page.click('#points button');
+      assert.ok(await page.isVisible('#btn-undo'));
+      await pauseNextRead(page);
+      await drop(page, area, first);
+      await page.click('#btn-cancel-import');
+      await page.evaluate(() => window.resumeRead());
+      assert.ok(await page.isHidden('#try-example'));
+      await page.press('#btn-undo', 'Enter');
+      assert.equal(await page.locator(records).count(), 1);
+      assert.equal(await page.getAttribute('#points time', 'datetime'), JSON.parse(second).exportedAt);
+      await page.click('#btn-clear');
+      assert.ok(await page.isVisible('#try-example'));
+    }
   }
 }
 
@@ -576,10 +615,10 @@ async function checkExample(page, collection) {
   await page.press('#reset-example', 'Enter');
   assert.equal(await page.locator('#summary option').count(), 6);
   assert.ok(await page.isHidden('#organized'));
-  await checkExampleIsolation(page, '#source', collection);
+  await checkExampleIsolation(page, '#source', first, second);
   await page.press('#btn-trends', 'Enter');
   await checkNavigation(page, 'trends');
-  await checkExampleIsolation(page, '#source', collection);
+  await checkExampleIsolation(page, '#source', first, second);
   assert.deepEqual(await page.locator('#points .value').allTextContents(), ['32', '38', '27', '31', '22', '18']);
   const chooser = page.getByRole('combobox', { name: '逐点查看' });
   const detail = page.locator('#point-detail');
@@ -591,6 +630,12 @@ async function checkExample(page, collection) {
   assert.match(await detail.innerText(), /较上一份 \+6/);
   assert.equal(await page.textContent('#points [aria-current] .value'), '38');
   await chooser.press('End');
+  await plot.evaluate((canvas) => {
+    const rect = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new PointerEvent('pointermove', {
+      pointerType: 'mouse', clientX: rect.left + 15, clientY: rect.top + 20, movementX: 0, movementY: 0,
+    }));
+  });
   assert.equal(await chooser.inputValue(), '6');
   await plot.hover({ position: { x: 15, y: 20 } });
   assert.equal(await chooser.inputValue(), '1');
@@ -625,6 +670,7 @@ async function checkExample(page, collection) {
   await page.press('#btn-compare', 'Enter');
   await checkNavigation(page, 'compare');
   await checkExampleIsolation(page, '.source:first-child', collection);
+  await checkExampleIsolation(page, '#pair', first, second);
   assert.equal(await page.locator('#collection-a option').count(), 4);
   assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-20');
   await page.focus('#btn-swap');
@@ -654,17 +700,25 @@ async function checkExample(page, collection) {
   assert.equal(await getCollection(page), collection);
 }
 
-async function checkPendingAppend(page, sequence, dated) {
-  // 阻塞第一批，模拟用户在读取完成前再次投放。后一次操作不能覆盖待追加的无时间序列。
+async function pauseNextRead(page) {
   await page.evaluate(() => {
-    const read = Blob.prototype.arrayBuffer;
-    Blob.prototype.arrayBuffer = async function () {
-      Blob.prototype.arrayBuffer = read;
-      await new Promise((resolve) => { window.resumeRead = resolve; });
-      return read.call(this);
+    const read = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (file) {
+      FileReader.prototype.readAsArrayBuffer = read;
+      window.resumeRead = () => new Promise((resolve) => {
+        delete window.resumeRead;
+        this.addEventListener('loadend', () => resolve(), { once: true });
+        read.call(this, file);
+      });
     };
   });
+}
+
+async function checkPendingAppend(page, sequence, dated) {
+  // 阻塞第一批，模拟用户在读取完成前再次投放。后一次操作不能覆盖待追加的无时间序列。
+  await pauseNextRead(page);
   await drop(page, '#source', sequence);
+  await page.waitForFunction(() => !!window.resumeRead);
   assert.ok(await page.isDisabled('#btn-pick'));
   assert.equal(await page.locator('#source').evaluate((area, dated) => {
     const dataTransfer = new DataTransfer();
@@ -673,26 +727,25 @@ async function checkPendingAppend(page, sequence, dated) {
       area.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
       if (area.classList.contains('dragging')) return false;
     }
-    window.resumeRead();
-    delete window.resumeRead;
     return true;
   }, dated), true);
+  await page.evaluate(() => window.resumeRead());
   await page.waitForSelector('#btn-pick:enabled');
   assert.ok(await page.isDisabled('#hide-time'));
   assert.equal(await page.locator('time, [datetime]').count(), 0);
 }
 
-async function checkExampleIsolation(page, selector, collection) {
+async function checkExampleIsolation(page, selector, ...texts) {
   assert.equal(await page.locator('input[type=file]:enabled, .download:visible, #btn-clear:visible').count(), 0);
-  await page.locator(selector).evaluate((area, text) => {
+  await page.locator(selector).evaluate((area, texts) => {
     const dataTransfer = new DataTransfer();
-    dataTransfer.items.add(new File([text], 'private-report-marker.json'));
+    for (const text of texts) dataTransfer.items.add(new File([text], 'private-report-marker.json'));
     area.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
     const input = area.querySelector('input[type=file]');
     input.files = dataTransfer.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
     for (const button of document.querySelectorAll('.download')) button.click();
-  }, collection);
+  }, texts);
   assert.equal(await page.locator('#markdown-preview').count(), 0);
   await checkPage(page);
 }
@@ -732,7 +785,7 @@ test('单文件离线工具', async (t) => {
       assert.match(await page.innerText('#error'), /第 2 份/);
       const duplicate = '{"tool":"' + marker + '",' + second.slice(1);
       await drop(page, '#source', first, duplicate);
-      await page.waitForFunction(() => document.getElementById('error').textContent.includes('重复字段'));
+      await page.waitForFunction(() => document.getElementById('error').textContent.includes('重复'));
       assert.doesNotMatch(await page.innerText('#error'), /private-report-marker/);
       await drop(page, '#source', previous, first);
       await page.waitForSelector('#result:visible, #error:not(:empty)');
@@ -822,7 +875,6 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.locator('#tables tbody tr').count(), 5);
       assert.equal(await page.isEnabled('#btn-csv'), true);
       await page.uncheck('#changes-only');
-      assert.equal(await page.evaluate(() => history.state), null);
       await checkPage(page);
       await page.click('#btn-clear');
       await drop(page, '.source:first-child', saved, second);
@@ -834,20 +886,35 @@ test('单文件离线工具', async (t) => {
       const comparison = await downloadCsv(page, 'compare');
       assert.ok(comparison.includes('发现类别,合计,1,0,-1'));
       await checkHiddenTime(page, 'compare');
+      await page.check('#hide-time');
+      await page.setInputFiles('#file-a', input(JSON.stringify(legacy)));
+      await page.waitForSelector('#comparison');
+      assert.match(await page.innerText('#meta-a'), /完整性未知/);
+      assert.match(await page.innerText('#feedback'), /脱敏 1 份完整报告/);
+      assert.equal(await page.locator('time, [datetime]').count(), 0);
+      assert.deepEqual((await getSequence(page)).items.map((item) => [item.version, item.counts.api]), [[0, 1], [1, 0]]);
       await checkPage(page);
       await page.click('#btn-clear');
-      await drop(page, '#pair', second, saved);
+      assert.ok(await page.isHidden('#comparison'));
+      assert.ok(await page.isDisabled('#btn-collection'));
+      assert.ok(!await page.isChecked('#hide-time'));
+      assert.deepEqual(await page.locator('#meta-a, #meta-b').allTextContents(), ['', '']);
+      // 完整报告可超过匿名摘要的 32 KiB 上限。故意逆序投放，核对脱敏后的日期排序。
+      await drop(page, '#pair', second, first + ' '.repeat(32 * 1024));
       await page.waitForSelector('#comparison');
+      assert.match(await page.innerText('#feedback'), /脱敏 1 份完整报告/);
       assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-1');
       assert.equal(await page.locator('.source option').count(), 0);
       assert.equal(await page.getAttribute('#meta-a time', 'datetime'), now.toISOString());
+      await checkPage(page);
       await page.click('#btn-swap');
       const reversed = await getCollection(page);
       assert.deepEqual(parseSummaryFile(reversed), [parseSummary(second), parseSummary(saved)]);
-      await drop(page, '#pair', saved, first);
+      await drop(page, '#pair', first, duplicate);
       await page.waitForSelector('#error-pair:not(:empty)');
-      assert.match(await page.innerText('#error-pair'), /第 2 .*报告脱敏/);
+      assert.match(await page.innerText('#error-pair'), /第 2 .*重复.*保留原摘要/);
       assert.equal(await getCollection(page), reversed);
+      await checkPage(page);
       await drop(page, '#pair', collection, second);
       await page.waitForFunction(() => document.getElementById('error-pair').textContent.includes('合集'));
       assert.match(await page.innerText('#error-pair'), /第 1 .*合集/);
@@ -871,7 +938,7 @@ test('单文件离线工具', async (t) => {
       assert.ok(await page.isDisabled('#btn-metric-csv'));
       assert.ok(await page.isDisabled('#btn-markdown'));
       assert.ok(await page.isDisabled('#btn-print'));
-      await drop(page, '#source', saved, '{}');
+      await drop(page, '#source', first, '{}');
       await page.waitForSelector('#error:not(:empty)');
       assert.match(await page.innerText('#error'), /第 2/);
       assert.equal(await page.locator('#points tr').count(), 1);
@@ -924,8 +991,23 @@ test('单文件离线工具', async (t) => {
       await page.goBack();
       await page.waitForSelector('#timeline', { state: 'attached' });
       assert.ok(await page.isHidden('#timeline'));
-      await drop(page, '#source', second, collection);
-      await page.waitForSelector('#timeline');
+      await drop(page, '#source', previous);
+      await page.waitForSelector('#points tr');
+      await page.check('#hide-time');
+      await drop(page, '#source', second, first);
+      await page.waitForSelector('#points tr:nth-child(3)');
+      assert.deepEqual(await page.locator('#points .value').allTextContents(), ['0', '1', '0']);
+      assert.match(await page.innerText('#feedback'), /脱敏 1 份完整报告/);
+      assert.equal(await page.locator('time, [datetime]').count(), 0);
+      const mixed = await getSequence(page);
+      assert.deepEqual(mixed.items.map((item) => item.counts.api), [0, 1, 0]);
+      await drop(page, '#source', first, duplicate);
+      await page.waitForSelector('#error:not(:empty)');
+      assert.match(await page.innerText('#error'), /本批未导入.*第 2 .*重复/);
+      assert.equal((await getSequence(page)).text, mixed.text);
+      await checkPage(page);
+      await page.uncheck('#hide-time');
+      assert.deepEqual(parseSummaryFile(await getCollection(page)), [...parseSummaryFile(collection), parseSummary(second)]);
       await page.click('#btn-range');
       await page.selectOption('#range-start', '2');
       await page.click('#btn-range-clear');
@@ -934,6 +1016,9 @@ test('单文件离线工具', async (t) => {
       const trimmed = await getCollection(page);
       assert.deepEqual(parseSummaryFile(trimmed), [parseSummary(saved), parseSummary(second)]);
       await page.click('#btn-clear');
+      assert.ok(await page.isHidden('#timeline'));
+      assert.ok(await page.isDisabled('#btn-collection'));
+      assert.equal(await page.locator('#points tr, #point-index option').count(), 0);
       await drop(page, '#source', trimmed);
       await page.waitForSelector('#timeline');
       const rows = await downloadCsv(page, 'trends');

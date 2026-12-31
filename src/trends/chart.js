@@ -211,7 +211,9 @@ export function createTrendChart(timeline) {
     if (index !== chooser.selectedIndex) inspect(index);
   }
   canvas.addEventListener('pointermove', (event) => {
-    if (event.pointerType !== 'touch') pointAt(event);
+    // WebKit 会在键盘操作引起滚动后，为静止的鼠标补发一次移动事件。
+    if (event.pointerType === 'touch' || (event.movementX === 0 && event.movementY === 0)) return;
+    pointAt(event);
   });
   canvas.addEventListener('click', pointAt);
 

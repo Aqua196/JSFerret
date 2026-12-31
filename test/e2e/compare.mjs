@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { anonymizeReport, MAX_REPORT_BYTES } from '../../src/core/anonymize.js';
 import { exportSummaryCollection, exportSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
 
 async function captureComparison(page, destination, width) {
@@ -10,24 +11,26 @@ async function captureComparison(page, destination, width) {
 }
 
 async function delayFiles(page, files, selector = '#file-pair') {
-  // 暂存这一次选择的读取结果，便于控制两侧完成的先后顺序。
-  await page.evaluate((count) => {
-    const read = Blob.prototype.arrayBuffer;
-    const pending = [];
-    Blob.prototype.arrayBuffer = async function () {
-      const bytes = await read.call(this);
-      return new Promise((resolve) => {
-        pending.push(() => resolve(bytes));
-        if (pending.length === count) {
-          Blob.prototype.arrayBuffer = read;
-          window.finishReads = () => {
-            delete window.finishReads;
-            for (const finish of pending) finish();
-          };
-        }
-      });
+  // 双选逐份处理。只拦截第一份，后续导入按正常时序完成。
+  await page.evaluate(() => {
+    const OriginalWorker = window.Worker;
+    window.Worker = class extends OriginalWorker {
+      postMessage(...args) {
+        window.Worker = OriginalWorker;
+        this.postMessage = super.postMessage;
+        window.finishReads = () => {
+          delete window.finishReads;
+          if (this.stopped) this.dispatchEvent(new MessageEvent('message', { data: { error: 'processing' } }));
+          else super.postMessage(...args);
+          return !!this.stopped;
+        };
+      }
+      terminate() {
+        this.stopped = true;
+        super.terminate();
+      }
     };
-  }, files.length);
+  });
   await page.setInputFiles(selector, files);
   await page.waitForFunction(() => !!window.finishReads);
 }
@@ -45,7 +48,12 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.click('#btn-compare');
   await page.waitForSelector('#pick-a');
   const requests = [];
-  page.on('request', (request) => requests.push(request.url()));
+  const workerModules = new Set([
+    'redact/worker.js', 'core/anonymize.js', 'core/summary.js', 'core/findings.js', 'core/json-limits.js',
+  ].map((name) => new URL('../' + name, page.url()).href));
+  page.on('request', (request) => {
+    if (request.method() !== 'GET' || !workerModules.has(request.url())) requests.push(request.url());
+  });
   const file = (text) => ({ name: 'private-query-marker.json', mimeType: 'application/json', buffer: Buffer.from(text) });
   const savePair = async () => {
     const [download] = await Promise.all([page.waitForEvent('download'), page.press('#btn-collection', 'Enter')]);
@@ -69,11 +77,21 @@ export async function checkComparison({ context, popup, original, report, shots,
     const text = await readFile(await download.path(), 'utf8');
     return { filename: download.suggestedFilename(), text, rows: text.trimEnd().split('\r\n') };
   };
-  await page.setInputFiles('#file-a', file(report));
-  await page.waitForSelector('#error-a:not(:empty)');
-  check('摘要对比：完整报告提示先脱敏，页面不显示文件名及报告内容', await page.isHidden('#comparison') &&
-    (await page.textContent('#error-a')).includes('报告脱敏') &&
-    protectedText(await page.content()) && !(await page.content()).includes('localhost'));
+  const converted = anonymizeReport(report);
+  const noDetails = (text) => protectedText(text) && !text.includes('localhost') && !text.includes('/api/');
+  const convertedCount = async (count) => await page.isVisible('#feedback') &&
+    (await page.innerText('#feedback')).includes(`脱敏 ${count} 份完整报告`);
+  await page.setInputFiles('#file-a', file(report.padEnd(SUMMARY_MAX_BYTES + 1)));
+  await page.waitForSelector('#meta-a time');
+  check('摘要对比：单侧直接脱敏超过 32 KiB 的完整报告，页面省略文件名和原文',
+    await page.isHidden('#comparison') && await convertedCount(1) && !await page.textContent('#error-a') &&
+    await page.getAttribute('#meta-a time', 'datetime') === converted.exportedAt &&
+    !await page.inputValue('#file-a') && noDetails(await page.content()));
+  await page.setInputFiles('#file-b', file(next));
+  await page.waitForSelector('#comparison');
+  check('摘要对比：完整报告与摘要混合比较，导出仅保留匿名统计',
+    await savedPairMatches(converted, JSON.parse(next)) && noDetails(await page.content()));
+  await page.click('#btn-clear');
   await page.setInputFiles('#file-a', file(original));
   await page.waitForSelector('#meta-a time');
   await page.setInputFiles('#file-pair', file(next));
@@ -137,7 +155,7 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.waitForSelector('#error-a:not(:empty)');
   check('摘要对比：超限文件保留有效对比，明确提示仍是原摘要', await page.isVisible('#comparison') &&
     await page.isEnabled('#btn-print') && Number(await value()) === -delta &&
-    (await page.textContent('#error-a')).includes('已保留原摘要') &&
+    /32 KiB.*已保留原摘要/.test(await page.textContent('#error-a')) &&
     !await page.textContent('#feedback') && !await page.inputValue('#file-a') && await page.isVisible('#meta-b time'));
   await page.setInputFiles('#file-a', file(next.padEnd(SUMMARY_MAX_BYTES)));
   await page.waitForSelector('#comparison');
@@ -152,6 +170,50 @@ export async function checkComparison({ context, popup, original, report, shots,
   const last = { ...middle, exportedAt: '2026-03-03T12:00:00.000Z' };
   const collection = exportSummaryCollection([last, first, middle]);
   const selected = (side) => page.getAttribute('#meta-' + side + ' time', 'datetime');
+  const full = (exportedAt) => JSON.stringify({ ...JSON.parse(report), exportedAt });
+  const earlierReport = full(first.exportedAt);
+  const laterReport = full(last.exportedAt);
+  await page.setInputFiles('#file-pair', [file(laterReport), file(earlierReport)]);
+  await page.waitForSelector('#comparison');
+  check('同时导入：两份完整报告按时间排序，只保存转换后的摘要',
+    await convertedCount(2) && await savedPairMatches(anonymizeReport(earlierReport), anonymizeReport(laterReport)) &&
+    !await page.inputValue('#file-pair') && noDetails(await page.content()));
+  await page.check('#changes-only');
+  await page.setInputFiles('#file-pair', [file(earlierReport), file(Buffer.alloc(MAX_REPORT_BYTES + 1))]);
+  await page.waitForSelector('#error-pair:not(:empty)');
+  check('同时导入：第二份超过 16 MiB 保留旧对比和筛选，不显示成功提示',
+    /第 2 个文件.*16 MiB.*已保留原摘要/.test(await page.innerText('#error-pair')) &&
+    !await page.textContent('#feedback') && await page.isChecked('#changes-only') &&
+    await selected('a') === first.exportedAt && await selected('b') === last.exportedAt && noDetails(await page.content()));
+  await page.setInputFiles('#file-pair', [file(laterReport), file(exportSummaryFile([first], { hideTime: true }))]);
+  await page.waitForSelector('#comparison');
+  check('同时导入：完整报告加无时间序列沿用选择顺序，自动省略双方时间',
+    await convertedCount(1) && await undatedDownloads() && await page.isDisabled('#hide-time') &&
+    !await page.locator('time, [datetime]').count() && noDetails(await page.content()) &&
+    (await savePair()).text === exportSummaryFile([anonymizeReport(laterReport), first], { hideTime: true }));
+  await delayFiles(page, [file(earlierReport)], '#file-a');
+  await page.setInputFiles('#file-a', file(laterReport));
+  await page.waitForSelector('#comparison');
+  check('摘要对比：同侧重新选择时终止旧文件的脱敏，迟到消息不影响新结果',
+    await page.evaluate(() => window.finishReads()) && await convertedCount(1) && !await page.textContent('#error-a') &&
+    (await savePair()).text === exportSummaryFile([anonymizeReport(laterReport), first], { hideTime: true }));
+  await delayFiles(page, [file(laterReport)], '#file-b');
+  await page.setInputFiles('#file-pair', [file(earlierReport), file(JSON.stringify(middle))]);
+  await page.waitForSelector('#comparison');
+  check('摘要对比：整组导入打断单侧读取，保留隐藏选择和按时间排序的匿名统计',
+    await page.evaluate(() => window.finishReads()) && await convertedCount(1) && !await page.textContent('#error-b') &&
+    (await savePair()).text === exportSummaryFile([anonymizeReport(earlierReport), middle], { hideTime: true }));
+  await page.click('#btn-clear');
+  await delayFiles(page, [file(collection)], '#file-b');
+  await page.setInputFiles('#file-a', file('{'));
+  await page.waitForSelector('#error-a:not(:empty)');
+  await page.evaluate(() => window.finishReads());
+  await page.waitForSelector('#meta-b time');
+  check('摘要对比：并行导入时 B 侧合集保留 A 侧读取失败提示，等待重新选择基准',
+    await page.isHidden('#comparison') && !await page.textContent('#meta-a') &&
+    (await page.innerText('#error-a')).includes('格式不符') && await selected('b') === last.exportedAt &&
+    await page.isDisabled('#btn-csv'));
+  await page.click('#btn-clear');
   const [fromA] = await Promise.all([page.waitForEvent('filechooser'), page.press('#pick-a', 'Enter')]);
   await fromA.setFiles(file(collection));
   await page.waitForSelector('#collection-b');
@@ -160,7 +222,7 @@ export async function checkComparison({ context, popup, original, report, shots,
     (await page.innerText('#pair-hint')).includes('替换 A、B'));
   await page.press('#pair-hint', 'Enter');
   check('摘要合集：使用键盘查看文件大小与排序规则',
-    await page.isVisible('#pair-guide[open]') && (await page.innerText('#pair-guide')).includes('32 KiB'));
+    await page.isVisible('#pair-guide[open]') && /16 MiB.*32 KiB/.test(await page.innerText('#pair-guide')));
   check('摘要合集：空白页导入一份合集后对比最早和最新两项，窄屏无溢出',
     await selected('a') === first.exportedAt && await selected('b') === last.exportedAt &&
     await page.locator('.source option').count() === 6 && Number(await value()) === delta &&
@@ -271,7 +333,7 @@ export async function checkComparison({ context, popup, original, report, shots,
     await selected('a') === first.exportedAt && await selected('b') === JSON.parse(original).exportedAt &&
     await page.isEnabled('#btn-collection') && !await filter.isChecked() && await metrics.count() === total);
   await page.setInputFiles('#file-a', file(collection));
-  await page.waitForSelector('#collection-a');
+  await page.waitForSelector('#collection-a:enabled');
   check('摘要合集：替换单侧后保留另一侧已有的单份摘要',
     await selected('b') === JSON.parse(original).exportedAt && !await page.locator('#collection-b option').count());
   const legacy = { ...first, version: 0, incomplete: true, frozen: null, slim: null,
@@ -420,23 +482,21 @@ export async function checkComparison({ context, popup, original, report, shots,
     await page.isDisabled('#btn-collection') && await page.isDisabled('#btn-current-csv'));
   await page.setInputFiles('#file-pair', sameTime);
   await page.waitForSelector('#comparison');
-  await page.evaluate(() => window.finishReads());
   check('同时导入：新双选完成后先前合集的迟到结果无法覆盖两侧',
-    !await sources.locator('option').count() && await hideTime.isEnabled() && await hideTime.isChecked() &&
+    await page.evaluate(() => window.finishReads()) && !await sources.locator('option').count() &&
+    await hideTime.isEnabled() && await hideTime.isChecked() &&
     Number(await value()) === -delta);
   await hideTime.uncheck();
   await delayFiles(page, pair);
   await page.setInputFiles('#file-b', file(JSON.stringify(middle)));
   await page.waitForSelector('#comparison');
-  await page.evaluate(() => window.finishReads());
   check('同时导入：随后替换单侧时，先前的异步读取不会覆盖任一侧',
-    await selected('b') === middle.exportedAt && Number(await value()) === 0);
+    await page.evaluate(() => window.finishReads()) && await selected('b') === middle.exportedAt && Number(await value()) === 0);
   await delayFiles(page, pair);
   check('同时导入：读取期间禁用保存合集', await page.isDisabled('#btn-collection'));
   await page.press('#btn-clear', 'Enter');
-  await page.evaluate(() => window.finishReads());
   check('同时导入：读取时清空，迟到的结果无法恢复计数',
-    await page.isHidden('#comparison') && !await page.locator('time').count() &&
+    await page.evaluate(() => window.finishReads()) && await page.isHidden('#comparison') && !await page.locator('time').count() &&
     await page.isDisabled('#btn-csv') && await page.isDisabled('#btn-collection'));
   const large = (ok, ms) => ({ ...first, exportedAt: `2026-11-01T08:30:00.${ms}Z`, files: { ...first.files, ok } });
   const bigCollection = exportSummaryCollection([large(123456789, 100), large(7000000000000123, 900)]);
@@ -452,5 +512,11 @@ export async function checkComparison({ context, popup, original, report, shots,
       [...document.querySelectorAll('#tables td')].every((cell) => cell.scrollWidth <= cell.clientWidth &&
         getComputedStyle(cell).whiteSpace === 'nowrap')) &&
     await page.textContent('[data-metric="files.ok"] .delta') === '+6999999876543334');
+  await delayFiles(page, [file(report)], '#file-b');
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+  check('摘要对比：离开时终止单侧读取并清空结果，只允许加载同扩展的本地转换模块',
+    await page.evaluate(() => window.finishReads()) && await page.isHidden('#comparison') &&
+    !await page.locator('time, #tables tr').count() && !await page.textContent('#error-b') &&
+    noDetails(await page.content()) && !requests.length);
   await page.close();
 }

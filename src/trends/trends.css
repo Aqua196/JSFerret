@@ -7,7 +7,6 @@
   grid-template-columns: repeat(6, minmax(0, 1fr));
   flex-basis: 100%;
 }
-#exports span { display: block; color: var(--fg-2); font-size: 12px; }
 #export-error:not(:empty), #png-error:not(:empty) {
   margin-top: 8px;
   scroll-margin-block: 8px;

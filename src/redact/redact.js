@@ -1,4 +1,3 @@
-import { MAX_REPORT_BYTES, STRUCTURE_LIMIT_MESSAGE } from '../core/anonymize.js';
 import { exportFileName } from '../core/export.js';
 import {
   exportSummaryFile, hasUndatedSummary, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness, summaryMetrics,
@@ -12,6 +11,7 @@ import { exportReportHTML } from '../shared/report-html.js';
 import { summaryPreview } from '../shared/report-markdown.js';
 import { REPORT_GROUPS } from '../shared/report-metrics.js';
 import { reportTimeParts, setDownloadLabel, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
+import { readReportFiles, reportInputError, trackImport } from '../shared/summary-input.js';
 import { createOrganizer } from './organize.js';
 
 const page = document.querySelector('main');
@@ -22,12 +22,9 @@ const printAll = $('print-all');
 const hideTime = $('hide-time');
 const restore = $('btn-restore');
 const progress = $('import-progress');
-const fileProgress = $('file-progress');
 const cancelImport = $('btn-cancel-import');
 const organizer = createOrganizer($('organize'), applyOrganization);
-let worker = null;
-let reader = null;
-let progressTimer;
+let pending = null;
 let summaries = [];
 let previous = null;
 let beforeEdit = null;
@@ -195,15 +192,9 @@ document.addEventListener('keydown', (event) => {
   undoOrganization();
 });
 
-function stopWorker() {
-  clearTimeout(progressTimer);
-  progress.hidden = true;
-  fileProgress.removeAttribute('max');
-  fileProgress.removeAttribute('value');
-  worker?.terminate();
-  worker = null;
-  reader?.abort();
-  reader = null;
+function stopImport() {
+  pending?.abort();
+  pending = null;
 }
 
 function cancelTransfer() {
@@ -221,7 +212,7 @@ function resetPreview() {
   organizer.close();
   showUndo(null);
   cancelFilePicker();
-  stopWorker();
+  stopImport();
   cancelTransfer();
   summaries = [];
   setTimePrivacy(hideTime, false);
@@ -271,23 +262,21 @@ function focusAfterImport(control, trigger) {
   control.scrollIntoView({ block: 'center' });
 }
 
-// 独立 HTML 将同一份 Worker 代码内嵌为数据，浏览器扩展从自己的模块加载。
-function createWorker() {
-  const source = document.getElementById('offline-worker');
-  if (!source) return new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  const url = URL.createObjectURL(new Blob([source.textContent], { type: 'text/javascript' }));
-  try {
-    return new Worker(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-function readReports(selected, { keyboard, append = false }) {
+async function readReports(selected, { keyboard, append = false }) {
   const trigger = append ? $('btn-append') : $('btn-pick');
+  // resetPreview 会清空文件控件，先从其动态列表中取出本次选择。
+  const files = selected.length <= MAX_SUMMARIES ? Array.from(selected) : [];
+  // 恢复保留最后一批通过校验的匿名统计、预览位置及单步撤销，清空或离页时一并销毁。
+  const fallback = summaries.length ? { summaries, index: preview.selectedIndex, undo: beforeEdit } : previous;
+  const retained = append ? summaries : [];
+  const start = retained.length;
+  resetPreview();
+  previous = fallback;
+  $('btn-clear').disabled = false;
+
   function fail(message) {
     const cancelFocused = document.activeElement === cancelImport;
-    stopWorker();
+    stopImport();
     $('feedback').textContent = '';
     $('error').textContent = message;
     if (previous) {
@@ -299,92 +288,28 @@ function readReports(selected, { keyboard, append = false }) {
     }
   }
 
-  // 隐藏文件名，只保留本轮需要的 Blob。校验完数量与单份大小后再读正文。
-  const files = selected.length <= MAX_SUMMARIES ? Array.from(selected, (file) => file.slice()) : [];
-  // 恢复保留最后一批通过校验的匿名统计、预览位置及单步撤销，清空或离页时一并销毁。
-  const fallback = summaries.length ? { summaries, index: preview.selectedIndex, undo: beforeEdit } : previous;
-  const results = append ? summaries.slice() : [];
-  const start = results.length;
-  resetPreview();
-  previous = fallback;
-  $('btn-clear').disabled = false;
   if (!files.length || files.length + start > MAX_SUMMARIES) return fail('一次最多处理 30 份摘要。');
-  const large = files.findIndex((file) => file.size > MAX_REPORT_BYTES);
-  if (large >= 0) return fail(`第 ${large + 1} 份报告超过 16 MiB，请选择较小的文件。`);
-  const unavailable = '暂时无法处理报告，请重新选择文件或刷新页面。';
-  let index = 0;
-  let converted = 0;
+  const task = new AbortController();
+  pending = task;
+  const result = await readReportFiles(files, {
+    signal: task.signal,
+    capacity: MAX_SUMMARIES - start,
+    onProgress: trackImport(page, task.signal),
+  });
+  if (pending !== task || !result) return;
+  if (result.error) return fail(`第 ${result.fileNumber} 份文件` + reportInputError(result.error));
 
-  // 逐份读取，上一份完成后才分配下一份的缓冲区。整批成功前不开放预览和下载。
-  function readNext() {
-    if (files.length > 1) fileProgress.value = index;
-    $('feedback').textContent = `正在本地处理第 ${index + 1} / ${files.length} 个文件…`;
-    try {
-      reader = new FileReader();
-      reader.onload = () => {
-        if (worker !== task) return;
-        const bytes = reader.result;
-        reader = null;
-        try {
-          // WebKit 的本地文件页中 Worker 无法直接读取跨上下文的 Blob。
-          task.postMessage(bytes, [bytes]);
-        } catch {
-          fail(unavailable);
-        }
-      };
-      reader.onerror = () => {
-        if (worker === task) fail(`第 ${index + 1} 份文件读取失败，请重新选择报告。`);
-      };
-      reader.readAsArrayBuffer(files[index]);
-    } catch {
-      fail(unavailable);
-    }
+  const cancelFocused = document.activeElement === cancelImport;
+  stopImport();
+  const results = retained.concat(result.summaries);
+  showResults(results, start);
+  const note = result.converted ? `已脱敏 ${result.converted} 份完整报告。` : '';
+  let status = results.length > 1 ? `共 ${results.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。';
+  if (append) status = `已在末尾追加 ${result.summaries.length} 份，共 ${results.length} 份。`;
+  $('feedback').textContent = note + status;
+  if (append || keyboard || cancelFocused) {
+    focusAfterImport(results.length > 1 ? preview : $('result-title'), trigger);
   }
-
-  let task;
-  try {
-    task = createWorker();
-  } catch {
-    return fail(unavailable);
-  }
-  worker = task;
-  fileProgress.max = files.length;
-  // 短任务只更新状态，避免取消按钮一闪即逝。单文件无法估算处理时长，使用不定进度。
-  progressTimer = setTimeout(() => {
-    if (worker === task) progress.hidden = false;
-  }, 180);
-  task.onmessage = ({ data }) => {
-    if (worker !== task) return;
-    if (data?.error === 'processing') return fail(unavailable);
-    if (data?.error === 'duplicate') return fail(`第 ${index + 1} 份文件的 JSON 含有重复字段，请检查文件。`);
-    if (data?.error === 'encoding') return fail(`第 ${index + 1} 份文件无法按 UTF-8 读取，请检查文件编码。`);
-    if (data?.error === 'limit') return fail(`第 ${index + 1} 份文件包含超过 30 份摘要，请选择较小的合集。`);
-    if (data?.error === 'structure') return fail(`第 ${index + 1} 份报告的 ${STRUCTURE_LIMIT_MESSAGE}`);
-    const items = parseSummaryFile(data?.text);
-    if (!items) return fail(`第 ${index + 1} 份文件无效，请检查报告格式与大小。摘要、合集和无时间序列上限为 32 KiB。`);
-    if (results.length + items.length > MAX_SUMMARIES) {
-      return fail(`展开第 ${index + 1} 份文件后摘要总数超过 30 份，请减少文件后重试。`);
-    }
-    results.push(...items);
-    if (data.converted) converted++;
-    index++;
-    if (index < files.length) return readNext();
-    const cancelFocused = document.activeElement === cancelImport;
-    stopWorker();
-    showResults(results, start);
-    const note = converted ? `已脱敏 ${converted} 份完整报告。` : '';
-    let status = results.length > 1 ? `共 ${results.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。';
-    if (append) status = `已在末尾追加 ${results.length - start} 份，共 ${results.length} 份。`;
-    $('feedback').textContent = note + status;
-    if (append || keyboard || cancelFocused) {
-      focusAfterImport(results.length > 1 ? preview : $('result-title'), trigger);
-    }
-  };
-  task.onerror = task.onmessageerror = (event) => {
-    event.preventDefault();
-    if (worker === task) fail(unavailable);
-  };
-  readNext();
 }
 
 bindFileInput(input, $('btn-pick'), (files, keyboard) => readReports(files, { keyboard }));
@@ -399,13 +324,13 @@ function restorePrevious(prefix = '') {
 }
 
 restore.addEventListener('click', () => {
-  if (previous && !worker) restorePrevious();
+  if (previous && !pending) restorePrevious();
 });
 cancelImport.addEventListener('click', () => {
-  if (!worker || progress.hidden) return;
+  if (!pending || progress.hidden) return;
   if (previous) {
     cancelFilePicker();
-    stopWorker();
+    stopImport();
     restorePrevious('已取消导入，');
     return;
   }
@@ -434,7 +359,7 @@ preview.addEventListener('change', renderSummary);
 hideTime.addEventListener('change', () => {
   cancelTransfer();
   if (summaries.length) renderPreview(preview.selectedIndex);
-  else $('btn-clear').disabled = !hideTime.checked && !worker && !previous && !$('error').textContent;
+  else $('btn-clear').disabled = !hideTime.checked && !pending && !previous && !$('error').textContent;
 });
 $('btn-clear').addEventListener('click', () => {
   clear();

@@ -42,8 +42,10 @@ function makePanel(view) {
     if (target.closest('.drop-area') && dataTransfer?.files.length) tryExample.hidden = true;
   }, true);
   panel.addEventListener('click', ({ target }) => {
-    // 取消首批导入回到空态。已有预览时继续保留刚恢复的工作区。
-    if (target.id === 'btn-clear' || (target.id === 'btn-cancel-import' && panel.querySelector('#result').hidden)) {
+    // 移除最后一份时表格会隐藏，但仍有可撤销的摘要。
+    const cancelledEmpty = target.id === 'btn-cancel-import' &&
+      !panel.querySelector(':is(#result, #timeline, #undo-removal):not([hidden])');
+    if (target.id === 'btn-clear' || cancelledEmpty) {
       tryExample.hidden = !exampleNote.hidden;
     }
   });

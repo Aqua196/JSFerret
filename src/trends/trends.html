@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>JSFerret 摘要趋势</title>
   <link rel="stylesheet" href="../shared/base.css">
   <link rel="stylesheet" href="../shared/reports.css">
@@ -20,20 +20,24 @@
       <div class="heading">
         <h2 id="source-title">按时间查看统计变化</h2>
         <input id="files" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
-        <button id="btn-pick" type="button" class="primary" aria-describedby="hint error">导入摘要</button>
+        <button id="btn-pick" type="button" class="primary" aria-describedby="hint error">选择 JSON 文件</button>
+        <div id="import-progress" hidden>
+          <progress id="file-progress" aria-label="已完成的文件数"></progress>
+          <button id="btn-cancel-import" type="button" aria-describedby="feedback">取消导入</button>
+        </div>
         <button id="btn-clear" type="button" disabled>清空</button>
         <div class="heading" id="exports" role="group" aria-label="导出所选范围" hidden>
-          <button id="btn-html" type="button" aria-describedby="metric-title delta-title export-error" disabled>当前指标 HTML<span>（无时间）</span></button>
-          <button id="btn-metric-csv" type="button" aria-describedby="metric-title delta-title export-error" disabled>当前指标 CSV<span>（无时间）</span></button>
-          <button id="btn-csv" type="button" aria-describedby="export-error" disabled>全指标 CSV<span id="csv-time">（含 UTC 时间）</span></button>
+          <button id="btn-html" type="button" aria-describedby="metric-title delta-title export-error" disabled>当前指标 HTML<span class="export-time">（无时间）</span></button>
+          <button id="btn-metric-csv" type="button" aria-describedby="metric-title delta-title export-error" disabled>当前指标 CSV<span class="export-time">（无时间）</span></button>
+          <button id="btn-csv" type="button" aria-describedby="export-error" disabled>全指标 CSV</button>
           <button id="btn-collection" type="button" aria-describedby="export-error" disabled>下载合集 JSON</button>
-          <button id="btn-markdown" type="button" aria-haspopup="dialog" aria-describedby="metric-counts" disabled>预览 Markdown<span>（指标概览）</span></button>
+          <button id="btn-markdown" type="button" aria-haspopup="dialog" aria-describedby="metric-counts" disabled>预览 Markdown<span class="export-time">（指标概览）</span></button>
           <button id="btn-print" type="button" aria-describedby="print-hint" disabled>打印 / 保存 PDF</button>
         </div>
       </div>
       <div id="export-error" role="alert" aria-atomic="true"></div>
       <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
-      <p id="hint" class="hint"><span>拖入 JSFerret 摘要、合集或无时间序列 JSON，满 2 份可查看趋势。</span><br>默认按导出时间排序。含无时间摘要时，按导入顺序追加。最多 30 份，每个文件最多 32 KiB。离开本页时清空。</p>
+      <p id="hint" class="hint"><span>可混合拖入 JSFerret 的 JSON 文件，满 2 份摘要即可查看趋势。</span><br>完整报告在本地脱敏，每份最多 16 MiB。摘要、合集或无时间序列每份最多 32 KiB。<br>共可导入 30 份摘要，按导出时间排序。含无时间摘要时按导入顺序追加。离开本页时清空。</p>
       <div class="time-privacy">
         <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
         <span id="time-hint">勾选后，页面、打印和 CSV 使用序号，下载 JSON 和对比首尾时只传递无时间序列。</span>

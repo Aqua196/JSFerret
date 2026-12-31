@@ -281,8 +281,44 @@ async function checkHiddenTime(page, importFiles, check, shots) {
   await page.click('#btn-clear');
 }
 
+async function checkCancelledAppend(page, check, files) {
+  const before = await page.locator('#points').innerText();
+  // 首份报告已在本地脱敏，第二份仍在处理，取消后整批都应丢弃。
+  await page.evaluate(() => {
+    const WorkerClass = window.Worker;
+    window.Worker = class extends WorkerClass {
+      postMessage(...args) {
+        if (++this.sent === 1) return super.postMessage(...args);
+        window.Worker = WorkerClass;
+        const reply = this.onmessage;
+        window.lateReply = () => reply({ data: { error: 'processing' } });
+      }
+      sent = 0;
+      terminate() {
+        window.stopped = true;
+        super.terminate();
+      }
+    };
+  });
+  await page.setInputFiles('#files', files);
+  await page.waitForSelector('#file-progress[value="1"]');
+  await page.waitForFunction(() => typeof window.lateReply === 'function');
+  check('摘要趋势：逐份显示脱敏进度，处理期间暂停下载与追加',
+    await page.getAttribute('#file-progress', 'max') === '2' && (await page.innerText('#feedback')).includes('2 / 2') &&
+    await page.isDisabled('#btn-pick') && await page.isDisabled('#btn-csv') && await page.isVisible('#timeline[inert]'));
+  await page.press('#btn-cancel-import', 'Enter');
+  await page.evaluate(() => window.lateReply());
+  check('摘要趋势：取消追加终止处理，保留原选区并恢复键盘焦点与下载',
+    await page.evaluate(() => window.stopped) && await page.isVisible('#btn-pick:focus') && await page.isEnabled('#btn-csv') &&
+    await page.isHidden('#btn-cancel-import') && await page.isHidden('#error') && (await page.innerText('#feedback')).includes('已取消导入') &&
+    await page.inputValue('#range-start') === '3' && await page.inputValue('#range-end') === '6' && await page.innerText('#points') === before);
+}
+
 export async function checkTrends({ context, extension, shots, check, protectedText }) {
   const page = await context.newPage();
+  const workerModules = new Set([
+    'redact/worker.js', 'core/anonymize.js', 'core/summary.js', 'core/json-limits.js', 'core/findings.js',
+  ].map((module) => extension + '/src/' + module));
   const requests = [];
   const logs = [];
   try {
@@ -312,28 +348,28 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.waitForSelector('#timeline:not([inert]):visible, #error:not(:empty)');
     };
     const error = () => page.innerText('#error');
-    const full = exportJSON({ pageUrl: 'https://private-route-marker.test' });
+    const full = exportJSON({ pageUrl: 'https://private-route-marker.test' }, { now: new Date('2026-05-02T00:00:00Z') });
     await importFiles([batch[0]]);
     check('摘要趋势：首份留在本页并提示追加，文件控件清空，导出、对比和打印均停用',
       await page.isHidden('#error') && (await values()).join() === '20' && !await page.inputValue('#files') &&
       (await page.innerText('#feedback')).includes('再追加一份') && await page.isHidden('#btn-compare') &&
       await page.locator('#exports button:disabled').count() === 6 && await chartsCleared());
-    await importFiles([batch[1], file('{"private-fragment-marker":')]);
+    await importFiles([file(full), file('{"private-fragment-marker":')]);
     check('摘要趋势：误选损坏文件时标明序号，整批退回并保留首份',
       /第 2 个文件.*损坏/.test(await error()) && (await values()).join() === '20' &&
       (await page.innerText('#feedback')).includes('已保留') && protectedText(await page.content()));
     await importFiles([batch[1], file(Buffer.from([0xc3, 0x28])), file(full)]);
-    check('摘要趋势：多份异常按选择顺序提示第一个错误，区分非 UTF-8 和完整报告',
+    check('摘要趋势：按选择顺序提示非 UTF-8 文件，整批放弃',
       /第 2 个文件.*UTF-8/.test(await error()) && (await values()).join() === '20');
     await page.evaluate(() => {
-      const original = Blob.prototype.arrayBuffer;
+      const original = FileReader.prototype.readAsArrayBuffer;
       let calls = 0;
-      Blob.prototype.arrayBuffer = async function () {
+      FileReader.prototype.readAsArrayBuffer = function (blob) {
         if (++calls === 2) {
-          Blob.prototype.arrayBuffer = original;
+          FileReader.prototype.readAsArrayBuffer = original;
           throw new Error('private-fragment-marker');
         }
-        return original.call(this);
+        return original.call(this, blob);
       };
     });
     await importFiles(batch.slice(1, 3));
@@ -355,9 +391,12 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.click('#btn-clear');
     await importFiles(Array(31).fill(batch[0]));
     check('摘要趋势：拒绝超过 30 份的批次', /第 31 个文件.*30 份/.test(await error()) && !await rows.count());
-    await importFiles([batch[0], file('x'.repeat(SUMMARY_MAX_BYTES + 1))]);
-    check('摘要趋势：拒绝超过 32 KiB 的文件', /第 2 个文件.*32 KiB/.test(await error()) && !await rows.count());
-    await importFiles([batch[0]]);
+    await importFiles([batch[0], file(batch[1].buffer.toString().padEnd(SUMMARY_MAX_BYTES + 1))]);
+    check('摘要趋势：拒绝超过 32 KiB 的摘要', /第 2 个文件.*32 KiB/.test(await error()) && !await rows.count());
+    await importFiles([file(full.padEnd(SUMMARY_MAX_BYTES + 1))]);
+    check('摘要趋势：可直接导入超过 32 KiB 的完整报告，提示本地脱敏和追加',
+      (await values()).join() === '0' && /脱敏 1 份.*再追加一份/.test(await page.innerText('#feedback')) &&
+      await page.isHidden('#error') && protectedText(await page.content()));
     await page.click('#btn-clear');
     check('摘要趋势：清空单份后可重新导入，移除旧提示和时间线', await page.isHidden('#timeline') &&
       !(await page.innerText('#feedback')).includes('追加') && !await rows.count() && await page.isHidden('#error'));
@@ -399,9 +438,13 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.evaluate(() => document.activeElement.id === 'metric' &&
         document.getElementById('trend-chart').getBoundingClientRect().top < innerHeight));
     await page.selectOption('#metric', 'counts.total');
-    await importFiles([batch[0], file(full)]);
-    check('摘要趋势：混有完整报告时拒绝整批追加，保留有效时间线',
-      /第 2 个文件.*完整报告.*报告脱敏/.test(await error()) && (await values()).join() === amounts.join() && protectedText(await page.content()));
+    await importFiles([sample(23, 0), file(full)]);
+    const merged = await downloadText(page, '#btn-collection');
+    const ordered = [20, 23, 0, ...amounts.slice(1)].join();
+    check('摘要趋势：混合追加时自动脱敏，按时间稳定排序，下载仅含匿名数据',
+      /脱敏 1 份.*导入 2 份/.test(await page.innerText('#feedback')) && await page.isHidden('#error') &&
+      (await values()).join() === ordered && parseSummaryFile(merged)?.map((item) => item.counts.api).join() === ordered &&
+      protectedText(merged + await page.content()));
     await page.click('#btn-clear');
     await importFiles(batch);
     check('摘要趋势：各组指标均可切换，统计值对应当前指标', await page.locator('#metric').evaluate((select) => {
@@ -522,7 +565,8 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await overview()).join() === '59,+24,35,75,4 份,0 份' && await page.evaluate(() =>
         document.documentElement.scrollWidth <= innerWidth && document.activeElement.id === 'metric'));
     await page.press('#btn-range', 'Enter');
-    await importFiles([file(full)]);
+    await checkCancelledAppend(page, check, [file(full), batch[0]]);
+    await importFiles([file(full), file('{')]);
     check('摘要趋势：折叠面板及无效追加保留筛选，并标明实际下载范围',
       await page.isHidden('#range-panel') && await page.isVisible('#error') && await rows.count() === 4 &&
       (await page.innerText('#range-note')).includes('第 3 至 6 份'));
@@ -594,7 +638,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.emulateMedia({ media: 'screen' });
     await expandMetrics.press('Enter');
     await metrics.getByRole('button', { name: /丢弃文件/ }).press('Enter');
-    await importFiles([file(full)]);
+    await importFiles([file('{')]);
     check('摘要趋势：概览选择及追加失败后仍可撤销，移除旧版后缺失数为零',
       await page.isVisible('#error') && await undo.isEnabled() && (await expandMetrics.innerText()).includes('0 项有缺失'));
     await page.selectOption('#range-end', '3');
@@ -747,18 +791,22 @@ export async function checkTrends({ context, extension, shots, check, protectedT
 
     // 阻塞第一份的读取，确认用户清空后，迟到的整批结果不会重新显示。
     await page.evaluate(() => {
-      const read = Blob.prototype.arrayBuffer;
-      Blob.prototype.arrayBuffer = async function () {
-        Blob.prototype.arrayBuffer = read;
-        await new Promise((resolve) => { window.finishRead = resolve; });
-        return read.call(this);
+      const read = FileReader.prototype.readAsArrayBuffer;
+      FileReader.prototype.readAsArrayBuffer = function () {
+        FileReader.prototype.readAsArrayBuffer = read;
+        const { onload, onerror } = this;
+        window.finishRead = () => {
+          onload.call(this);
+          onerror.call(this);
+        };
       };
     });
     await page.setInputFiles('#files', batch.slice(0, 2));
     await page.click('#btn-clear');
     await page.evaluate(() => window.finishRead());
     await importFiles(batch.slice(3, 5));
-    check('摘要趋势：取消读取后只保留最新批次', (await values()).join() === '60,75');
+    check('摘要趋势：清空读取中的文件后只保留最新批次',
+      (await values()).join() === '60,75' && await page.isHidden('#btn-cancel-import') && await page.isHidden('#error'));
     await importFiles([batch[5]]);
     await rows.last().getByRole('button').press('Enter');
     await expandMetrics.press('Enter');
@@ -767,7 +815,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.press('#btn-pick', 'Control+z');
     check('摘要趋势：离开清空、处理全程无网络访问，页面和日志省略文件名与来源',
       !await page.isChecked('#hide-time') && !await rows.count() && await undo.isHidden() && await metricsCleared() &&
-      await page.isHidden('#timeline') && !requests.length && !logs.length &&
+      await page.isHidden('#timeline') && requests.every((url) => workerModules.has(url)) && !logs.length &&
       protectedText(await page.content() + page.url()) && await page.getAttribute('#btn-sessions', 'href') === '../sessions/sessions.html');
   } finally {
     await page.close();
