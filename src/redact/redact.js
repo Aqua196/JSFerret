@@ -9,7 +9,7 @@ import { CONFIDENCE_TEXT } from '../shared/format.js';
 import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { exportTrendsCSV } from '../shared/report-csv.js';
 import { exportReportHTML } from '../shared/report-html.js';
-import { exportSummaryMarkdown } from '../shared/report-markdown.js';
+import { summaryPreview } from '../shared/report-markdown.js';
 import { REPORT_GROUPS } from '../shared/report-metrics.js';
 import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { createOrganizer } from './organize.js';
@@ -34,7 +34,7 @@ let beforeEdit = null;
 let resultScope = new AbortController();
 const closeMarkdown = bindMarkdown($('btn-markdown'), {
   title: '当前摘要', filename: 'jsferret-summary.md',
-  render: () => exportSummaryMarkdown(summaries[preview.selectedIndex]),
+  render: () => summaryPreview(summaries[preview.selectedIndex]),
 });
 
 function table(title, labels, counts) {
@@ -264,22 +264,8 @@ function resetPreview() {
   $('btn-pick').classList.add('primary');
 }
 
-function fail(message) {
-  const cancelFocused = document.activeElement === cancelImport;
-  stopWorker();
-  $('feedback').textContent = '';
-  $('error').textContent = message;
-  if (previous) {
-    restore.textContent = `恢复上次的 ${previous.summaries.length} 份摘要`;
-    restore.hidden = false;
-    focusAfterImport(restore);
-  } else if (cancelFocused) {
-    $('btn-pick').focus();
-  }
-}
-
 // WebKit 可能仍将焦点留在已隐藏的追加按钮上。不要抢走用户移到其他控件的焦点。
-function focusAfterImport(control, trigger = $('btn-append')) {
+function focusAfterImport(control, trigger) {
   if (![document.body, trigger, cancelImport].includes(document.activeElement)) return;
   control.focus({ preventScroll: true });
   control.scrollIntoView({ block: 'center' });
@@ -298,6 +284,21 @@ function createWorker() {
 }
 
 function readReports(selected, { keyboard, append = false }) {
+  const trigger = append ? $('btn-append') : $('btn-pick');
+  function fail(message) {
+    const cancelFocused = document.activeElement === cancelImport;
+    stopWorker();
+    $('feedback').textContent = '';
+    $('error').textContent = message;
+    if (previous) {
+      restore.textContent = `恢复上次的 ${previous.summaries.length} 份摘要`;
+      restore.hidden = false;
+    }
+    if (previous || keyboard || cancelFocused) {
+      focusAfterImport(previous ? restore : $('btn-pick'), trigger);
+    }
+  }
+
   // 隐藏文件名，只保留本轮需要的 Blob。校验完数量与单份大小后再读正文。
   const files = selected.length <= MAX_SUMMARIES ? Array.from(selected, (file) => file.slice()) : [];
   // 恢复保留最后一批通过校验的匿名统计、预览位置及单步撤销，清空或离页时一并销毁。
@@ -376,7 +377,7 @@ function readReports(selected, { keyboard, append = false }) {
     if (append) status = `已在末尾追加 ${results.length - start} 份，共 ${results.length} 份。`;
     $('feedback').textContent = note + status;
     if (append || keyboard || cancelFocused) {
-      focusAfterImport(results.length > 1 ? preview : $('result-title'), append ? $('btn-append') : $('btn-pick'));
+      focusAfterImport(results.length > 1 ? preview : $('result-title'), trigger);
     }
   };
   task.onerror = task.onmessageerror = (event) => {

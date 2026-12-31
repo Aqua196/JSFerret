@@ -18,38 +18,53 @@ function describe(item) {
   return '最低置信度为' + CONFIDENCE_TEXT[item.minConfidence] + ' · ' + reportStatus(item);
 }
 
-export function exportSummaryMarkdown(summary) {
+// 页面与下载共用同一份显示数据。Markdown 源文只从固定格式生成，预览不需要解析外部标记。
+export function markdownText(report) {
+  if (!report) return null;
+  const { title, details, notes, headings, rows } = report;
+  const metadata = details.length === 1 ? details[0] : details.map((line) => '- ' + line).join('\n');
+  const lines = ['## ' + title, metadata, ...notes];
+  if (rows.length) lines.push(table(headings, rows));
+  return lines.join('\n\n') + '\n';
+}
+
+export function summaryPreview(summary) {
   const items = validatedUndatedSummaries([summary]);
   if (!items) return null;
   const [item] = items;
   const values = summaryMetrics(item);
-  const rows = REPORT_METRICS.map(({ heading, group, key }) => [heading, values[group][key]]);
-  const lines = ['## JSFerret 匿名统计摘要', describe(item)];
-  if (item.truncatedFiles === null) lines.push(unknown);
-  lines.push(table(['指标', '数量'], rows));
-  return lines.join('\n\n') + '\n';
+  return {
+    title: 'JSFerret 匿名统计摘要',
+    details: [describe(item)],
+    notes: item.truncatedFiles === null ? [unknown] : [],
+    headings: ['指标', '数量'],
+    rows: REPORT_METRICS.map(({ heading, group, key }) => [heading, values[group][key]]),
+  };
 }
 
-export function exportComparisonMarkdown(a, b, { changesOnly = false } = {}) {
+export function comparisonPreview(a, b, { changesOnly = false } = {}) {
   const items = validatedUndatedSummaries([a, b]);
   if (!items) return null;
   const [left, right] = items;
   const diff = compareSummaries(left, right);
-  const lines = [
-    '## JSFerret 匿名摘要对比',
-    '- 基准 A · ' + describe(left) + '\n- 对比 B · ' + describe(right),
-  ];
-  if (diff.thresholdMismatch) lines.push(mismatch);
-  if (diff.losses.truncatedFiles.delta === null) lines.push(unknown);
+  const notes = [];
+  if (diff.thresholdMismatch) notes.push(mismatch);
+  if (diff.losses.truncatedFiles.delta === null) notes.push(unknown);
   const rows = [];
   for (const { heading, group, key } of REPORT_METRICS) {
     const item = diff[group][key];
     if (changesOnly && item.delta === 0) continue;
     rows.push([heading, item.a, item.b, signedChange(item.delta)]);
   }
-  if (changesOnly && rows.length) lines.push('仅列出有变化或未知的指标。');
-  lines.push(rows.length ? table(['指标', '基准 A', '对比 B', '差值（B − A）'], rows) : '全部指标均无变化。');
-  return lines.join('\n\n') + '\n';
+  if (changesOnly && rows.length) notes.push('仅列出有变化或未知的指标。');
+  if (!rows.length) notes.push('全部指标均无变化。');
+  return {
+    title: 'JSFerret 匿名摘要对比',
+    details: ['基准 A · ' + describe(left), '对比 B · ' + describe(right)],
+    notes,
+    headings: ['指标', '基准 A', '对比 B', '差值（B − A）'],
+    rows,
+  };
 }
 
 function distribution(labels) {
@@ -59,24 +74,40 @@ function distribution(labels) {
 }
 
 /** 概览只接受当前筛选结果，避免引用被排除的摘要及原序号。 */
-export function exportOverviewMarkdown(summaries) {
+export function overviewPreview(summaries) {
   const items = validatedUndatedSummaries(summaries);
   if (!items || items.length < 2) return null;
   const thresholds = items.map((item) => CONFIDENCE_TEXT[item.minConfidence]);
-  const lines = [
-    '## JSFerret 指标概览 · ' + items.length + ' 份摘要',
-    '- 最低置信度 · ' + distribution(thresholds) + '\n- 报告状态 · ' + distribution(items.map(reportStatus)),
-  ];
-  if (new Set(thresholds).size > 1) lines.push(mismatch);
+  const notes = [];
+  if (new Set(thresholds).size > 1) notes.push(mismatch);
   const rows = trendOverview(items, metricIds);
   if (rows.length) {
-    lines.push('列出区间内有波动或缺失的指标，包括首尾持平的波动。');
-    if (rows.some((row) => row.missingCount)) lines.push('最小值和最大值仅统计已知计数。' + unknown);
-    lines.push(table(['指标', '最小值', '最大值', '末份值', '末份较首份', '缺失份数'],
-      rows.map(({ metric, minimum, peak, latest, change, missingCount }) =>
-        [trendMetricLabel(metric), minimum, peak, latest, signedChange(change), missingCount])));
+    notes.push('列出区间内有波动或缺失的指标，包括首尾持平的波动。');
+    if (rows.some((row) => row.missingCount)) notes.push('最小值和最大值仅统计已知计数。' + unknown);
   } else {
-    lines.push('区间内的 ' + metricIds.length + ' 项指标均保持不变。');
+    notes.push('区间内的 ' + metricIds.length + ' 项指标均保持不变。');
   }
-  return lines.join('\n\n') + '\n';
+  return {
+    title: 'JSFerret 指标概览 · ' + items.length + ' 份摘要',
+    details: [
+      '最低置信度 · ' + distribution(thresholds),
+      '报告状态 · ' + distribution(items.map(reportStatus)),
+    ],
+    notes,
+    headings: ['指标', '最小值', '最大值', '末份值', '末份较首份', '缺失份数'],
+    rows: rows.map(({ metric, minimum, peak, latest, change, missingCount }) =>
+      [trendMetricLabel(metric), minimum, peak, latest, signedChange(change), missingCount]),
+  };
+}
+
+export function exportSummaryMarkdown(summary) {
+  return markdownText(summaryPreview(summary));
+}
+
+export function exportComparisonMarkdown(a, b, options) {
+  return markdownText(comparisonPreview(a, b, options));
+}
+
+export function exportOverviewMarkdown(summaries) {
+  return markdownText(overviewPreview(summaries));
 }

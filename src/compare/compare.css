@@ -30,7 +30,6 @@
   .source:has([role="status"] span) { border-style: solid; }
   #tables:has(.wide) { grid-template-columns: minmax(0, 1fr); }
   #tables:has(.wide) th:first-child { width: 22%; }
-  #tables td { white-space: nowrap; }
 }
 #session-picker {
   width: min(480px, 100% - 24px);
@@ -72,8 +71,9 @@
   clip-path: inset(50%);
 }
 
-table { table-layout: fixed; }
-th:first-child { width: 34%; }
+#tables table { table-layout: fixed; }
+#tables th:first-child { width: 34%; }
+#tables td { white-space: nowrap; }
 .delta { color: var(--fg-2); }
 .changed { font-weight: 600; color: var(--accent); }
 .filter { display: flex; align-items: center; gap: 6px; min-height: 34px; padding-inline: 4px; cursor: pointer; }
@@ -133,9 +133,9 @@ th:first-child { width: 34%; }
   .source time::before { content: "摘要时间 "; }
   #warnings { margin-top: 2mm; }
   #tables { display: block; margin: 0; }
-  table { margin-top: 3mm; }
+  #tables table { margin-top: 3mm; }
   #tables th, #tables td { padding: 2px 6px; }
-  th:first-child { width: 22%; }
+  #tables th:first-child { width: 22%; }
   header, .heading, #change-summary, #warnings { break-after: avoid; }
   .sources, #warnings { break-inside: avoid; }
 }

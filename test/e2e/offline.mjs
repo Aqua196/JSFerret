@@ -176,6 +176,31 @@ async function checkSequence(page, saved) {
   await checkNavigation(page, 'compare');
 }
 
+async function checkLongComparison(page) {
+  const large = parseSummary(second);
+  large.counts.api = Number.MAX_SAFE_INTEGER;
+  large.confidence.high = Number.MAX_SAFE_INTEGER;
+  await page.click('#btn-clear');
+  await drop(page, '#pair', second, JSON.stringify(large));
+  await page.waitForSelector('#tables .wide');
+  const delta = page.locator('[data-metric="counts.total"] .delta');
+  assert.equal(await delta.textContent(), '+' + Number.MAX_SAFE_INTEGER);
+  await page.press('#btn-markdown', 'Enter');
+  assert.ok(await page.locator('#markdown-content').evaluate((area) => area.scrollWidth <= area.clientWidth));
+  await page.keyboard.press('Escape');
+  const viewport = page.viewportSize();
+  // A4 纸扣除两侧 12 mm 页边距，约有 703 CSS 像素可用。
+  await page.setViewportSize({ width: 703, height: 960 });
+  await page.emulateMedia({ media: 'print' });
+  assert.ok(await delta.evaluate((cell) => {
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    return range.getClientRects().length === 1 && cell.scrollWidth <= cell.clientWidth;
+  }));
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize(viewport);
+}
+
 async function checkNavigation(page, view) {
   await page.waitForSelector(`nav [data-view="${view}"][aria-current="page"]`);
   await page.waitForSelector('h1:focus');
@@ -209,6 +234,14 @@ async function checkMarkdown(page, name, expected) {
   await page.press('#btn-markdown', 'Enter');
   const dialog = page.locator('#markdown-preview');
   const preview = dialog.locator('textarea');
+  const article = dialog.locator('article');
+  const table = expected.split('\n').filter((line) => line.startsWith('|'));
+  const rows = table.slice(2).map((row) => row.split('|').slice(1, -1).map((text) => text.trim()));
+  assert.ok(await article.evaluate((area) => area === document.activeElement && area.scrollTop === 0));
+  assert.deepEqual(await article.locator('tbody tr').evaluateAll((rows) =>
+    rows.map((row) => Array.from(row.cells, (cell) => cell.textContent))), rows);
+  assert.ok(await article.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  await dialog.getByRole('button', { name: '查看原文' }).press('Enter');
   assert.equal(await preview.inputValue(), expected);
   assert.doesNotMatch(expected, /private-report-marker|2026|UTC|https?:|exportedAt/);
   assert.ok(await preview.evaluate((area) => area === document.activeElement && area.readOnly &&
@@ -217,8 +250,11 @@ async function checkMarkdown(page, name, expected) {
   await page.emulateMedia({ media: 'print' });
   assert.ok(await page.isHidden('main'));
   assert.ok(await preview.isHidden());
-  assert.equal(await dialog.locator('pre:visible').textContent(), expected);
+  assert.ok(await article.isVisible());
+  assert.equal(await article.locator('tbody tr:visible').count(), rows.length);
   await page.emulateMedia({ media: null });
+  await dialog.getByRole('button', { name: '查看排版' }).press('Enter');
+  assert.ok(await preview.isHidden());
   const save = dialog.getByRole('button', { name: '下载 .md' });
   const download = await downloadFile(page, () => save.press('Enter'));
   assert.equal(download.suggestedFilename(), 'jsferret-' + name + '.md');
@@ -279,6 +315,19 @@ async function checkStaticReport(page, directory) {
 async function checkOrganizer(page, collection, directory) {
   await page.click('[data-view=redact]');
   await checkNavigation(page, 'redact');
+  const checkFocus = async (selector) => {
+    const control = await page.waitForSelector(selector + ':focus');
+    assert.ok(await control.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= innerHeight;
+    }));
+  };
+  await page.setViewportSize({ width: 320, height: 380 });
+  const firstPicker = await choose(page, '#btn-pick');
+  await firstPicker.setFiles(input('{}'));
+  await page.waitForSelector('#error');
+  await checkFocus('#btn-pick');
+  assert.ok(await page.isHidden('#btn-restore'));
   await page.setViewportSize({ width: 320, height: 480 });
   await drop(page, '#source', second, collection, JSON.stringify(legacy));
   await page.waitForSelector('#result');
@@ -338,13 +387,14 @@ async function checkOrganizer(page, collection, directory) {
   assert.ok(await page.isHidden('#btn-collection'));
   assert.ok(await page.isVisible('#btn-undo-organize:focus'));
   assert.equal((await getSequence(page, '#btn-download')).items[0].counts.api, 1);
-  const picker = await choose(page, '#btn-append');
-  await picker.setFiles(input('{}'));
-  await page.waitForSelector('#btn-restore:focus');
-  assert.ok(await page.isHidden('#organized'));
-  assert.ok(await page.locator('#btn-restore').evaluate((button) => button.getBoundingClientRect().bottom <= innerHeight));
-  await page.press('#btn-restore', 'Enter');
-  assert.ok(await page.isVisible('#btn-undo-organize'));
+  for (const button of ['#btn-append', '#btn-pick']) {
+    const picker = await choose(page, button);
+    await picker.setFiles(input('{}'));
+    await checkFocus('#btn-restore');
+    assert.ok(await page.isHidden('#organized'));
+    await page.press('#btn-restore', 'Enter');
+    assert.ok(await page.isVisible('#btn-undo-organize'));
+  }
   await page.press('#btn-undo-organize', 'Enter');
   assert.ok(await page.isChecked('#hide-time'));
   assert.equal(await page.inputValue('#summary'), '3');
@@ -599,6 +649,7 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.locator('#summary option').count(), 2);
       await page.selectOption('#summary', '1');
       assert.equal(await page.getAttribute('#meta time', 'datetime'), now.toISOString());
+      assert.ok(await page.isHidden('#meta time .full-time'));
       await checkPage(page);
       const download = await downloadFile(page, () => page.click('#btn-download'));
       const saved = await readFile(await download.path(), 'utf8');
@@ -717,6 +768,7 @@ test('单文件离线工具', async (t) => {
       assert.deepEqual(parseSummaryFile(await getCollection(page)), parseSummaryFile(collection).reverse());
       assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-1');
       await checkPage(page);
+      await checkLongComparison(page);
 
       await page.click('[data-view=trends]');
       await page.waitForSelector('#timeline', { state: 'attached' });

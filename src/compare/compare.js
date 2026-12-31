@@ -9,7 +9,7 @@ import { readSummaryFile } from '../shared/summary-input.js';
 import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { exportComparisonCSV } from '../shared/report-csv.js';
 import { exportComparisonHTML } from '../shared/report-html.js';
-import { exportComparisonMarkdown } from '../shared/report-markdown.js';
+import { comparisonPreview } from '../shared/report-markdown.js';
 import { REPORT_GROUPS, reportStatus, signedChange } from '../shared/report-metrics.js';
 
 const page = document.querySelector('main');
@@ -20,7 +20,7 @@ const changesOnly = $('changes-only');
 const hideTime = $('hide-time');
 const closeMarkdown = bindMarkdown($('btn-markdown'), {
   title: '当前对比', filename: 'jsferret-compare.md',
-  render: () => exportComparisonMarkdown(entries.a.summary, entries.b.summary, { changesOnly: changesOnly.checked }),
+  render: () => comparisonPreview(entries.a.summary, entries.b.summary, { changesOnly: changesOnly.checked }),
 });
 const importErrors = {
   read: '读取失败，请重新选择文件。',

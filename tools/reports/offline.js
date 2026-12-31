@@ -86,7 +86,7 @@ function makePanel(view) {
 function prepareExample() {
   const example = !exampleNote.hidden;
   for (const input of active.panel.querySelectorAll('input[type=file]')) input.disabled = example;
-  active.panel.querySelector('#time-hint').textContent = example ? '预览和打印省略导出时间。' : active.timeHint;
+  active.panel.querySelector('#time-hint').textContent = example ? '勾选后，预览和打印省略导出时间。' : active.timeHint;
   if (active.view === 'redact') {
     active.panel.querySelector('#source-title').textContent = example ? '预览设置' : '打开报告与匿名摘要';
   }

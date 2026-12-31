@@ -7,7 +7,7 @@ import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { exportTrendMetricCSV, exportTrendsCSV } from '../shared/report-csv.js';
 import { exportTrendMetricHTML } from '../shared/report-html.js';
-import { exportOverviewMarkdown } from '../shared/report-markdown.js';
+import { overviewPreview } from '../shared/report-markdown.js';
 import { LOSS_LABELS, reportStatus, signedChange, trendMetricLabel } from '../shared/report-metrics.js';
 import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { readSummaryFile } from '../shared/summary-input.js';
@@ -44,7 +44,7 @@ let removed = null;
 let rangeScope = new AbortController();
 const closeMarkdown = bindMarkdown($('btn-markdown'), {
   title: '区间指标概览', filename: 'jsferret-overview.md',
-  render: () => exportOverviewMarkdown(selectedSummaries()),
+  render: () => overviewPreview(selectedSummaries()),
 });
 
 function metricGroup(group, label, keys) {

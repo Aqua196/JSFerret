@@ -68,7 +68,7 @@
 
 @media screen {
   #meta .print-position { display: none; }
-  #preview:not([hidden]) ~ #meta .full-time { display: none; }
+  #preview:not([hidden]) ~ .summary-heading .full-time { display: none; }
 }
 @media screen and (max-width: 640px), screen and (max-height: 420px) {
   #organize-help:has(#organize-matches:not([hidden])) > :first-child { display: none; }

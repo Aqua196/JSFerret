@@ -72,6 +72,7 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
 :is(#tables, .summary-tables) :is(th, td) { padding: 6px 9px; text-align: right; }
 :is(#tables, .summary-tables) th:first-child { text-align: left; }
 
+#btn-markdown { scroll-margin-block: 8px; }
 #markdown-preview {
   width: min(680px, 100vw - 24px);
   max-width: none;
@@ -86,18 +87,65 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
 #markdown-preview::backdrop { background: rgb(10 18 30 / 45%); }
 #markdown-preview[open] { display: flex; flex-direction: column; gap: 12px; }
 #markdown-preview .heading { justify-content: flex-end; }
-#markdown-preview textarea {
+#markdown-preview :is(article, textarea) {
   width: 100%;
   min-height: 5em;
   height: min(48dvh, 400px);
+  overscroll-behavior: contain;
+}
+#markdown-preview textarea {
   padding: 10px;
   font: 13px/1.6 var(--mono);
   background: var(--bg-2);
   resize: none;
 }
-#markdown-preview p { margin: 0; color: var(--fg-2); }
-#markdown-preview pre { display: none; }
+#markdown-preview .markdown-actions button:first-child { margin-right: auto; }
+#markdown-note { margin: 0; color: var(--fg-2); }
+#markdown-content {
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+#markdown-content h3 { font-size: 16px; }
+#markdown-content p { margin-top: 6px; }
+#markdown-content table { margin-top: 14px; }
+#markdown-content thead { position: sticky; top: -12px; }
+#markdown-content :is(th, td) { width: auto; padding: 6px 8px; text-align: right; }
+#markdown-content th:first-child { text-align: left; }
+#markdown-content td { white-space: nowrap; }
+#markdown-content tbody th { font-weight: 500; }
 #markdown-preview [aria-disabled="true"] { opacity: 0.7; cursor: wait; }
+
+/* 长数字和窄屏多列表格都改为逐项显示。打印时保留完整列。 */
+@media screen {
+  #markdown-content:has(.wide) { container: stacked / inline-size; }
+}
+@media screen and (max-width: 600px) {
+  #markdown-preview button { padding-inline: 6px; }
+  #markdown-preview .markdown-actions { gap: 6px; }
+  #markdown-content { padding: 8px; }
+  #markdown-content thead { top: -8px; }
+  #markdown-content :is(th, td) { padding: 5px 4px; }
+  #markdown-content:has(.multiple) { container: stacked / inline-size; }
+}
+@container stacked (width > 0px) {
+  #markdown-content :is(table, tbody, tr) { display: block; }
+  #markdown-content thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #markdown-content tbody th { display: block; font-weight: 600; }
+  #markdown-content td {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 8px;
+    padding-block: 2px;
+    font-size: min(1em, 9cqi);
+  }
+  #markdown-content td::before { content: attr(data-label); color: var(--fg-2); white-space: normal; text-align: left; }
+}
+@media screen and (max-width: 340px) {
+  #markdown-preview .markdown-actions .primary { flex-basis: 100%; }
+}
 
 @media screen {
   body:has(#btn-print:disabled) #print-hint { display: none; }
@@ -173,18 +221,29 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
   body:has(#btn-print:disabled), #source, button, a, #feedback, p.hint, nav, .time-privacy { display: none; }
   /* 预览时使用系统打印快捷键只输出当前的无时间正文。 */
   body:has(#markdown-preview[open]) > :not(#markdown-preview),
-  #markdown-preview::backdrop, #markdown-preview > :not(pre) { display: none; }
+  #markdown-preview::backdrop, #markdown-preview > :not(article) { display: none; }
   #markdown-preview[open] {
     display: block;
     position: static;
     width: auto;
     max-height: none;
     overflow: visible;
+    margin: 0;
     border: none;
     padding: 0;
     box-shadow: none;
   }
-  #markdown-preview pre { display: block; margin: 0; font: 9pt/1.5 var(--mono); white-space: pre-wrap; }
+  #markdown-preview #markdown-content {
+    display: block !important;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+    border: none;
+  }
+  #markdown-content .hint { display: block; font-size: 9pt; }
+  #markdown-content thead { position: static; }
+  #markdown-content :is(th, td) { padding: 3px; }
+  #markdown-content table.wide { font-size: 8pt; }
   body { max-width: none; padding: 0; font-size: 10pt; }
   header { margin-bottom: 3mm; }
   main, section + section { border: 0; }
