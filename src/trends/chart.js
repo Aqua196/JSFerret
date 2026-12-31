@@ -208,7 +208,7 @@ export function createTrendChart(timeline) {
   watchResolution();
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
 
-  function render(trend, label, offset, byOrdinal) {
+  function render(trend, label, ordinals, byOrdinal) {
     const retained = trend.points.findIndex(({ summary }) => summary.counts === selectedCounts);
     if (retained < 0) selectedCounts = null;
     chooser.replaceChildren();
@@ -228,21 +228,20 @@ export function createTrendChart(timeline) {
       return;
     }
     // 隐藏时间时连点间距也按序号计算，屏幕与打印共用同一组刻度。
-    const firstOrdinal = offset + 1;
     const positions = trend.points.map(({ summary }, index) =>
-      byOrdinal ? firstOrdinal + index : Date.parse(summary.exportedAt));
-    const labels = byOrdinal ? positions.map((n) => `第 ${n} 份`) : trendTimeLabels(positions);
+      byOrdinal ? index : Date.parse(summary.exportedAt));
+    const labels = byOrdinal ? ordinals.map((n) => `第 ${n} 份`) : trendTimeLabels(positions);
     series = trend.points.map(({ value, summary }, index) => ({
       position: positions[index], label: labels[index], value, counts: summary.counts,
     }));
     peak = trend.peak;
-    const axis = byOrdinal ? `按摘要序号排列，第 ${firstOrdinal} 至 ${positions.at(-1)} 份` : '随导出时间变化';
+    const axis = byOrdinal ? `按摘要序号排列，第 ${ordinals[0]} 至 ${ordinals.at(-1)} 份` : '随导出时间变化';
     for (const chart of [canvas, paper]) {
       chart.hidden = !chart.getContext('2d');
       chart.setAttribute('aria-label', `${label}${axis}，${trend.knownCount} 个已知值，最高 ${peak}。详细数据见下表。`);
     }
     inspector.hidden = canvas.hidden;
-    chooser.append(...series.map((point, index) => h('option', { value: firstOrdinal + index }, `第 ${firstOrdinal + index} 份`)));
+    chooser.append(...ordinals.map((value) => h('option', { value }, `第 ${value} 份`)));
     inspect(retained < 0 ? series.length - 1 : retained, false);
     canvas.classList.toggle('flat', !peak);
     // 在打印媒体下切换模式时，屏幕图可能暂时无法重绘，先擦除原来的时间刻度。

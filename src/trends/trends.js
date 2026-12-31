@@ -1,5 +1,5 @@
 import { CATEGORY_LABELS } from '../core/findings.js';
-import { exportSummaryFile, hasUndatedSummary, inspectSummaryFile } from '../core/summary.js';
+import { exportSummaryFile, hasUndatedSummary, inspectSummaryFile, summaryCompleteness } from '../core/summary.js';
 import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, trendRange } from '../core/trends.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
@@ -23,6 +23,8 @@ const rangeButton = $('btn-range');
 const rangePanel = $('range-panel');
 const rangeStart = $('range-start');
 const rangeEnd = $('range-end');
+const threshold = $('filter-threshold');
+const completeness = $('filter-completeness');
 const chart = createTrendChart($('timeline'));
 const addOneMore = '再追加一份即可查看趋势。';
 const importErrors = {
@@ -139,9 +141,9 @@ function showRangePanel(open) {
 function resetRange(start = 0, end = summaries.length - 1) {
   const hidden = setTimePrivacy(hideTime, hasUndatedSummary(summaries));
   const available = summaries.length >= 3;
-  rangeButton.hidden = !available;
-  if (!available) showRangePanel(false);
+  if (!summaries.length) clearFilters();
   for (const select of [rangeStart, rangeEnd]) {
+    select.parentElement.hidden = !available;
     select.replaceChildren();
     if (!available) continue;
     select.append(...summaries.map((summary, index) => {
@@ -154,9 +156,20 @@ function resetRange(start = 0, end = summaries.length - 1) {
   rangeEnd.selectedIndex = end;
 }
 
+function clearFilters() {
+  threshold.value = '';
+  completeness.value = '';
+}
+
+function rangeRestricted() {
+  return summaries.length >= 3 && (rangeStart.selectedIndex > 0 || rangeEnd.selectedIndex < summaries.length - 1);
+}
+
 function selectedSummaries() {
-  if (summaries.length < 3) return summaries;
-  return trendRange(summaries, rangeStart.selectedIndex, rangeEnd.selectedIndex);
+  const range = rangeRestricted() ? trendRange(summaries, rangeStart.selectedIndex, rangeEnd.selectedIndex) : summaries;
+  return range.filter((summary) =>
+    (!threshold.value || summary.minConfidence === threshold.value) &&
+    (!completeness.value || summaryCompleteness(summary) === completeness.value));
 }
 
 export function summaryText(selected = selectedSummaries()) {
@@ -193,28 +206,43 @@ function controls(selected = selectedSummaries()) {
   $('timeline').inert = !!pending;
 }
 
-function render() {
-  cancelTransfer();
-  const selected = selectedSummaries();
-  controls(selected);
-  const filtered = selected.length < summaries.length;
+function renderRange(count) {
+  const restricted = rangeRestricted();
+  const filters = [];
+  if (threshold.value) filters.push('最低置信度为' + CONFIDENCE_TEXT[threshold.value]);
+  if (completeness.value) filters.push(completeness.selectedOptions[0].textContent);
+  const filtered = restricted || filters.length > 0;
+  // 删除后即使不足三份也保留筛选入口，直到用户清除筛选。
+  rangeButton.hidden = summaries.length < 3 && !filtered;
+  if (rangeButton.hidden) showRangePanel(false);
   for (const option of rangeStart.options) option.disabled = option.index >= rangeEnd.selectedIndex;
   for (const option of rangeEnd.options) option.disabled = option.index <= rangeStart.selectedIndex;
   $('btn-range-clear').disabled = !filtered;
   rangeButton.classList.toggle('filtered', filtered);
   const actions = input.disabled ? '打印和对比' : '下载、打印和对比';
-  let rangeNote = filtered
-    ? `共 ${summaries.length} 份摘要，${actions}仅包含第 ${rangeStart.value} 至 ${rangeEnd.value} 份。` : '';
-  if (filtered && hideTime.checked) {
+  const bounds = `第 ${rangeStart.value} 至 ${rangeEnd.value} 份`;
+  let rangeNote = restricted ? `共 ${summaries.length} 份摘要，${actions}仅包含${bounds}。` : '';
+  if (filters.length) {
+    const scope = restricted ? bounds : `全部 ${summaries.length} 份`;
+    rangeNote = `${scope}中，符合“${filters.join('、')}”的有 ${count} 份。`;
+    rangeNote += count >= 2 ? `${actions}只包含筛选结果，差值按显示顺序计算。` : '请调整筛选条件，至少需要 2 份才能查看趋势。';
+  }
+  if (filtered && count >= 2 && hideTime.checked) {
     rangeNote += input.disabled ? '对比从 1 开始编号，打印保留原序号。'
       : 'HTML、CSV、JSON 和对比从 1 开始编号，打印保留原序号。';
   }
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
+}
+
+function render() {
+  cancelTransfer();
+  const selected = selectedSummaries();
+  controls(selected);
+  renderRange(selected.length);
+  $('results').hidden = !selected.length;
   $('timeline').hidden = !summaries.length;
   $('source-title').textContent = hideTime.checked ? '按序号查看统计变化' : '按时间查看统计变化';
   $('csv-time').textContent = hideTime.checked ? '（无时间）' : '（含 UTC 时间）';
-  rangeButton.textContent = hideTime.checked ? '摘要范围' : '时间范围';
-  rangePanel.setAttribute('aria-label', rangeButton.textContent);
   $('record-title').textContent = hideTime.checked ? '摘要序号' : '导出时间';
   $('timeline-title').textContent = `${hideTime.checked ? '摘要序列' : '时间线'}（${selected.length} 份）`;
   renderMetricList(selected);
@@ -242,9 +270,10 @@ function renderMetric(selected) {
   $('overview').classList.toggle('wide-values', digits > 8);
   $('points').style.setProperty('--value-width', Math.max(3, digits) + 'ch');
   $('points').classList.toggle('wide-values', digits > 6);
-  const offset = Math.max(0, rangeStart.selectedIndex);
-  $('points').replaceChildren(...trend.points.map((point, index) => row(point, offset + index, trend.peak)));
-  chart.render(trend, label, offset, hideTime.checked);
+  // 区间内的编号可能不连续。始终引用原摘要，时间相同或计数相同也能选中正确的一份。
+  const ordinals = selected.map((summary) => summaries.indexOf(summary) + 1);
+  $('points').replaceChildren(...trend.points.map((point, index) => row(point, ordinals[index] - 1, trend.peak)));
+  chart.render(trend, label, ordinals, hideTime.checked);
 }
 
 export function clear() {
@@ -268,11 +297,12 @@ function moreSummariesHint() {
 }
 
 function remove(index) {
-  const filtered = selectedSummaries().length < summaries.length;
+  const filtered = rangeRestricted();
   // 只在本页保留最近移除的一份，按原下标插回，避免同一时刻的摘要重排。
   const [summary] = summaries.splice(index, 1);
   removed = {
     index, summary, restorePoint: chart.rememberPoint(),
+    threshold: threshold.value, completeness: completeness.value,
     start: rangeStart.selectedIndex, end: rangeEnd.selectedIndex, expanded: !rangePanel.hidden,
   };
   $('error').textContent = '';
@@ -281,13 +311,17 @@ function remove(index) {
   $('feedback').textContent = remaining + range + moreSummariesHint() + '可撤销上次移除。';
   resetRange();
   render();
-  const next = $('points').rows[Math.min(index, summaries.length - 1)];
+  const selected = selectedSummaries();
+  const nextIndex = selected.findIndex((entry) => summaries.indexOf(entry) >= index);
+  const next = $('points').rows[nextIndex < 0 ? selected.length - 1 : nextIndex];
   (next?.querySelector('button') ?? $('btn-undo')).focus();
 }
 
 function undoRemoval() {
   if (!removed || pending) return;
   const { index, summary, start, end, expanded, restorePoint } = removed;
+  threshold.value = removed.threshold;
+  completeness.value = removed.completeness;
   removed = null;
   summaries.splice(index, 0, summary);
   resetRange(start, end);
@@ -296,7 +330,7 @@ function undoRemoval() {
   $('error').textContent = '';
   $('feedback').textContent = `已恢复第 ${index + 1} 份摘要。` + moreSummariesHint();
   render();
-  $('points').rows[index - Math.max(0, start)].querySelector('button').focus();
+  $('points').rows[selectedSummaries().indexOf(summary)].querySelector('button').focus();
 }
 
 async function importFiles(selected) {
@@ -327,6 +361,7 @@ export function importSummaryText(text) {
 }
 
 function allShown() {
+  if (threshold.value || completeness.value) return '已重置起止范围，保留筛选条件。';
   return hideTime.checked ? '已显示全部摘要。' : '已恢复全部时间范围。';
 }
 
@@ -339,7 +374,7 @@ function applyImport(result) {
     return false;
   }
   const added = result.summaries.length - summaries.length;
-  const filtered = selectedSummaries().length < summaries.length;
+  const filtered = rangeRestricted();
   if (!summaries.length) metric.selectedIndex = 0;
   removed = null;
   summaries = result.summaries;
@@ -383,12 +418,14 @@ rangeButton.addEventListener('click', () => showRangePanel(rangePanel.hidden));
 rangePanel.addEventListener('change', () => {
   $('feedback').textContent = '';
   render();
+  if (rangeButton.hidden) metric.focus();
 });
 $('btn-range-clear').addEventListener('click', () => {
+  clearFilters();
   resetRange();
   render();
   $('feedback').textContent = `已显示全部 ${summaries.length} 份摘要。`;
-  rangeStart.focus();
+  (rangeButton.hidden ? metric : rangeStart).focus();
 });
 $('btn-clear').addEventListener('click', () => {
   clear();

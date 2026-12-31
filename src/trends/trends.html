@@ -45,11 +45,27 @@
         <label for="metric">查看指标</label>
         <select id="metric" aria-controls="overview warnings trend-chart results"></select>
         <a id="btn-compare" href="../compare/compare.html" title="在新标签页对比当前区间内的首尾摘要，可改选其他摘要" hidden>对比首尾</a>
-        <button type="button" id="btn-range" aria-expanded="false" aria-controls="range-panel" hidden>时间范围</button>
+        <button type="button" id="btn-range" aria-expanded="false" aria-controls="range-panel" hidden>范围与筛选</button>
       </div>
-      <div id="range-panel" role="group" aria-label="时间范围" hidden>
+      <div id="range-panel" role="group" aria-label="范围与筛选" hidden>
         <label>起始摘要<select id="range-start" aria-controls="metric-overview overview warnings trend-chart results"></select></label>
         <label>结束摘要<select id="range-end" aria-controls="metric-overview overview warnings trend-chart results"></select></label>
+        <label>最低置信度
+          <select id="filter-threshold" autocomplete="off" aria-controls="range-note overview results">
+            <option value="">全部</option>
+            <option value="high">高</option>
+            <option value="medium">中</option>
+            <option value="low">低</option>
+          </select>
+        </label>
+        <label>报告完整性
+          <select id="filter-completeness" autocomplete="off" aria-controls="range-note overview results">
+            <option value="">全部</option>
+            <option value="complete">完整</option>
+            <option value="incomplete">不完整</option>
+            <option value="unknown">完整性未知</option>
+          </select>
+        </label>
         <button type="button" id="btn-range-clear" disabled>显示全部</button>
       </div>
       <p id="range-note" role="status"></p>

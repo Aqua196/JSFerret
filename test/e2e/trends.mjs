@@ -45,6 +45,66 @@ function sample(count, day, millis = 0) {
   return file(JSON.stringify(summary));
 }
 
+async function checkFilters(page, check, shots) {
+  const rows = page.locator('#points tr');
+  const values = async () => (await rows.locator('.value').allTextContents()).join();
+  const confidence = page.locator('#filter-threshold');
+  const completeness = page.locator('#filter-completeness');
+  await page.press('#btn-range', 'Enter');
+  await page.selectOption('#range-start', '2');
+  await confidence.selectOption('low');
+  await completeness.selectOption('complete');
+  check('摘要筛选：范围、最低置信度和报告完整性取交集，按筛选后的相邻项计算差值',
+    await values() === '75,59,82,94' && (await rows.locator('.delta').allTextContents()).join() === '—,-16,+23,+12' &&
+    await page.isHidden('#warnings') && (await page.innerText('#range-note')).includes('4 份'));
+  await page.selectOption('#range-start', '1');
+  await page.check('#hide-time');
+  await page.selectOption('#point-index', '5');
+  await page.press('#point-index', 'ArrowLeft');
+  check('摘要筛选：键盘查看跨过筛掉的项，保留原序号，隐藏时间',
+    await page.inputValue('#point-index') === '1' && (await rows.locator('.delta').allTextContents()).join() === '—,+55,-16,+23,+12' &&
+    !(await page.locator('time, [datetime]').count()) && (await rows.locator('th').allTextContents()).join() === '第 1 份,第 5 份,第 6 份,第 7 份,第 8 份');
+  await captureTimeline(page, path.join(shots, 'trends-filtered.png'));
+  const json = await downloadText(page, '#btn-collection');
+  const csv = await downloadText(page, '#btn-metric-csv');
+  const transfer = await page.evaluate(async () => {
+    const { summaryText, summarySignal } = await import('./trends.js');
+    window.pendingFilter = summarySignal();
+    return summaryText();
+  });
+  check('摘要筛选：下载和转交只含可见项，文件内重新编号',
+    transfer === json && !json.includes('exportedAt') && parseSummaryFile(json).map((s) => s.counts.api).join() === '20,75,59,82,94' &&
+    csv.trim().split('\r\n').slice(1).join('|') === '1,低,完整,20,|2,低,完整,75,55|3,低,完整,59,-16|4,低,完整,82,23|5,低,完整,94,12');
+  await page.emulateMedia({ media: 'print' });
+  check('摘要筛选：打印保留可见项及其原序号，省略筛选条件栏',
+    await page.isHidden('#range-panel') && await page.isVisible('#trend-print-chart') && await rows.count() === 5 &&
+    await rows.nth(1).locator('th').textContent() === '第 5 份');
+  // 解除媒体模拟，后面的首次打印要由浏览器自行切换到打印样式。
+  await page.emulateMedia({ media: null });
+  await confidence.selectOption('high');
+  check('摘要筛选：没有匹配项时清空结果和图表，取消尚未送达的转交',
+    await page.evaluate(() => window.pendingFilter.aborted) && !await rows.count() && await page.isHidden('#results') &&
+    await page.isHidden('#trend-inspector') && await page.isHidden('#btn-compare') && await page.isDisabled('#btn-print') &&
+    (await page.innerText('#range-note')).includes('0 份'));
+  await completeness.selectOption('incomplete');
+  check('摘要筛选：只剩一份可查看原始行，保持导出关闭',
+    await values() === '47' && await page.isHidden('#exports') && await page.isHidden('#trend-chart') && await page.isDisabled('#btn-collection'));
+  await confidence.selectOption('low');
+  await completeness.selectOption('unknown');
+  check('摘要筛选：完整性未知与已知不完整分开选择', await values() === '35');
+  await rows.first().locator('button').press('Enter');
+  await page.press('#btn-range-clear', 'Enter');
+  await page.keyboard.press('Control+z');
+  check('摘要筛选：撤销移除恢复原条件、序号和焦点',
+    await values() === '35' && await confidence.inputValue() === 'low' && await completeness.inputValue() === 'unknown' &&
+    await page.isVisible('#points button:focus') && await rows.locator('th').textContent() === '第 3 份');
+  await page.press('#btn-range-clear', 'Enter');
+  await page.uncheck('#hide-time');
+  await page.press('#btn-range', 'Enter');
+  check('摘要筛选：显示全部恢复原有八份记录', !await confidence.inputValue() && !await completeness.inputValue() &&
+    await page.locator('#points time').count() === 8 && await page.isDisabled('#btn-range-clear'));
+}
+
 async function checkHiddenTime(page, importFiles, check, shots) {
   const toggle = page.getByRole('checkbox', { name: '隐藏导出时间' });
   const main = page.locator('main');
@@ -270,6 +330,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：折线图关联明细表并提供可读的指标和峰值',
       await page.getByRole('img', { name: /发现总数.*最高 94/ }).isVisible() && await chart.getAttribute('aria-details') === 'results');
     await captureTimeline(page, path.join(shots, 'trends.png'));
+    await checkFilters(page, check, shots);
     check('摘要趋势：概览默认收起，变化和缺失分别计数，跳过完整且不变的指标',
       await metrics.isVisible() && !await metrics.evaluate((panel) => panel.open) &&
       (await expandMetrics.innerText()).includes('5 项变化 · 3 项有缺失') && await choices.count() === 6);
@@ -534,7 +595,8 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.keyboard.press('Control+z');
     check('摘要趋势：清空后画布和标签均已擦除，旧记录无法撤销',
       await undo.isHidden() && !await rows.count() && !await page.textContent('#removed-summary') &&
-      await page.locator('#range-panel option').count() === 0 && !await page.textContent('#range-note') &&
+      await page.locator('#range-start option, #range-end option').count() === 0 && !await page.textContent('#range-note') &&
+      !await page.inputValue('#filter-threshold') && !await page.inputValue('#filter-completeness') &&
       !await page.locator('#point-index option').count() && !await page.textContent('#point-detail') &&
       await chartsCleared() && await metricsCleared());
     await importFiles(batch.slice(0, 2));
