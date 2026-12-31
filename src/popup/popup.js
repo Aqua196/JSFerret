@@ -17,6 +17,7 @@ import { fileCounts, matchesFileStatus, incomplete, hasReport } from '../core/re
 import { expiresAt, isExpired } from '../core/retention.js';
 import { CATEGORIES, CATEGORY_LABELS, CONFIDENCE_RANK, countByCategory, sortFindings, confidenceAtLeast } from '../core/findings.js';
 import { filterFindings, exportSummary, exportJSON, exportTXT, exportApiPaths, exportFullUrls, exportFileName } from '../core/export.js';
+import { exportSummaryFile } from '../core/summary.js';
 import { rootDomain, safeURL } from '../core/domain.js';
 
 const PAGE_SIZE = 300;
@@ -530,6 +531,7 @@ function renderStatistics() {
   const visible = ui.statsOnly && !snap?.paused && !snap?.storageError && hasReport(snap);
   $('statistics').hidden = !visible;
   $('btn-summary').disabled = !visible;
+  $('btn-sequence').disabled = !visible;
   if (!visible) {
     $('stats-counts').replaceChildren();
     $('stats-note').textContent = '';
@@ -624,14 +626,18 @@ function copyList() {
 
 function doExport(kind) {
   if (expireIfDue()) return;
-  if (ui.statsOnly ? kind !== 'summary' || $('statistics').hidden : $('list').hidden) return;
+  const isSummary = kind === 'summary' || kind === 'sequence';
+  if (ui.statsOnly ? !isSummary || $('statistics').hidden : $('list').hidden) return;
   const snap = ui.snapshot;
   if (!hasReport(snap)) return toast('没有可导出的数据', { error: true });
   const pageUrl = snap.pageUrl;
   const options = { minConfidence: ui.minConf };
   let text;
-  if (kind === 'summary') text = exportSummary(snap, options);
-  else if (kind === 'json') text = exportJSON(snap, options);
+  if (isSummary) {
+    const summary = exportSummary(snap, options);
+    text = kind === 'sequence' ? exportSummaryFile([JSON.parse(summary)], { hideTime: true }) : summary;
+    if (!text) return toast('无法生成匿名摘要，请重试', { error: true });
+  } else if (kind === 'json') text = exportJSON(snap, options);
   else if (kind === 'txt') text = exportTXT(snap, options);
   else if (kind === 'paths') {
     text = exportApiPaths(snap.findings, options);
@@ -642,10 +648,11 @@ function doExport(kind) {
     if (!text) return toast('没有可导出的 URL（检查前缀是否是合法 URL）', { error: true });
   } else return;
   if (expireIfDue()) return;
-  const ext = { summary: 'summary.json', paths: 'paths.txt', urls: 'urls.txt' }[kind] || kind;
-  downloadText(exportFileName(pageUrl, ext), text, ext.endsWith('json') ? 'application/json' : 'text/plain');
+  const ext = { summary: 'summary.json', sequence: 'json', paths: 'paths.txt', urls: 'urls.txt' }[kind] || kind;
+  const filename = kind === 'sequence' ? 'jsferret-sequence.json' : exportFileName(pageUrl, ext);
+  downloadText(filename, text, ext.endsWith('json') ? 'application/json' : 'text/plain');
   closeExportMenu();
-  $(ui.statsOnly ? 'btn-summary' : 'btn-export').focus();
+  $(ui.statsOnly ? 'btn-' + kind : 'btn-export').focus();
   toast('已开始下载');
 }
 
@@ -999,6 +1006,7 @@ function downloadReport(kind) {
   }
 }
 $('btn-summary').addEventListener('click', () => downloadReport('summary'));
+$('btn-sequence').addEventListener('click', () => downloadReport('sequence'));
 $('export-menu').addEventListener('click', (e) => {
   e.stopPropagation();
   const kind = e.target.closest('button')?.dataset.export;
@@ -1009,7 +1017,7 @@ document.addEventListener('focusin', (e) => {
   if (!e.target.closest('.menu')) closeExportMenu();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.repeat && e.target.matches('.menu button, .actions button, #notice button, #btn-summary, #btn-sessions')) {
+  if (e.key === 'Enter' && e.repeat && e.target.matches('.menu button, .actions button, #notice button, .stats-exports button, #btn-sessions')) {
     e.preventDefault();
     return;
   }

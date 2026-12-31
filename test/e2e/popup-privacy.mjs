@@ -1,11 +1,22 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { parseSummary } from '../../src/core/summary.js';
+import { exportSummaryFile, parseSummary, parseSummaryFile } from '../../src/core/summary.js';
 import { MSG } from '../../src/shared/messages.js';
 
 const toggle = '#btn-stats-only';
 const key = 'jsferret.statsOnly';
 const anonymous = (text) => !/localhost|private-display-marker|\/api\//i.test(text);
+
+async function downloadSequence(page) {
+  const [file] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]);
+  const text = await readFile(await file.path(), 'utf8');
+  const items = parseSummaryFile(text);
+  return {
+    text,
+    valid: file.suggestedFilename() === 'jsferret-sequence.json' && anonymous(text) &&
+      !text.includes('exportedAt') && items?.length === 1 && items[0].exportedAt === null,
+  };
+}
 
 async function concealed(page) {
   return anonymous(await page.content()) && await page.evaluate(() =>
@@ -75,6 +86,14 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     const counts = await page.locator('#tabs .count').allTextContents();
     await page.locator('.row-main').first().click();
     await page.fill('#search', 'private-display-marker');
+    await page.press('#btn-export', 'Enter');
+    await page.keyboard.press('Tab');
+    check('弹窗键盘：带时间的摘要之后可直接选择无时间摘要',
+      await page.locator('[data-export="sequence"]:focus').count() === 1);
+    const menuSequence = await downloadSequence(page);
+    check('弹窗：无时间摘要省略时间和页面标识，下载后收起菜单并归还焦点',
+      menuSequence.valid && await page.isHidden('#export-menu') &&
+      await page.evaluate(() => document.activeElement.id === 'btn-export'));
     await page.click('#btn-export');
     await page.fill('#export-base', 'https://private-display-marker.invalid');
     await popup.focus('#btn-rescan');
@@ -99,6 +118,12 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     check('仅显示统计：下载的匿名 JSON 与屏幕计数一致，文件名和内容均无站点',
       summary && anonymous(file.suggestedFilename() + text) && Object.values(summary.counts).join() === shown.join() &&
       Object.values(summary.files).reduce((sum, value) => sum + value, 0) === Number(counts.at(-1)));
+    await page.keyboard.press('Tab');
+    const statsSequence = await downloadSequence(page);
+    check('仅显示统计：两种视图的无时间摘要一致，保留全部计数和下载按钮焦点',
+      statsSequence.valid && statsSequence.text === menuSequence.text &&
+      statsSequence.text === exportSummaryFile([summary], { hideTime: true }) &&
+      await page.evaluate(() => document.activeElement.id === 'btn-sequence'));
 
     await reopened.addInitScript(() => {
       window.detailsShown = false;
@@ -145,7 +170,7 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     await page.waitForFunction(() => document.getElementById('scope-pill').textContent === '已暂停');
     check('仅显示统计：清空暂停后移除计数和匿名下载，保留隐私开关',
       await concealed(page) && !await page.locator('#stats-counts dd').count() && await page.isDisabled('#btn-summary') &&
-      await page.getAttribute(toggle, 'aria-pressed') === 'true');
+      await page.isDisabled('#btn-sequence') && await page.getAttribute(toggle, 'aria-pressed') === 'true');
   } finally {
     await Promise.all([page.close(), reopened.close()]);
     for (const previous of existing) {
