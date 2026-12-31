@@ -1,10 +1,12 @@
-import { compareSummaries, exportSummaryCollection, inspectSummaryFile, MAX_SUMMARIES } from '../core/summary.js';
+import {
+  compareSummaries, exportSummaryFile, hasUndatedSummary, inspectSummaryFile, MAX_SUMMARIES,
+} from '../core/summary.js';
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { readSummaryFile } from '../shared/summary-input.js';
-import { formatReportTime } from '../shared/report-time.js';
+import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { exportComparisonCSV, LOSS_LABELS, reportStatus } from '../shared/report-csv.js';
 
 const page = document.querySelector('main');
@@ -13,15 +15,14 @@ const entries = { a: null, b: null };
 let pendingPair = null;
 const changesOnly = $('changes-only');
 const hideTime = $('hide-time');
-const byExportTime = (a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt);
 const importErrors = {
   read: '读取失败，请重新选择文件。',
   encoding: '无法按 UTF-8 解码，请使用 UTF-8 编码的 JSON。',
   size: '超过 32 KiB。完整报告请先用「报告脱敏」生成摘要。',
   invalid: '损坏或格式不符，请从 JSFerret 重新导出匿名摘要 JSON。',
   report: '是完整报告，请先用「报告脱敏」生成摘要。',
-  limit: `包含超过 ${MAX_SUMMARIES} 份摘要，请选择较小的合集。`,
-  collection: '是合集，请在下方 A 或 B 单独导入。',
+  limit: `包含超过 ${MAX_SUMMARIES} 份摘要，请选择较小的合集或序列。`,
+  collection: '包含多份摘要，请在下方 A 或 B 单独导入合集或序列。',
 };
 const groups = [
   ['发现类别', 'counts', CATEGORY_LABELS],
@@ -29,6 +30,11 @@ const groups = [
   ['置信度', 'confidence', CONFIDENCE_TEXT],
   ['截断与丢弃', 'losses', LOSS_LABELS],
 ];
+
+function sortIfDated(items, otherSide) {
+  if (hasUndatedSummary([...items, otherSide])) return;
+  items.sort((a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt));
+}
 
 function summaryDetails({ summary, collection }) {
   const position = collection
@@ -105,14 +111,21 @@ function renderTables(diff) {
 }
 
 function renderSources() {
+  const undated = hasUndatedSummary([entries.a?.summary, entries.b?.summary]);
+  const wasHidden = hideTime.checked;
+  const hidden = setTimePrivacy(hideTime, undated);
+  // 文件读取期间可能已打开会话列表。自动隐藏时间时也要清除其中的日期和来源。
+  if (hidden && !wasHidden) hideTime.dispatchEvent(new Event('input'));
   renderSource('a');
   renderSource('b');
-  $('btn-clear').disabled = !entries.a && !entries.b && !pendingPair && !hideTime.checked &&
+  $('btn-clear').disabled = !entries.a && !entries.b && !pendingPair && !hidden &&
     !$('error-pair').textContent && !$('error').textContent;
-  // 合集必须包含原始时间。隐藏时仅允许打印和导出省去时间的 CSV。
-  const canSave = !$('comparison').hidden && !hideTime.checked;
-  $('btn-collection').disabled = !canSave;
-  $('save-pair').hidden = !canSave;
+  $('btn-collection').disabled = $('comparison').hidden;
+  $('save-pair').hidden = $('comparison').hidden;
+  $('btn-collection').textContent = hidden ? '保存无时间序列 JSON' : '保存匿名合集 JSON';
+  $('collection-hint').textContent = hidden
+    ? '仅保存当前两份摘要，省略导出时间。重新导入时保留 A、B 顺序。'
+    : '按 A、B 顺序保存当前两份摘要，保留原始导出时间。重新导入时按时间排序。';
 }
 
 function render(pairError = '') {
@@ -183,7 +196,7 @@ export async function readSummaries(side, read, failure, { replaceFile = false }
     entries[side] = { summary: items[0] };
   } else {
     // 两侧独立选择，保留另一侧已选或正在读取的摘要。
-    items.sort(byExportTime);
+    sortIfDated(items, entries[side === 'a' ? 'b' : 'a']?.summary);
     if (side === 'a' || (!entries.a?.summary && !entries.a?.loading)) entries.a = { collection: items, summary: items[0] };
     if (side === 'b' || (!entries.b?.summary && !entries.b?.loading)) entries.b = { collection: items, summary: items.at(-1) };
   }
@@ -219,7 +232,7 @@ async function readPair(files) {
     }
     pair.push(result.summaries[0]);
   }
-  pair.sort(byExportTime);
+  sortIfDated(pair);
   entries.a = { summary: pair[0] };
   entries.b = { summary: pair[1] };
   changesOnly.checked = false;
@@ -232,7 +245,7 @@ for (const side of ['a', 'b']) {
   const input = $(`file-${side}`);
   bindFileInput(input, $(`pick-${side}`), (files) => {
     readSummaries(side, () => files.length === 1 ? readSummaryFile(files[0]) : null,
-      '每侧一次只能导入一份摘要或合集。', { replaceFile: true });
+      '每侧一次只能导入一个摘要、合集或序列文件。', { replaceFile: true });
   });
   const select = $(`collection-${side}`);
   select.addEventListener('change', () => {
@@ -266,8 +279,8 @@ $('btn-csv').addEventListener('click', () => {
   download('jsferret-compare.csv', 'text/csv', (a, b) => exportComparisonCSV(a, b, { hideTime: hideTime.checked }));
 });
 $('btn-collection').addEventListener('click', () => {
-  if (hideTime.checked) return;
-  download('jsferret-collection.json', 'application/json', (a, b) => exportSummaryCollection([a, b]));
+  const filename = hideTime.checked ? 'jsferret-sequence.json' : 'jsferret-collection.json';
+  download(filename, 'application/json', (a, b) => exportSummaryFile([a, b], { hideTime: hideTime.checked }));
 });
 $('btn-print').addEventListener('click', () => window.print());
 

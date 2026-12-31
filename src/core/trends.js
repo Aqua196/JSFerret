@@ -1,4 +1,4 @@
-import { compareSummaries, inspectSummaryFile, MAX_SUMMARIES, summaryCompleteness } from './summary.js';
+import { compareSummaries, hasUndatedSummary, inspectSummaryFile, MAX_SUMMARIES, summaryCompleteness } from './summary.js';
 
 export const MAX_TREND_SUMMARIES = MAX_SUMMARIES;
 
@@ -9,6 +9,10 @@ export function mergeTrendFiles(current, files) {
     if (error) return { error, fileNumber: index + 1 };
     if (combined.length + summaries.length > MAX_SUMMARIES) return { error: 'limit', fileNumber: index + 1 };
     combined.push(...summaries);
+  }
+  // 无时间序列无法按时间插入。保留当前顺序并依次追加，避免移除某项后又露出原时间。
+  if (hasUndatedSummary(combined)) {
+    return { summaries: combined.map((item) => ({ ...item, exportedAt: null })) };
   }
   return { summaries: combined.sort((a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt)) };
 }

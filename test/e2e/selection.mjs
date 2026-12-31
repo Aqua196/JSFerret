@@ -120,7 +120,8 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
       await status.filter({ hasText: '已在新标签页打开' }).waitFor();
       check(`会话直达：等待${title}时点击标题及隐藏时间仍能接收，按新隐私选项显示`,
         waiting && await target.isChecked('#hide-time') && !await target.locator('time, [datetime]').count() &&
-        await target.isDisabled('#btn-collection') && await anonymous(target));
+        await target.isEnabled('#btn-collection') && (await target.innerText('#btn-collection')).includes('无时间') &&
+        await anonymous(target));
     } finally {
       await target.close();
     }

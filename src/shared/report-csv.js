@@ -1,5 +1,5 @@
 import { CATEGORY_LABELS } from '../core/findings.js';
-import { compareSummaries, SUMMARY_FILE_STATUSES, summaryCompleteness } from '../core/summary.js';
+import { compareSummaries, hasUndatedSummary, SUMMARY_FILE_STATUSES, summaryCompleteness } from '../core/summary.js';
 import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from './format.js';
 
@@ -66,7 +66,9 @@ export function exportComparisonCSV(a, b, { hideTime = false } = {}) {
   const right = metadata(b);
   const diff = compareSummaries(a, b);
   const rows = [['分组', '指标', '基准 A', '对比 B', '差值（B−A）']];
-  if (!hideTime) rows.push(['摘要', timestampLabel, timestamp(a.exportedAt), timestamp(b.exportedAt), '']);
+  if (!hideTime && !hasUndatedSummary([a, b])) {
+    rows.push(['摘要', timestampLabel, timestamp(a.exportedAt), timestamp(b.exportedAt), '']);
+  }
   rows.push(
     ...metadataLabels.map((label, i) => ['摘要', label, left[i], right[i], '']),
     ...metrics.map(({ group, key, title, label }) => {
@@ -78,11 +80,12 @@ export function exportComparisonCSV(a, b, { hideTime = false } = {}) {
 }
 
 export function exportTrendsCSV(summaries, { hideTime = false } = {}) {
+  const numbered = hideTime || hasUndatedSummary(summaries);
   return csv([
-    [hideTime ? '区间序号' : timestampLabel, ...metadataLabels, ...metrics.map((metric) => metric.heading)],
+    [numbered ? '区间序号' : timestampLabel, ...metadataLabels, ...metrics.map((metric) => metric.heading)],
     ...summaries.map((summary, index) => {
       const values = compareSummaries(summary, summary);
-      const identifier = hideTime ? index + 1 : timestamp(summary.exportedAt);
+      const identifier = numbered ? index + 1 : timestamp(summary.exportedAt);
       return [identifier, ...metadata(summary), ...metrics.map(({ group, key }) => number(values[group][key].a))];
     }),
   ]);

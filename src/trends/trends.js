@@ -1,11 +1,11 @@
 import { CATEGORY_LABELS } from '../core/findings.js';
-import { exportSummaryCollection, inspectSummaryFile } from '../core/summary.js';
+import { exportSummaryFile, hasUndatedSummary, inspectSummaryFile } from '../core/summary.js';
 import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, trendRange } from '../core/trends.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { exportTrendMetricCSV, exportTrendsCSV, LOSS_LABELS, reportStatus, trendMetricLabel } from '../shared/report-csv.js';
-import { formatReportTime } from '../shared/report-time.js';
+import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { createTrendChart } from './chart.js';
 
@@ -27,9 +27,9 @@ const importErrors = {
   read: '读取失败，请重新选择文件。',
   encoding: '无法按 UTF-8 解码，请使用 UTF-8 编码的 JSON。',
   size: '超过 32 KiB。完整报告请先用「报告脱敏」生成摘要。',
-  invalid: '损坏或格式不符，请选择 JSFerret 摘要或合集 JSON。',
+  invalid: '损坏或格式不符，请选择 JSFerret 摘要、合集或无时间序列 JSON。',
   report: '是完整报告，请先用「报告脱敏」生成摘要。',
-  limit: `会使摘要总数超过 ${MAX_TREND_SUMMARIES} 份（按合集展开后的份数计算）。请减少本批摘要或移除已有摘要。`,
+  limit: `会使摘要总数超过 ${MAX_TREND_SUMMARIES} 份（按合集或序列展开后的份数计算）。请减少本批摘要或移除已有摘要。`,
 };
 let summaries = [];
 let pending = null;
@@ -92,7 +92,7 @@ function renderMetricList(selected) {
 function overview(trend, label) {
   if (trend.points.length < 2) return [];
   const fields = [
-    ['最新值', trend.latest], ['较首份', change(trend.change)],
+    [hideTime.checked ? '末份值' : '最新值', trend.latest], ['较首份', change(trend.change)],
     ['最小值', trend.minimum], ['最大值', trend.peak],
     ['已知', `${trend.knownCount} 份`], ['缺失', `${trend.missingCount} 份`],
   ];
@@ -134,6 +134,7 @@ function showRangePanel(open) {
 }
 
 function resetRange(start = 0, end = summaries.length - 1) {
+  const hidden = setTimePrivacy(hideTime, hasUndatedSummary(summaries));
   const available = summaries.length >= 3;
   rangeButton.hidden = !available;
   if (!available) showRangePanel(false);
@@ -142,7 +143,7 @@ function resetRange(start = 0, end = summaries.length - 1) {
     if (!available) continue;
     select.append(...summaries.map((summary, index) => {
       // 序号放在开头，便于键盘输入数字定位。
-      const label = hideTime.checked ? `${index + 1} / ${summaries.length}` : `${index + 1} · ${formatReportTime(summary.exportedAt)}`;
+      const label = hidden ? `${index + 1} / ${summaries.length}` : `${index + 1} · ${formatReportTime(summary.exportedAt)}`;
       return h('option', { value: index + 1 }, label);
     }));
   }
@@ -155,12 +156,18 @@ function selectedSummaries() {
   return trendRange(summaries, rangeStart.selectedIndex, rangeEnd.selectedIndex);
 }
 
-export function summaryText() {
-  return pending || hideTime.checked ? null : exportSummaryCollection(selectedSummaries());
+export function summaryText(selected = selectedSummaries()) {
+  if (pending || selected.length < 2) return null;
+  return exportSummaryFile(selected, { hideTime: hideTime.checked });
 }
 
 export function summarySignal() {
   return rangeScope.signal;
+}
+
+function cancelTransfer() {
+  rangeScope.abort();
+  rangeScope = new AbortController();
 }
 
 function controls(selected = selectedSummaries()) {
@@ -171,18 +178,19 @@ function controls(selected = selectedSummaries()) {
   $('removed-summary').textContent = removed ? `已移除第 ${removed.index + 1} 份摘要` : '';
   $('btn-undo').disabled = !!pending || !removed;
   const disabled = !!pending || selected.length < 2;
-  $('btn-compare').hidden = disabled || hideTime.checked;
+  $('btn-compare').hidden = disabled;
   $('exports').hidden = selected.length < 2;
   $('btn-csv').disabled = disabled;
   $('btn-metric-csv').disabled = disabled;
-  $('btn-collection').disabled = disabled || hideTime.checked;
+  $('btn-collection').disabled = disabled;
+  const jsonLabel = hideTime.checked ? '下载序列 JSON' : '下载合集 JSON';
+  $('btn-collection').replaceChildren(jsonLabel, h('span', {}, hideTime.checked ? '（无时间）' : '（含 UTC 时间）'));
   $('btn-print').disabled = disabled;
   $('timeline').inert = !!pending;
 }
 
 function render() {
-  rangeScope.abort();
-  if (!hideTime.checked) rangeScope = new AbortController();
+  cancelTransfer();
   const selected = selectedSummaries();
   controls(selected);
   const filtered = selected.length < summaries.length;
@@ -190,7 +198,7 @@ function render() {
   for (const option of rangeEnd.options) option.disabled = option.index <= rangeStart.selectedIndex;
   $('btn-range-clear').disabled = !filtered;
   rangeButton.classList.toggle('filtered', filtered);
-  const actions = input.disabled ? '打印' : '下载和打印';
+  const actions = input.disabled ? '打印和对比' : '下载、打印和对比';
   let rangeNote = filtered
     ? `共 ${summaries.length} 份摘要，${actions}仅包含第 ${rangeStart.value} 至 ${rangeEnd.value} 份。` : '';
   if (filtered && hideTime.checked && !input.disabled) rangeNote += 'CSV 从 1 开始编号。';
@@ -262,7 +270,7 @@ function remove(index) {
   };
   $('error').textContent = '';
   const remaining = summaries.length ? `还剩 ${summaries.length} 份摘要。` : '已移除最后一份摘要。';
-  const range = filtered ? '已恢复全部时间范围。' : '';
+  const range = filtered ? allShown() : '';
   $('feedback').textContent = remaining + range + moreSummariesHint() + '可撤销上次移除。';
   resetRange();
   render();
@@ -290,6 +298,7 @@ async function importFiles(selected) {
   const files = Array.from({ length }, (_, index) => readSummaryFile(selected[index]));
   if (selected.length > capacity) files.push({ error: 'limit' });
   const restoreFocus = document.activeElement === pick;
+  cancelTransfer();
   pending = files;
   $('error').textContent = '';
   $('feedback').textContent = '正在本地读取摘要…';
@@ -305,6 +314,10 @@ async function importFiles(selected) {
 
 export function importSummaryText(text) {
   return applyImport(mergeTrendFiles(summaries, [inspectSummaryFile(text)]));
+}
+
+function allShown() {
+  return hideTime.checked ? '已显示全部摘要。' : '已恢复全部时间范围。';
 }
 
 function applyImport(result) {
@@ -323,8 +336,8 @@ function applyImport(result) {
   $('error').textContent = '';
   $('feedback').textContent = `已导入 ${added} 份摘要。`;
   if (summaries.length === 1) $('feedback').textContent += addOneMore;
-  if (filtered) $('feedback').textContent += '已恢复全部时间范围。';
   resetRange();
+  if (filtered) $('feedback').textContent += allShown();
   render();
   return true;
 }
@@ -388,7 +401,8 @@ function download(filename, type, serialize) {
   }
 }
 $('btn-collection').addEventListener('click', () => {
-  if (!hideTime.checked) download('jsferret-collection.json', 'application/json', exportSummaryCollection);
+  const filename = hideTime.checked ? 'jsferret-sequence.json' : 'jsferret-collection.json';
+  download(filename, 'application/json', summaryText);
 });
 $('btn-csv').addEventListener('click', () => {
   download('jsferret-trends.csv', 'text/csv', (selected) => exportTrendsCSV(selected, { hideTime: hideTime.checked }));

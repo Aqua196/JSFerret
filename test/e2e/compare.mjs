@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { exportSummaryCollection, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
+import { exportSummaryCollection, exportSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
 
 async function captureComparison(page, destination, width) {
   // 用一个完整视口拍摄，避免分段截图时在底部重复页头。
@@ -47,11 +47,13 @@ export async function checkComparison({ context, popup, original, report, shots,
   const requests = [];
   page.on('request', (request) => requests.push(request.url()));
   const file = (text) => ({ name: 'private-query-marker.json', mimeType: 'application/json', buffer: Buffer.from(text) });
-  const savedPairMatches = async (a, b) => {
+  const savePair = async () => {
     const [download] = await Promise.all([page.waitForEvent('download'), page.press('#btn-collection', 'Enter')]);
-    const text = await readFile(await download.path(), 'utf8');
-    return download.suggestedFilename() === 'jsferret-collection.json' &&
-      text === exportSummaryCollection([a, b]) && protectedText(text);
+    return { filename: download.suggestedFilename(), text: await readFile(await download.path(), 'utf8') };
+  };
+  const savedPairMatches = async (a, b) => {
+    const { filename, text } = await savePair();
+    return filename === 'jsferret-collection.json' && text === exportSummaryCollection([a, b]) && protectedText(text);
   };
   await page.setInputFiles('#file-a', file(report));
   await page.waitForSelector('#error-a:not(:empty)');
@@ -174,7 +176,8 @@ export async function checkComparison({ context, popup, original, report, shots,
   await hideTime.press('Space');
   const sources = page.locator('.sources');
   check('摘要对比：隐藏导出时间后页面、选项和辅助文字仅保留编号及统计',
-    await hideTime.isChecked() && await page.isDisabled('#btn-collection') && await page.isHidden('#btn-collection') &&
+    await hideTime.isChecked() && await page.isEnabled('#btn-collection') && await page.isVisible('#btn-collection') &&
+    (await page.innerText('#btn-collection')).includes('无时间') &&
     !await page.locator('time, [datetime]').count() && !/2026[-/]|UTC/.test(await sources.ariaSnapshot()) &&
     (await sources.locator('option').allTextContents()).every((text) => /^第 [123] \/ 3 份$/.test(text)) &&
     await page.textContent('#error-pair') === pairError && await filter.isChecked() && Number(await value()) === -delta &&
@@ -184,6 +187,10 @@ export async function checkComparison({ context, popup, original, report, shots,
   check('摘要对比：隐藏时间的 CSV 只省去导出时间行，保留完整指标',
     withoutTime === contents.split('\r\n').filter((row) => !row.startsWith('摘要,导出时间')).join('\r\n') &&
     !withoutTime.includes('UTC') && !withoutTime.includes(first.exportedAt) && protectedText(withoutTime));
+  const sequence = await savePair();
+  check('摘要对比：隐藏时间后按当前 A、B 顺序保存两份统计，JSON 省去时间字段',
+    sequence.filename === 'jsferret-sequence.json' && !sequence.text.includes('exportedAt') &&
+    sequence.text === exportSummaryFile([middle, first], { hideTime: true }) && protectedText(sequence.text));
   await page.selectOption('#collection-a', '2');
   await page.click('#btn-swap');
   await page.emulateMedia({ media: 'print' });
@@ -195,8 +202,9 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.emulateMedia({ media: 'screen' });
   await page.setInputFiles('#file-b', file(original));
   await page.waitForSelector('#comparison');
-  check('摘要对比：替换文件后仍隐藏时间并禁用合集保存',
-    await hideTime.isChecked() && !await page.locator('time').count() && await page.isDisabled('#btn-collection'));
+  check('摘要对比：替换文件后仍隐藏时间并可保存无时间序列',
+    await hideTime.isChecked() && !await page.locator('time').count() && await page.isEnabled('#btn-collection') &&
+    (await page.innerText('#btn-collection')).includes('无时间'));
   await hideTime.uncheck();
   await page.waitForSelector('#meta-b time');
   check('摘要对比：恢复显示后取回原始时间，更换文件时恢复全部指标',
@@ -217,10 +225,68 @@ export async function checkComparison({ context, popup, original, report, shots,
     (await page.textContent('#change-summary')).includes('0 项有变化，3 项无法比较') &&
     (await page.textContent('#warnings')).includes('旧版报告缺少部分统计'));
   await hideTime.check();
+  const legacySequence = await savePair();
   await page.click('#btn-clear');
   check('摘要合集：清空时移除所有选项和时间并禁用导出',
     !await page.locator('option, time').count() && await page.isDisabled('#btn-csv') && await page.isDisabled('#btn-print') &&
     !await hideTime.isChecked() && !await page.isChecked('#changes-only') && !await page.textContent('#change-summary'));
+  const timeLocked = async () => await hideTime.isChecked() && await hideTime.isDisabled() &&
+    await page.isVisible('#undated-hint') && !await page.locator('time, [datetime]').count() &&
+    !/1970|2026[-/]|UTC/.test(await sources.ariaSnapshot());
+  await page.setInputFiles('#file-b', file(legacySequence.text));
+  await page.waitForSelector('#comparison');
+  await filter.press('Space');
+  check('无时间序列：旧版报告再次导入仍保留三项未知差值',
+    await timeLocked() && await metrics.count() === 3 &&
+    (await page.locator('#tables .delta').allTextContents()).every((text) => text === '—') &&
+    (await page.textContent('#warnings')).includes('旧版报告缺少部分统计'));
+  await page.click('#btn-clear');
+  await page.setInputFiles('#file-a', file(sequence.text));
+  await page.waitForSelector('#comparison');
+  check('无时间序列：重新导入保留顺序和差值，整页锁定隐藏时间',
+    await timeLocked() && Number(await value()) === -delta &&
+    await page.inputValue('#collection-a') === '0' && await page.inputValue('#collection-b') === '1' &&
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.selectOption('#collection-b', '0');
+  check('无时间序列：切换编号后按新选择计算和保存', Number(await value()) === 0 &&
+    (await savePair()).text === exportSummaryFile([middle, middle], { hideTime: true }));
+  await page.click('#btn-clear');
+  const single = file(exportSummaryFile([first], { hideTime: true }));
+  await delayPair(page, [pair[0], single]);
+  await page.press('#session-a', 'Enter');
+  await page.waitForSelector('#session-picker[open]');
+  await page.evaluate(() => window.finishPair());
+  await page.waitForSelector('#comparison');
+  check('混合双选：按文件顺序比较，自动隐藏时间并清除读取期间打开的会话列表',
+    await timeLocked() && Number(await value()) === -delta && await page.isHidden('#session-picker') &&
+    !await page.locator('.candidate').count() && protectedText(await page.content()));
+  await page.click('#btn-swap');
+  const mixed = await savePair();
+  check('混合双选：交换后两份摘要均省略导出时间',
+    await timeLocked() && mixed.filename === 'jsferret-sequence.json' && !mixed.text.includes('exportedAt') &&
+    mixed.text === exportSummaryFile([first, last], { hideTime: true }) && protectedText(mixed.text));
+  await page.setInputFiles('#file-a', file('{'));
+  await page.waitForSelector('#error-a:not(:empty)');
+  check('混合双选：替换失败保留隐藏状态和原差值', await timeLocked() && Number(await value()) === delta);
+  await page.setInputFiles('#file-a', pair[1]);
+  await page.waitForSelector('#comparison');
+  check('混合双选：补齐时间后解锁，用户主动取消前仍隐藏导出时间',
+    await hideTime.isEnabled() && await hideTime.isChecked() && !await page.locator('time, #undated-hint').count());
+  await hideTime.uncheck();
+  check('混合双选：恢复原始时间后仍可保存普通合集',
+    await selected('a') === first.exportedAt && await selected('b') === last.exportedAt && await savedPairMatches(first, last));
+  await page.setInputFiles('#file-b', single);
+  await page.waitForSelector('#comparison');
+  check('混合对比：单侧换成无时间摘要也会重新锁定', await timeLocked());
+  await page.setInputFiles('#file-a', file(collection));
+  await page.waitForSelector('#collection-a');
+  check('混合对比：新合集保留文件顺序，选项仅显示编号',
+    await timeLocked() && Number(await value()) === -delta && await page.inputValue('#collection-a') === '0' &&
+    (await sources.locator('option').allTextContents()).join() === '第 1 / 3 份,第 2 / 3 份,第 3 / 3 份' &&
+    (await savePair()).text === exportSummaryFile([last, first], { hideTime: true }));
+  await page.click('#btn-clear');
+  check('混合对比：清空时解除限制并重置时间选项', await hideTime.isEnabled() && !await hideTime.isChecked() &&
+    await hideTime.getAttribute('aria-describedby') === 'time-hint' && await page.isHidden('#save-pair'));
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.press('#pick-pair', 'Enter')]);
   await chooser.setFiles(pair);
   await page.waitForSelector('#comparison');

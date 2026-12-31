@@ -259,7 +259,7 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.equal(help.stderr, '');
   assert.match(help.stdout, /--collection/);
   assert.match(help.stdout, /--compare.*2 份.*B−A/);
-  assert.match(help.stdout, /--hide-time.*序号/);
+  assert.match(help.stdout, /--hide-time.*JSON.*sequence.*序号/);
   assert.match(help.stdout, /--output FILE.*拒绝覆盖/);
   assert.match(help.stdout, /32 KiB/);
   assert.ok(!help.stdout.includes(marker));
@@ -326,12 +326,72 @@ test('对比须展开为两份，数量不符或输入出错时不写表头和�
   checkFailure(run({}, args), /^第 2 份报告：请输入一份/);
 });
 
-test('隐藏时间仅允许 CSV 输出，对比和趋势选项互斥且不可重复', (t) => {
-  const { valid } = fixture(t);
-  const message = /--hide-time.*--csv.*--compare.*JSON/;
-  checkFailure(run({ input: current }, ['--hide-time']), message);
-  checkFailure(run({}, ['--hide-time', '--collection', valid, valid]), message);
-  for (const args of [['--csv', '--compare'], ['--compare', '--compare'], ['--csv', '--hide-time', '--hide-time']]) {
+test('--hide-time 生成可导入的无时间 JSON，单份和合集均可通过标准输入往返', (t) => {
+  const { valid, other } = fixture(t);
+  const summary = anonymizeReport(current);
+  const single = run({ input: current }, ['--hide-time']);
+  assert.equal(single.status, 0);
+  assert.equal(single.stderr, '');
+  assert.equal(JSON.parse(single.stdout).format, 'sequence');
+  assert.doesNotMatch(single.stdout, /exportedAt|2026|private-cli-marker/);
+  assert.deepEqual(parseSummaryFile(single.stdout), [{ ...summary, exportedAt: null }]);
+  assert.equal(run({ input: single.stdout }).stdout, single.stdout);
+  writeFileSync(other, old);
+  const pair = run({}, ['--hide-time', '--collection', other, valid]);
+  assert.equal(pair.status, 0);
+  assert.doesNotMatch(pair.stdout, /exportedAt|2026|private-cli-marker/);
+  const expected = [anonymizeReport(old), summary].map((item) => ({ ...item, exportedAt: null }));
+  assert.deepEqual(parseSummaryFile(pair.stdout), expected);
+  assert.equal(run({ input: pair.stdout }, ['--hide-time']).stdout, pair.stdout);
+  assert.equal(run({ input: pair.stdout }, ['--compare']).stdout, exportComparisonCSV(...expected));
+});
+
+test('混合无时间序列和完整报告时 JSON、趋势和对比 CSV 自动整批省略时间', (t) => {
+  const { valid, other, directory } = fixture(t);
+  const saved = run({ input: old }, ['--hide-time', '--output', other]);
+  assert.equal(saved.status, 0);
+  assert.equal(saved.stdout, '');
+  const single = readFileSync(other, 'utf8');
+  assert.doesNotMatch(single, /exportedAt|2026|private-cli-marker/);
+  const batch = ['--collection', valid, other];
+  const merged = join(directory, 'merged.json');
+  const result = run({}, ['--output', merged, ...batch]);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, '');
+  const input = readFileSync(merged, 'utf8');
+  const expected = [anonymizeReport(current), anonymizeReport(old)].map((item) => ({ ...item, exportedAt: null }));
+  assert.deepEqual(parseSummaryFile(input), expected);
+  assert.doesNotMatch(input, /exportedAt|2026|private-cli-marker/);
+  const trends = run({}, ['--csv', ...batch]);
+  assert.equal(trends.stdout, exportTrendsCSV(expected));
+  assert.ok(trends.stdout.startsWith('\uFEFF区间序号,'));
+  const comparison = run({}, ['--compare', ...batch]);
+  assert.equal(comparison.stdout, exportComparisonCSV(...expected));
+  assert.doesNotMatch(comparison.stdout + trends.stdout, /时间|UTC|2026|private-cli-marker/);
+  assert.equal(run({ input }, ['--compare']).stdout, comparison.stdout);
+});
+
+test('无时间序列遵守原始字节数和展开上限，非法成员导致整批失败', (t) => {
+  const { valid, other } = fixture(t);
+  const result = run({ input: current }, ['--hide-time']);
+  const input = '\uFEFF' + result.stdout.padEnd(SUMMARY_MAX_BYTES - 3);
+  assert.equal(Buffer.byteLength(input), SUMMARY_MAX_BYTES);
+  assert.equal(run({ input }).stdout, result.stdout);
+  checkFailure(run({ input: input + ' ' }), /32 KiB/);
+  const file = JSON.parse(result.stdout);
+  const item = file.summaries[0];
+  file.summaries = Array(MAX_SUMMARIES).fill(item);
+  writeFileSync(other, JSON.stringify(file));
+  checkFailure(run({}, ['--collection', valid, other]), /展开后摘要总数超过 30 份/);
+  file.summaries.push(item);
+  checkFailure(run({ input: JSON.stringify(file) }, ['--hide-time']), /展开后摘要总数超过 30 份/);
+  file.summaries = [item, { ...item, exportedAt: null }];
+  writeFileSync(other, JSON.stringify(file));
+  checkFailure(run({}, ['--csv', '--collection', valid, other]), /第 2 份报告.*无时间序列/);
+});
+
+test('对比和趋势选项互斥，输出选项不可重复', () => {
+  for (const args of [['--csv', '--compare'], ['--compare', '--compare'], ['--hide-time', '--hide-time']]) {
     checkFailure(run({ input: current }, args), /用法/);
   }
 });
@@ -388,7 +448,7 @@ test('批量脱敏拒绝缺失、非常规、无效和损坏的输入，失败�
     checkFailure(batch(path), /^第 2 份报告：请选择本地常规文件。\n$/);
   }
   writeFileSync(other, marker);
-  checkFailure(batch(other), /^第 2 份报告：请输入一份 JSFerret 完整报告、匿名摘要或合集 JSON。摘要和合集上限为 32 KiB。\n$/);
+  checkFailure(batch(other), /^第 2 份报告：请输入一份 JSFerret 完整报告、匿名摘要、合集或无时间序列 JSON。摘要、合集和序列上限为 32 KiB。\n$/);
   const broken = Buffer.from(current);
   broken[broken.indexOf('私')] = 0xff;
   writeFileSync(other, broken);

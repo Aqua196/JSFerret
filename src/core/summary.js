@@ -48,8 +48,17 @@ function decode(text) {
   }
 }
 
-function validateSummary(summary) {
+function validTimestamp(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+}
+
+function validateSummary(summary, undated = false) {
   if (summary?.tool !== 'JSFerret' || summary.format !== 'summary') return null;
+  if (undated) {
+    // 无时间序列的磁盘格式必须省略该字段。仅在内存中用 null 标识，避免伪造日期。
+    if (Object.hasOwn(summary, 'exportedAt')) return null;
+    summary.exportedAt = null;
+  } else if (!validTimestamp(summary.exportedAt)) return null;
   const legacy = exactFields(summary, LEGACY_FIELDS);
   const converted = summary.version === 0;
   if (converted) {
@@ -63,9 +72,7 @@ function validateSummary(summary) {
         !isCount(summary.truncatedFiles)) return null;
   }
 
-  const { exportedAt, minConfidence, counts, confidence, files } = summary;
-  if (typeof exportedAt !== 'string' || !Number.isFinite(Date.parse(exportedAt)) ||
-      new Date(exportedAt).toISOString() !== exportedAt) return null;
+  const { minConfidence, counts, confidence, files } = summary;
   if (!LEVELS.includes(minConfidence) || typeof summary.incomplete !== 'boolean') return null;
   if (!converted && (!isCount(summary.droppedFiles) || !isCount(summary.droppedFindings))) return null;
   if (!validCounts(counts, CATEGORIES) ||
@@ -88,7 +95,8 @@ export function parseSummary(text) {
 export function inspectSummaryFile(text) {
   const file = decode(text);
   if (file?.tool !== 'JSFerret') return { error: 'invalid' };
-  if (file?.format !== 'collection') {
+  const undated = file.format === 'sequence';
+  if (!undated && file.format !== 'collection') {
     if (!Object.hasOwn(file, 'format') && file.page && file.findings && Array.isArray(file.files)) {
       return { error: 'report' };
     }
@@ -96,17 +104,21 @@ export function inspectSummaryFile(text) {
     return summary ? { summaries: [summary] } : { error: 'invalid' };
   }
   if (!exactFields(file, ['tool', 'format', 'version', 'summaries']) ||
-      file.version !== 1 || !Array.isArray(file.summaries) || file.summaries.length < 2) {
+      file.version !== 1 || !Array.isArray(file.summaries) || file.summaries.length < (undated ? 1 : 2)) {
     return { error: 'invalid' };
   }
   if (file.summaries.length > MAX_SUMMARIES) return { error: 'limit' };
-  const summaries = file.summaries.map(validateSummary);
+  const summaries = file.summaries.map((item) => validateSummary(item, undated));
   return summaries.includes(null) ? { error: 'invalid' } : { summaries };
 }
 
-/** 只接受单份匿名摘要或一层合集，内部任一项无效时拒绝整个文件。 */
+/** 接受单份匿名摘要、一层合集或无时间序列，内部任一项无效时拒绝整个文件。 */
 export function parseSummaryFile(text) {
   return inspectSummaryFile(text).summaries ?? null;
+}
+
+export function hasUndatedSummary(summaries) {
+  return summaries.some((item) => item?.exportedAt === null);
 }
 
 function restoreLegacyFields(summary) {
@@ -125,19 +137,31 @@ export function exportSingleSummary(summary) {
   return parseSummary(text) ? text : null;
 }
 
-/** 合集按输入顺序保存，单文件仍遵守 32 KiB 限制。下载前重新验证全部字段。 */
-export function exportSummaryCollection(summaries) {
-  if (!Array.isArray(summaries) || summaries.length < 2 || summaries.length > MAX_SUMMARIES) return null;
-  const text = JSON.stringify({
-    tool: 'JSFerret', format: 'collection', version: 1,
-    summaries: summaries.map(restoreLegacyFields),
-  });
+function exportGroup(format, summaries) {
+  const text = JSON.stringify({ tool: 'JSFerret', format, version: 1, summaries });
   return parseSummaryFile(text) ? text : null;
 }
 
-/** 保持单份和合集的原有格式。旧版摘要通过相同的路径还原缺失字段。 */
-export function exportSummaryFile(summaries) {
-  return summaries.length === 1 ? exportSingleSummary(summaries[0]) : exportSummaryCollection(summaries);
+/** 合集按输入顺序保存，单文件仍遵守 32 KiB 限制。下载前重新验证全部字段。 */
+export function exportSummaryCollection(summaries) {
+  if (!Array.isArray(summaries) || summaries.length < 2 || summaries.length > MAX_SUMMARIES) return null;
+  return exportGroup('collection', summaries.map(restoreLegacyFields));
+}
+
+/** 混合输入只要有一份无时间，整批都按输入顺序保存为无时间序列。 */
+export function exportSummaryFile(summaries, { hideTime = false } = {}) {
+  if (!Array.isArray(summaries) || !summaries.length || summaries.length > MAX_SUMMARIES) return null;
+  if (!hideTime && !hasUndatedSummary(summaries)) {
+    return summaries.length === 1 ? exportSingleSummary(summaries[0]) : exportSummaryCollection(summaries);
+  }
+  const items = [];
+  for (const summary of summaries) {
+    if (!summary) return null;
+    const { exportedAt, ...item } = restoreLegacyFields(summary);
+    if (exportedAt !== null && !validTimestamp(exportedAt)) return null;
+    items.push(item);
+  }
+  return exportGroup('sequence', items);
 }
 
 function difference(a, b) {

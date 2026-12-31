@@ -4,6 +4,7 @@ function pad(value, length = 2) {
 
 // 每份摘要按导出当时的本地偏移显示，夏令时回拨后同一钟点仍能区分。
 function localParts(value) {
+  if (value === null) return null;
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
   const year = date.getFullYear();
@@ -23,6 +24,29 @@ function localParts(value) {
 export function formatReportTime(value) {
   const parts = localParts(value);
   return parts ? `${parts.year}/${parts.day} ${parts.time} ${parts.zone}` : '—';
+}
+
+// 同一批次含无时间摘要时，整批只使用序号。解除限制后仍由用户决定何时显示时间。
+export function setTimePrivacy(toggle, undated) {
+  if (undated) toggle.checked = true;
+  if (toggle.disabled !== undated) {
+    toggle.disabled = undated;
+    const container = toggle.closest('.time-privacy');
+    const hint = container.querySelector('#time-hint');
+    hint.hidden = undated;
+    if (undated) {
+      const notice = document.createElement('span');
+      notice.id = 'undated-hint';
+      notice.setAttribute('role', 'status');
+      notice.textContent = '含无时间摘要，本批按顺序展示，导出和转交时省略全部时间。';
+      hint.after(notice);
+      toggle.setAttribute('aria-describedby', notice.id);
+    } else {
+      container.querySelector('#undated-hint')?.remove();
+      toggle.setAttribute('aria-describedby', hint.id);
+    }
+  }
+  return toggle.checked;
 }
 
 /** 输入为已排序的毫秒时间戳。跨午夜显示日期，回拨或跳时补齐时区。 */

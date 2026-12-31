@@ -1,4 +1,5 @@
 // node tools/anonymize.mjs < report.json > summary.json
+// node tools/anonymize.mjs --hide-time --output sequence.json < report.json
 // node tools/anonymize.mjs --collection a.json b.json > summaries.json
 // node tools/anonymize.mjs --csv < report.json > summary.csv
 // node tools/anonymize.mjs --csv --hide-time --collection a.json b.json > summaries.csv
@@ -20,12 +21,13 @@ const usage = `用法
   node tools/anonymize.mjs [--csv | --compare] [--hide-time] [--output FILE] < report.json
   node tools/anonymize.mjs [--csv | --compare] [--hide-time] [--output FILE] --collection first.json second.json ...
 
-输入一份完整报告、匿名摘要或合集，或用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
-完整报告每份最多 16 MiB，摘要和合集每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
-默认输出保留原导出时间的匿名 JSON。输出选项请放在 --collection 之前。
+可输入完整报告、匿名摘要、合集或无时间序列。用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
+完整报告每份最多 16 MiB，其余文件每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
+默认输出匿名 JSON。含无时间序列时，整批 JSON 和 CSV 都自动省略时间，否则保留原导出时间。
+输出选项请放在 --collection 之前。
   --csv          按输入顺序输出全部指标的 CSV，每份摘要一行。
   --compare      展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
-  --hide-time    仅用于以上两种 CSV，省略默认的 UTC 时间。--csv 首列改为从 1 开始的序号。
+  --hide-time    省略导出时间。JSON 保存为无时间序列（sequence），--csv 首列改为从 1 开始的序号。
   --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。目录需支持硬链接。
                  省略此选项时写入标准输出。`;
 
@@ -42,7 +44,7 @@ async function readReport(stream) {
     const { summaries, error } = readReportFile(text + decoder.decode(), bytes);
     if (error === 'structure') return { error: STRUCTURE_LIMIT_MESSAGE };
     if (error === 'limit') return { error: tooMany };
-    if (!summaries) return { error: '请输入一份 JSFerret 完整报告、匿名摘要或合集 JSON。摘要和合集上限为 32 KiB。' };
+    if (!summaries) return { error: '请输入一份 JSFerret 完整报告、匿名摘要、合集或无时间序列 JSON。摘要、合集和序列上限为 32 KiB。' };
     return { summaries };
   } catch {
     // 输入流和解析异常可能包含报告原文。
@@ -110,7 +112,6 @@ async function run() {
   const compare = options.includes('--compare');
   const hideTime = options.includes('--hide-time');
   if (csv && compare) return usage;
-  if (hideTime && !csv && !compare) return '--hide-time 仅适用于 --csv 或 --compare 输出。JSON 保留原导出时间。';
 
   const summaries = [];
   if (!paths) {
@@ -136,8 +137,8 @@ async function run() {
   } else if (csv) {
     output = exportTrendsCSV(summaries, { hideTime });
   } else {
-    const json = exportSummaryFile(summaries);
-    if (!json) return '无法生成匿名摘要合集。';
+    const json = exportSummaryFile(summaries, { hideTime });
+    if (!json) return '无法生成匿名统计摘要。';
     output = json + '\n';
   }
   try {

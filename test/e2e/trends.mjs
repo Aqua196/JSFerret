@@ -18,9 +18,13 @@ async function captureTimeline(page, filename) {
   await page.setViewportSize(viewport);
 }
 
-async function downloadText(page, selector) {
+async function downloadFile(page, selector) {
   const [download] = await Promise.all([page.waitForEvent('download'), page.press(selector, 'Enter')]);
-  return readFile(await download.path(), 'utf8');
+  return { name: download.suggestedFilename(), text: await readFile(await download.path(), 'utf8') };
+}
+
+async function downloadText(page, selector) {
+  return (await downloadFile(page, selector)).text;
 }
 
 function file(text) {
@@ -51,6 +55,13 @@ async function checkHiddenTime(page, importFiles, check, shots) {
   const ordinals = async () => (await page.locator('#points th').allTextContents()).join();
   const values = async () => (await page.locator('#points .value').allTextContents()).join();
   const images = () => page.locator('#timeline canvas').evaluateAll((charts) => charts.map((chart) => chart.toDataURL()));
+  // 保留对比页尚未就绪时持有的信号，确认后续选择能使它失效。
+  const startTransfer = () => page.evaluate(async () => {
+    const { summarySignal } = await import('./trends.js');
+    window.transfer = summarySignal();
+    return !window.transfer.aborted;
+  });
+  const cancelled = () => page.evaluate(() => window.transfer.aborted);
   const batch = [sample(9, 0), sample(4, 0), sample(11, 0, 10), sample(1, 0, 910)];
   await toggle.press('Space');
   check('隐藏时间：导入前可用键盘开启并主动清空', await toggle.isChecked() && await page.isEnabled('#btn-clear'));
@@ -59,14 +70,16 @@ async function checkHiddenTime(page, importFiles, check, shots) {
     await noTime() && await ordinals() === '第 1 份' && await page.isDisabled('#btn-print') &&
     await page.getByRole('button', { name: '移除第 1 份摘要', exact: true }).isVisible());
   await importFiles(batch.slice(1).reverse());
-  check('隐藏时间：追加仍按原时间稳定排序，暂停合集与对比，两个 CSV 都可下载',
-    await noTime() && await values() === '9,4,11,1' && await page.isDisabled('#btn-collection') &&
-    await page.isHidden('#btn-compare') && await page.isEnabled('#btn-metric-csv') && await page.isEnabled('#btn-csv') &&
-    (await page.textContent('#btn-csv')).includes('无时间'));
+  check('隐藏时间：全部来源有时间时仍按时间稳定排序，开放无时间 JSON 和首尾对比',
+    await noTime() && await values() === '9,4,11,1' && await page.isEnabled('#btn-collection') &&
+    await page.isVisible('#btn-compare') && await page.isEnabled('#btn-metric-csv') && await page.isEnabled('#btn-csv') &&
+    (await page.textContent('#btn-csv')).includes('无时间') && (await page.textContent('#btn-collection')).includes('无时间'));
   const charts = await images();
+  const transferringRange = await startTransfer();
   await page.press('#btn-range', 'Enter');
   await page.keyboard.press('Tab');
   await page.keyboard.press('2');
+  check('隐藏时间：区间变更撤销挂起的首尾对比', transferringRange && await cancelled());
   check('隐藏时间：可按数字选择起点，表格、图表和控件采用原序号',
     await ordinals() === '第 2 份,第 3 份,第 4 份' && await noTime() &&
     await page.getByRole('img', { name: /按摘要序号排列，第 2 至 4 份/ }).isVisible() &&
@@ -77,6 +90,23 @@ async function checkHiddenTime(page, importFiles, check, shots) {
     csv[0].startsWith('区间序号,') && metric[0].startsWith('区间序号,') && !/2026|UTC/.test([...csv, ...metric].join()) &&
     csv.slice(1).every((row, index) => row.startsWith(index + 1 + ',') && metric[index + 1].startsWith(row.split(',').slice(0, 4).join(',') + ',')) &&
     metric.slice(1).map((row) => row.split(',').at(-1)).join() === ',7,-10');
+  const sequence = await downloadFile(page, '#btn-collection');
+  const exported = parseSummaryFile(sequence.text);
+  check('隐藏时间：序列文件仅包含选定区间，省略全部日期字段',
+    sequence.name === 'jsferret-sequence.json' && JSON.parse(sequence.text).format === 'sequence' &&
+    !/exportedAt|2026-/.test(sequence.text) && exported?.every((item) => item.exportedAt === null) &&
+    exported.map((item) => item.counts.api).join() === '4,11,1');
+  const [compare] = await Promise.all([page.waitForEvent('popup'), page.press('#btn-compare', 'Enter')]);
+  try {
+    await compare.waitForSelector('#comparison');
+    check('隐藏时间：直接转入对比页只传递所选无时间序列，首尾计数一致',
+      await compare.isDisabled('#hide-time') && await compare.isChecked('#hide-time') &&
+      !await compare.locator('time, [datetime]').count() && await compare.locator('#collection-a option').count() === 3 &&
+      await compare.inputValue('#collection-a') === '0' && await compare.inputValue('#collection-b') === '2' &&
+      await compare.textContent('[data-metric="counts.api"] .delta') === '-3');
+  } finally {
+    await compare.close();
+  }
   await page.locator('#points button').first().press('Enter');
   check('隐藏时间：移除后仍隐藏原时间与所有范围选项中的时间', await toggle.isChecked() && await noTime());
   await page.keyboard.press('Control+z');
@@ -91,13 +121,19 @@ async function checkHiddenTime(page, importFiles, check, shots) {
     await page.getByRole('img', { name: /按摘要序号排列，第 2 至 4 份/ }).isVisible() &&
     (await page.innerText('#results')).includes('摘要序号') && await ordinals() === '第 2 份,第 3 份,第 4 份');
   await page.emulateMedia({ media: null });
+  const transferringSequence = await startTransfer();
   await toggle.press('Space');
-  check('隐藏时间：恢复时间不重置范围，重新开放对比与合集',
+  check('隐藏时间：恢复显示时撤销挂起的无时间交接', transferringSequence && await cancelled());
+  const dated = await downloadFile(page, '#btn-collection');
+  check('隐藏时间：恢复时间保留范围并按原时间下载合集',
     await page.locator('#points time[datetime]').count() === 3 && await page.inputValue('#range-start') === '2' &&
-    await page.isEnabled('#btn-collection') && await page.isVisible('#btn-compare') &&
+    dated.name === 'jsferret-collection.json' && JSON.parse(dated.text).format === 'collection' &&
+    parseSummaryFile(dated.text)?.every((item) => item.exportedAt) && await page.isVisible('#btn-compare') &&
     (await downloadText(page, '#btn-csv')).includes('2026-05-01T06:30:00.910Z'));
+  const transferringCollection = await startTransfer();
   await toggle.press('Space');
-  check('隐藏时间：已有选区切换后清除时间节点和读屏字段', await noTime() && await values() === '4,11,1');
+  check('隐藏时间：已有选区切换后撤销交接，清除时间节点和读屏字段',
+    transferringCollection && await cancelled() && await noTime() && await values() === '4,11,1');
   await page.click('#btn-clear');
   check('隐藏时间：清空后恢复默认显示并擦除画布', !await toggle.isChecked() &&
     await page.locator('canvas').evaluateAll((items) => items.every((canvas) => canvas.width === 0)));
@@ -106,6 +142,33 @@ async function checkHiddenTime(page, importFiles, check, shots) {
   const spaced = await images();
   check('隐藏时间：相同计数、不同时间间隔生成相同的屏幕图和打印图',
     spaced.length === 2 && spaced.every((image, index) => image.length > 1000 && image === charts[index]));
+  await page.click('#btn-clear');
+
+  await importFiles([sample(21, 4), sample(20, 3)]);
+  await importFiles([file(sequence.text), file('{')]);
+  check('无时间序列：错误批次保留原有日期和选择权', await values() === '20,21' &&
+    !await toggle.isChecked() && await toggle.isEnabled() && await page.locator('#points time').count() === 2);
+  await importFiles([sample(17, 2), file(sequence.text), sample(13, 1)]);
+  check('无时间序列：混合追加按选择顺序，锁定隐藏并且排除旧时间标签',
+    await values() === '20,21,17,4,11,1,13' && await toggle.isChecked() && await toggle.isDisabled() && await noTime() &&
+    await page.isVisible('#undated-hint') && await toggle.getAttribute('aria-describedby') === 'undated-hint' &&
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await captureTimeline(page, path.join(shots, 'trends-sequence.png'));
+  for (let i = 0; i < 3; i++) await page.locator('#points button').nth(3).press('Enter');
+  const remaining = await downloadFile(page, '#btn-collection');
+  check('无时间序列：移除所有原序列项后仍锁定，旧版缺失值和原有顺序随下载保留',
+    await toggle.isDisabled() && await noTime() && remaining.name === 'jsferret-sequence.json' &&
+    !remaining.text.includes('exportedAt') && parseSummaryFile(remaining.text)?.[2].truncatedFiles === null &&
+    await values() === '20,21,17,13');
+  await page.click('#btn-clear');
+  await importFiles([file(remaining.text)]);
+  check('无时间序列：重新导入保留原顺序与隐藏状态', await values() === '20,21,17,13' &&
+    await toggle.isDisabled() && await noTime() && !(await downloadText(page, '#btn-csv')).includes('UTC'));
+  for (let i = 0; i < 4; i++) await page.locator('#points button').first().press('Enter');
+  check('无时间序列：移除至空后解锁并保留隐藏偏好', await toggle.isChecked() && await toggle.isEnabled() &&
+    await page.isHidden('#undated-hint') && await toggle.getAttribute('aria-describedby') === 'time-hint');
+  await page.press('#btn-undo', 'Enter');
+  check('无时间序列：撤销恢复最后一份后再次锁定', await toggle.isDisabled() && await noTime() && await values() === '13');
   await page.click('#btn-clear');
 }
 

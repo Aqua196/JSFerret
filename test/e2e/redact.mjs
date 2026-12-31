@@ -78,8 +78,8 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await page.check('#print-all');
     await page.press('#hide-time', 'Space');
     check('报告预览：切换隐藏时间同步清除选择器、元数据和批量打印中的时间',
-      await page.isDisabled('#btn-download') && await page.isDisabled('#btn-collection') &&
-      await page.isHidden('#btn-compare') && await page.isHidden('#btn-trends') &&
+      await page.isEnabled('#btn-download') && await page.isEnabled('#btn-collection') &&
+      await page.isVisible('#btn-compare') && await page.isVisible('#btn-trends') &&
       await page.isEnabled('#btn-csv') && await page.isChecked('#print-all') &&
       !await page.locator('time, [datetime]').count() && !(await page.content()).includes('2030') &&
       (await page.textContent('#meta')).includes('第 2 / 3 份'));
@@ -88,6 +88,24 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       await page.locator('#print-batch article:visible').count() === 3 &&
       !(await page.innerText('body')).includes('UTC') && (await page.innerText('body')).includes('第 3 / 3 份'));
     await page.emulateMedia({ media: 'screen' });
+    const privateSingle = await save();
+    const [privateGroup] = await Promise.all([page.waitForEvent('download'), page.press('#btn-collection', 'Enter')]);
+    const privateText = await readFile(await privateGroup.path(), 'utf8');
+    check('报告预览：隐藏时间后下载的单份与整批均为无时间序列，文件名省略日期',
+      privateSingle.filename === 'jsferret-sequence.json' && privateGroup.suggestedFilename() === privateSingle.filename &&
+      !/exportedAt|2030/.test(privateText + privateSingle.text) && safe(privateText + privateSingle.text) &&
+      parseSummaryFile(privateSingle.text)?.length === 1 && parseSummaryFile(privateText)?.length === 3);
+    for (const [view, result] of [['compare', '#comparison'], ['trends', '#timeline']]) {
+      const privatePage = await openTool(view);
+      try {
+        await privatePage.waitForSelector(result);
+        check(`报告预览：${view} 仅收到无时间序列，工具无法重新显示原导出时间`,
+          await privatePage.isDisabled('#hide-time') && await privatePage.isChecked('#hide-time') &&
+          !await privatePage.locator('time, [datetime]').count() && await transient(privatePage));
+      } finally {
+        await privatePage.close();
+      }
+    }
     await page.setInputFiles('#append-files', [file(report), file(marker)]);
     await page.waitForSelector('#btn-restore');
     check('报告预览：追加无效文件时清空打印与下载，允许恢复上一批',
@@ -312,7 +330,7 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await page.click('#btn-compare');
     await page.check('#hide-time');
     check('报告预览：开启隐藏导出时间时撤销待发送的匿名摘要',
-      await page.evaluate(() => window.pendingTransfer.aborted) && await page.isHidden('#btn-compare'));
+      await page.evaluate(() => window.pendingTransfer.aborted) && await page.isVisible('#btn-compare'));
     await page.uncheck('#hide-time');
     await page.click('#btn-compare');
     await load(report);

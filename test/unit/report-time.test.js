@@ -21,4 +21,5 @@ test('时间轴保留非零毫秒，在跨年午夜标明日期，跨多日按�
   assert.deepEqual(trendTimeLabels([before, after]), ['2026/12/31 23:59:59.007', '2027/01/01 00:00:00']);
   assert.deepEqual(trendTimeLabels([after, new Date(2027, 0, 3).getTime()]), ['01/01', '01/03']);
   assert.equal(formatReportTime('invalid'), '—');
+  assert.equal(formatReportTime(null), '—');
 });

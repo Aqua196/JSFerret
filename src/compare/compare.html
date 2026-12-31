@@ -28,16 +28,16 @@
       </div>
       <div class="time-privacy">
         <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
-        <span id="time-hint">页面、打印和 CSV 省略时间。<span class="extension-only">会话选择器同时隐藏来源。</span>恢复显示后可保存合集。清空或离开后重置。</span>
+        <span id="time-hint">页面、打印和 CSV 省略时间，JSON 保存为无时间序列。<span class="extension-only">会话选择器同时隐藏来源。</span>清空或离开后重置。</span>
       </div>
       <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
       <div id="pair" class="drop-area">
         <input id="file-pair" type="file" accept=".json,application/json" autocomplete="off" multiple hidden>
         <button id="pick-pair" type="button" aria-describedby="pair-hint error-pair">同时导入两份摘要</button>
-        <p class="hint" id="pair-hint">将两个摘要 JSON 拖到这里。较早导出的作为基准 A，时间相同按文件顺序。</p>
+        <p class="hint" id="pair-hint">拖入两个各含一份摘要的 JSON 文件。较早导出的作为基准 A，时间相同或缺失时按文件顺序。</p>
       </div>
       <p id="error-pair" role="alert"></p>
-      <p class="hint">每个文件最多 32 KiB。下方可分别导入摘要或合集。两侧为空时，默认比较合集中最早和最新两份。<span class="extension-only">选择会话时生成摘要。</span>离开时自动清空。</p>
+      <p class="hint">每个文件最多 32 KiB。下方可分别导入摘要、合集或无时间序列。两侧为空时，默认比较合集中的最早和最新两份，或序列的首尾两份。<span class="extension-only">选择会话时生成摘要。</span>离开时自动清空。</p>
       <div class="sources">
         <div class="source drop-area">
           <div class="heading">
@@ -46,7 +46,7 @@
             <button id="pick-a" type="button" aria-label="导入 JSON 作为基准 A" aria-describedby="meta-a error-a">导入 JSON</button>
             <button id="session-a" class="extension-only" type="button" aria-label="从会话选择基准 A" aria-haspopup="dialog" aria-controls="session-picker" aria-describedby="meta-a error-a">从会话选择</button>
           </div>
-          <select id="collection-a" aria-label="从合集中选择基准 A" aria-describedby="meta-a" autocomplete="off" hidden></select>
+          <select id="collection-a" aria-label="选择基准 A 的摘要" aria-describedby="meta-a" autocomplete="off" hidden></select>
           <p id="meta-a" role="status"></p>
           <p id="error-a" role="alert"></p>
         </div>
@@ -57,14 +57,14 @@
             <button id="pick-b" type="button" aria-label="导入 JSON 作为对比 B" aria-describedby="meta-b error-b">导入 JSON</button>
             <button id="session-b" class="extension-only" type="button" aria-label="从会话选择对比 B" aria-haspopup="dialog" aria-controls="session-picker" aria-describedby="meta-b error-b">从会话选择</button>
           </div>
-          <select id="collection-b" aria-label="从合集中选择对比 B" aria-describedby="meta-b" autocomplete="off" hidden></select>
+          <select id="collection-b" aria-label="选择对比 B 的摘要" aria-describedby="meta-b" autocomplete="off" hidden></select>
           <p id="meta-b" role="status"></p>
           <p id="error-b" role="alert"></p>
         </div>
       </div>
       <div class="heading" id="save-pair" hidden>
-        <button type="button" id="btn-collection" aria-describedby="collection-hint" disabled>保存匿名合集 JSON</button>
-        <p id="collection-hint" class="hint">按 A、B 顺序保存当前两份摘要，保留原始导出时间。重新导入时按时间排序。</p>
+        <button type="button" id="btn-collection" aria-describedby="collection-hint" disabled></button>
+        <p id="collection-hint" class="hint"></p>
       </div>
       <p id="error" role="alert"></p>
       <p id="feedback" role="status" class="visually-hidden"></p>

@@ -2,13 +2,13 @@ import { MAX_REPORT_BYTES, STRUCTURE_LIMIT_MESSAGE } from '../core/anonymize.js'
 import { exportFileName } from '../core/export.js';
 import { CATEGORY_LABELS } from '../core/findings.js';
 import {
-  exportSingleSummary, exportSummaryFile, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness,
+  exportSummaryFile, hasUndatedSummary, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness,
 } from '../core/summary.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, bindFilePicker, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { exportTrendsCSV, LOSS_LABELS } from '../shared/report-csv.js';
-import { formatReportTime } from '../shared/report-time.js';
+import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 
 const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
@@ -93,13 +93,13 @@ function renderPrintBatch() {
 }
 
 function renderPreview(selectedIndex) {
-  const hidden = hideTime.checked;
+  const hidden = setTimePrivacy(hideTime, hasUndatedSummary(summaries));
   preview.replaceChildren(...summaries.map((item, i) =>
     h('option', { value: i }, hidden ? `第 ${i + 1} / ${summaries.length} 份` : `${i + 1} · ${formatReportTime(item.exportedAt)}`)));
   preview.selectedIndex = selectedIndex;
-  $('btn-download').disabled = hidden;
-  $('btn-collection').disabled = hidden;
-  $('next').hidden = hidden;
+  const singleLabel = summaries.length > 1 ? '下载本份' : '下载摘要';
+  $('btn-download').textContent = singleLabel + (hidden ? '无时间 JSON' : ' JSON');
+  $('btn-collection').textContent = hidden ? '下载全部无时间 JSON' : '下载合集 JSON';
   renderSummary();
   renderPrintBatch();
 }
@@ -117,8 +117,9 @@ function showResults(results, selectedIndex) {
   $('btn-append').hidden = summaries.length === MAX_SUMMARIES;
   $('replace-note').hidden = false;
   $('btn-collection').hidden = !batch;
+  $('btn-collection').disabled = !batch;
   $('btn-download').classList.toggle('primary', !batch);
-  $('btn-download').textContent = batch ? '下载本份 JSON' : '下载摘要 JSON';
+  $('btn-download').disabled = false;
   $('btn-csv').disabled = false;
   $('btn-csv').textContent = batch ? '下载全部 CSV' : '下载 CSV';
   $('btn-print').disabled = false;
@@ -148,6 +149,7 @@ function resetPreview() {
   stopWorker();
   cancelTransfer();
   summaries = [];
+  setTimePrivacy(hideTime, false);
   previous = null;
   restore.hidden = true;
   restore.textContent = '';
@@ -157,6 +159,7 @@ function resetPreview() {
   $('preview').hidden = true;
   $('btn-collection').hidden = true;
   $('btn-collection').disabled = true;
+  $('btn-collection').textContent = '下载合集 JSON';
   $('btn-trends').hidden = true;
   input.value = '';
   $('append-files').value = '';
@@ -331,7 +334,10 @@ function download(filename, text, type = 'application/json') {
 }
 $('btn-download').addEventListener('click', () => {
   const summary = summaries[preview.selectedIndex];
-  if (summary && !hideTime.checked) download(exportFileName('', 'summary.json'), exportSingleSummary(summary));
+  if (!summary) return;
+  const hidden = hideTime.checked;
+  const filename = hidden ? 'jsferret-sequence.json' : exportFileName('', 'summary.json');
+  download(filename, exportSummaryFile([summary], { hideTime: hidden }));
 });
 $('btn-csv').addEventListener('click', () => {
   if (summaries.length) {
@@ -340,11 +346,12 @@ $('btn-csv').addEventListener('click', () => {
   }
 });
 $('btn-collection').addEventListener('click', () => {
-  if (summaries.length >= 2 && !hideTime.checked) download('jsferret-collection.json', summaryText());
+  if (summaries.length < 2) return;
+  download(hideTime.checked ? 'jsferret-sequence.json' : 'jsferret-collection.json', summaryText());
 });
 // 供扩展页和离线工具的显式跳转使用。仅交接通过校验的摘要。
 export function summaryText() {
-  return hideTime.checked ? null : exportSummaryFile(summaries);
+  return exportSummaryFile(summaries, { hideTime: hideTime.checked });
 }
 // 即使下次选取完全相同的文件，前一批的交接也已结束。
 export function summarySignal() {

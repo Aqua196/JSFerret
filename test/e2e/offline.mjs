@@ -55,6 +55,17 @@ async function getCollection(page) {
   return text;
 }
 
+async function getSequence(page, button = '#btn-collection') {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.press(button, 'Enter')]);
+  assert.equal(download.suggestedFilename(), 'jsferret-sequence.json');
+  const text = await readFile(await download.path(), 'utf8');
+  assert.doesNotMatch(text, /exportedAt|UTC|2026[-/]|private-report-marker/);
+  assert.equal(JSON.parse(text).format, 'sequence');
+  const items = parseSummaryFile(text);
+  assert.ok(items.every((item) => item.exportedAt === null));
+  return { text, items };
+}
+
 async function checkPage(page) {
   assert.equal(await page.locator('.extension-only, #session-picker').count(), 0);
   assert.ok(!(await page.content()).includes(marker));
@@ -72,7 +83,8 @@ async function checkHiddenTime(page, csvName) {
   await checkPage(page);
   const source = await page.locator('main').evaluate((element) => element.outerHTML);
   assert.doesNotMatch(source, /<time\b|datetime=|2026[-/]|[0-9]{2}:[0-9]{2}:[0-9]{2}/);
-  assert.ok(await page.isDisabled('#btn-collection'));
+  assert.ok(await page.isEnabled('#btn-collection'));
+  assert.match(await page.innerText('#btn-collection'), /无时间/);
   const csv = await downloadCsv(page, csvName);
   assert.doesNotMatch(csv.join(''), /时间|UTC|2026/);
   if (csvName === 'compare') {
@@ -81,11 +93,60 @@ async function checkHiddenTime(page, csvName) {
   } else {
     assert.equal(csv[0].split(',')[0], '区间序号');
     assert.deepEqual(csv.slice(1).map((row) => row.split(',')[0]), ['1', '2']);
-    assert.ok(await page.isHidden('#btn-compare'));
+    assert.ok(await page.isVisible('#btn-compare'));
   }
   await page.uncheck('#hide-time');
   assert.ok(await page.locator('time[datetime]').count() > 0);
   assert.ok(await page.isEnabled('#btn-collection'));
+}
+
+async function checkSequence(page, saved) {
+  await page.click('[data-view=redact]');
+  await checkNavigation(page, 'redact');
+  await page.check('#hide-time');
+  await drop(page, '#source', second, first, JSON.stringify(legacy));
+  await page.waitForSelector('#result');
+  const { text, items } = await getSequence(page);
+  assert.deepEqual(items.map((item) => item.counts.api), [0, 1, 1]);
+  assert.deepEqual(items.map((item) => item.version), [1, 1, 0]);
+  await page.click('#btn-clear');
+  await drop(page, '#source', first, text, second);
+  await page.waitForSelector('#result');
+  const checkLocked = async () => {
+    assert.ok(await page.isDisabled('#hide-time'));
+    assert.ok(await page.isChecked('#hide-time'));
+    assert.ok(await page.isVisible('#undated-hint'));
+    assert.equal(await page.locator('time, [datetime]').count(), 0);
+    assert.doesNotMatch(await page.locator('main').ariaSnapshot(), /1970|2026[-/]|[0-9]{2}:[0-9]{2}:[0-9]{2}/);
+    await checkPage(page);
+  };
+  await checkLocked();
+  assert.deepEqual((await getSequence(page)).items.map((item) => item.counts.api), [1, 0, 1, 1, 0]);
+  assert.equal((await getSequence(page, '#btn-download')).items.length, 1);
+  await page.press('#btn-trends', 'Enter');
+  await checkNavigation(page, 'trends');
+  await checkLocked();
+  assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0', '1', '1', '0']);
+  await page.click('#btn-range');
+  await page.selectOption('#range-start', '2');
+  await page.selectOption('#range-end', '4');
+  assert.deepEqual((await getSequence(page)).items, items);
+  await page.press('#btn-compare', 'Enter');
+  await checkNavigation(page, 'compare');
+  await checkLocked();
+  assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '+1');
+  assert.match(await page.innerText('#meta-b'), /完整性未知/);
+  await page.press('#btn-swap', 'Enter');
+  assert.deepEqual((await getSequence(page)).items, [items[2], items[0]]);
+  await page.setInputFiles('#file-a', input(saved));
+  await page.waitForSelector('#comparison');
+  await checkLocked();
+  await page.press('#btn-clear', 'Enter');
+  assert.ok(await page.isEnabled('#hide-time'));
+  assert.ok(!await page.isChecked('#hide-time'));
+  await drop(page, '#pair', second, saved);
+  await page.waitForSelector('#comparison');
+  assert.equal(await page.getAttribute('#meta-a time', 'datetime'), now.toISOString());
 }
 
 async function checkNavigation(page, view) {
@@ -275,7 +336,7 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.inputValue('#summary'), '2');
       assert.equal(await page.isChecked('#print-all'), false);
       assert.ok(await page.isChecked('#hide-time'));
-      assert.ok(await page.isDisabled('#btn-download'));
+      assert.match(await page.innerText('#btn-download'), /无时间/);
       assert.equal(await page.locator('time, [datetime]').count(), 0);
       await page.uncheck('#hide-time');
       assert.equal(await getCollection(page), appended);
@@ -323,7 +384,7 @@ test('单文件离线工具', async (t) => {
       await checkPage(page);
       await page.click('#btn-clear');
       await drop(page, '.source:first-child', saved, second);
-      assert.match(await page.innerText('#error-a'), /一份/);
+      assert.match(await page.innerText('#error-a'), /每侧一次只能导入一.*摘要/);
       await page.setInputFiles('#file-a', input(saved));
       await drop(page, '.source:last-child', second);
       await page.waitForSelector('#comparison');
@@ -473,6 +534,7 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.locator('option, #tables tr').count(), 0);
       await checkPickers(page, collection);
       await checkExample(page, collection);
+      await checkSequence(page, saved);
       const legacyURL = pathToFileURL(output).href + '?view=compare';
       await page.goto(legacyURL);
       await page.press('[data-view=compare]', 'Enter');

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
 import {
-  compareSummaries, exportSingleSummary, exportSummaryCollection, MAX_SUMMARIES, parseSummary, parseSummaryFile,
-  summaryCompleteness, SUMMARY_MAX_BYTES,
+  compareSummaries, exportSingleSummary, exportSummaryCollection, exportSummaryFile, hasUndatedSummary,
+  inspectSummaryFile, MAX_SUMMARIES, parseSummary, parseSummaryFile, summaryCompleteness, SUMMARY_MAX_BYTES,
 } from '../../src/core/summary.js';
 import { appendSummaries } from '../../src/core/trends.js';
 
@@ -17,6 +17,81 @@ const sample = {
 };
 const text = exportSummary(sample, { now });
 const valid = JSON.parse(text);
+
+test('无时间序列允许单份，往返时彻底移除时间，单份取样和普通合集仍要求时间', () => {
+  const { exportedAt, ...item } = valid;
+  const undated = { ...item, exportedAt: null };
+  const sequence = exportSummaryFile([valid], { hideTime: true });
+  assert.deepEqual(JSON.parse(sequence), { tool: 'JSFerret', format: 'sequence', version: 1, summaries: [item] });
+  assert.deepEqual(inspectSummaryFile(sequence), { summaries: [undated] });
+  assert.equal(exportSummaryFile([undated]), sequence);
+  assert.equal(exportSummaryFile([valid]), exportSingleSummary(valid));
+  assert.equal(exportSummaryFile([valid, valid]), exportSummaryCollection([valid, valid]));
+  assert.equal(valid.exportedAt, now.toISOString());
+  assert.equal(hasUndatedSummary([valid, undated]), true);
+  assert.equal(hasUndatedSummary([valid, item]), false);
+  assert.equal(hasUndatedSummary([]), false);
+  for (const input of [sequence, JSON.stringify(item), JSON.stringify(undated)]) assert.equal(parseSummary(input), null);
+  for (const invalid of [item, undated]) {
+    assert.equal(parseSummaryFile(JSON.stringify(invalid)), null);
+    assert.equal(exportSingleSummary(invalid), null);
+    assert.equal(exportSummaryCollection([valid, invalid]), null);
+  }
+});
+
+test('混合导出按原序整批省略时间，重复项与旧版未知值完整往返', () => {
+  const { version, frozen, slim, truncatedFiles, ...original } = valid;
+  const legacy = parseSummary(JSON.stringify(original));
+  const converted = {
+    ...legacy, exportedAt: null, version: 0, incomplete: true, droppedFiles: null, droppedFindings: null,
+  };
+  const earlier = { ...valid, exportedAt: '2000-01-01T00:00:00.000Z', incomplete: true, slim: true };
+  const items = [valid, earlier, converted, legacy, valid];
+  const sequence = exportSummaryFile(items);
+  assert.doesNotMatch(sequence, /exportedAt|2026-|2000-/);
+  const parsed = parseSummaryFile(sequence);
+  assert.deepEqual(parsed, items.map((item) => ({ ...item, exportedAt: null })));
+  assert.equal(exportSummaryFile(parsed), sequence);
+  assert.equal(summaryCompleteness(parsed[2]), 'unknown');
+  assert.equal(compareSummaries(parsed[0], parsed[2]).losses.droppedFiles.delta, null);
+  const { exportedAt, ...legacyFields } = original;
+  assert.deepEqual(JSON.parse(sequence).summaries[3], legacyFields);
+});
+
+test('无时间序列严格校验头部和成员，拒绝时间字段、正文、嵌套及不一致统计', () => {
+  const { exportedAt, ...item } = valid;
+  const file = { tool: 'JSFerret', format: 'sequence', version: 1, summaries: [item] };
+  for (const patch of [
+    { tool: 'other' }, { version: '1' }, { format: 'collection' }, { exportedAt: null },
+    { summaries: null }, { summaries: [] }, { summaries: [item, file] }, { summaries: [item, null] },
+    { summaries: [item, valid] }, { summaries: [{ ...item, exportedAt: null }] },
+    { summaries: [{ ...item, exportedAt: '' }] }, { summaries: [{ ...item, page: 'private-marker' }] },
+    { summaries: [{ ...item, version: 2 }] }, { summaries: [{ ...item, droppedFiles: 1 }] },
+    { summaries: [{ ...item, counts: { ...item.counts, api: 2 } }] },
+  ]) {
+    const corrupt = JSON.stringify({ ...file, ...patch });
+    assert.deepEqual(inspectSummaryFile(corrupt), { error: 'invalid' });
+    assert.equal(parseSummaryFile(corrupt), null);
+  }
+  for (const items of [null, [], [null], [item], [valid, { ...valid, exportedAt: 'bad' }],
+    [{ ...valid, site: 'private-marker' }], [{ ...valid, files: null }]]) {
+    assert.equal(exportSummaryFile(items, { hideTime: true }), null);
+  }
+});
+
+test('无时间序列遵守 32 KiB 和 30 份边界，超量输入提供专用错误', () => {
+  const undated = { ...valid, exportedAt: null, incomplete: true, droppedFiles: Number.MAX_SAFE_INTEGER };
+  const full = Array(MAX_SUMMARIES).fill(undated);
+  const sequence = exportSummaryFile(full);
+  assert.ok(Buffer.byteLength(sequence) <= SUMMARY_MAX_BYTES);
+  const padded = sequence.padEnd(SUMMARY_MAX_BYTES);
+  assert.deepEqual(parseSummaryFile(padded), full);
+  assert.equal(parseSummaryFile(padded + ' '), null);
+  const tooMany = JSON.parse(sequence);
+  tooMany.summaries.push(tooMany.summaries[0]);
+  assert.deepEqual(inspectSummaryFile(JSON.stringify(tooMany)), { error: 'limit' });
+  assert.equal(exportSummaryFile([...full, valid]), null);
+});
 
 test('合集兼容各版本摘要，保留同一时刻的原始顺序和旧版未知值', () => {
   const { version, frozen, slim, truncatedFiles, ...original } = valid;

@@ -73,6 +73,17 @@ test('隐藏时间的对比和全量 CSV 只保留序号或 A/B，不读取时�
   assert.doesNotMatch([...comparison, ...collection].flat().join(','), /时间|UTC|2026/);
 });
 
+test('含无时间摘要的对比和趋势 CSV 自动整批隐藏时间，保留输入次序', () => {
+  const undated = { ...a, exportedAt: null };
+  const hidden = { hideTime: true };
+  assert.equal(exportComparisonCSV(undated, b), exportComparisonCSV(a, b, hidden));
+  assert.equal(exportComparisonCSV(b, undated), exportComparisonCSV(b, a, hidden));
+  assert.equal(exportTrendsCSV([undated]), exportTrendsCSV([a], hidden));
+  const mixed = exportTrendsCSV([b, a, undated, b], { hideTime: false });
+  assert.equal(mixed, exportTrendsCSV([b, a, a, b], hidden));
+  assert.doesNotMatch(mixed, /时间|UTC|2026/);
+});
+
 test('当前指标 CSV 从区间首份重新编号，不读取导出时间，文件状态可单独辨认', () => {
   const copy = { ...a, get exportedAt() { throw new Error('时间不属于当前指标导出'); } };
   assert.deepEqual(rows(exportTrendMetricCSV([copy, b, b], 'files.ok')), [

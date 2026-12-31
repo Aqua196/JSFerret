@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
 import { appendSummaries, MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, trendRange } from '../../src/core/trends.js';
-import { inspectSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
+import { exportSummaryFile, inspectSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
 
 function sample(day, count, minConfidence = 'low') {
   const now = new Date(Date.UTC(2026, 3, day));
@@ -27,6 +27,39 @@ test('先按导出时间排序，同一时刻保留选择顺序，追加保留�
   assert.equal(trend.thresholdMismatch, true);
   assert.equal(trend.incompleteCount, 0);
   assert.equal(trend.missingCount, 0);
+});
+
+test('混入无时间摘要后保留现有顺序并按文件顺序追加，移除或追加均不恢复日期', () => {
+  const current = appendSummaries([], [sample(7, 7), sample(3, 3)]);
+  const dated = inspectSummaryFile(sample(1, 1));
+  const sequence = exportSummaryFile([JSON.parse(sample(5, 5)), JSON.parse(sample(4, 4))], { hideTime: true });
+  const entries = [inspectSummaryFile(sample(9, 9)), inspectSummaryFile(sequence), dated];
+  assert.deepEqual(mergeTrendFiles(current, [...entries, { error: 'invalid' }]), { error: 'invalid', fileNumber: 4 });
+  const { summaries } = mergeTrendFiles(current, entries);
+  assert.deepEqual(summaries.map((item) => item.counts.api), [3, 7, 9, 5, 4, 1]);
+  assert.ok(summaries.every((item) => item.exportedAt === null));
+  assert.ok([...current, ...dated.summaries].every((item) => typeof item.exportedAt === 'string'));
+  summaries.splice(3, 2);
+  const next = appendSummaries(summaries, [sample(8, 8), sample(2, 2)]);
+  assert.deepEqual(next.map((item) => item.counts.api), [3, 7, 9, 1, 8, 2]);
+  assert.deepEqual(summaryTrend(next, 'counts.total').points.map((point) => point.delta), [null, 4, 2, -8, 7, -6]);
+  assert.ok(!exportSummaryFile(next).includes('exportedAt'));
+});
+
+test('首份无时间序列可暂存，按原位置保留无版本摘要的未知值', () => {
+  const legacy = JSON.parse(sample(4, 1));
+  for (const key of ['version', 'frozen', 'slim', 'truncatedFiles']) delete legacy[key];
+  const sequence = exportSummaryFile([legacy], { hideTime: true });
+  const first = mergeTrendFiles([], [inspectSummaryFile(sequence)]).summaries;
+  assert.equal(first.length, 1);
+  assert.equal(first[0].exportedAt, null);
+  const both = appendSummaries(first, [sample(1, 4)]);
+  const serialized = exportSummaryFile(both);
+  const written = JSON.parse(serialized);
+  assert.equal(written.format, 'sequence');
+  assert.ok(!Object.hasOwn(written.summaries[0], 'truncatedFiles'));
+  assert.deepEqual(inspectSummaryFile(serialized).summaries, both);
+  assert.equal(summaryTrend(both, 'losses.truncatedFiles').change, null);
 });
 
 test('直接生成趋势仍需 2 至 30 份，混有超限文件、完整报告或非法字段时整批拒绝', () => {

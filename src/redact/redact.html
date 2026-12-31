@@ -26,10 +26,10 @@
         <button id="btn-restore" type="button" aria-describedby="error" hidden></button>
         <button id="btn-clear" type="button" disabled>清空</button>
       </div>
-      <p id="hint" class="hint">可一起拖入 JSFerret 完整报告（每份最多 16 MiB）、摘要或合集（每份最多 32 KiB），共 1 至 30 份摘要。<br>在本地移除站点和明细，仅保留导出时间、置信度、状态和计数。<span id="replace-note" hidden>再次拖入会替换当前预览。</span></p>
+      <p id="hint" class="hint">可一起拖入 JSFerret 完整报告（每份最多 16 MiB）、摘要、合集或无时间序列（每份最多 32 KiB），共 1 至 30 份摘要。<br>在本地移除站点和明细，保留置信度、状态、计数和可选的导出时间。<span id="replace-note" hidden>再次拖入会替换当前预览。</span></p>
       <div class="time-privacy">
         <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
-        <span id="time-hint">预览、打印和 CSV 只显示序号。恢复显示后可下载 JSON 或转入对比和趋势。</span>
+        <span id="time-hint">预览、打印、下载和转交均省略时间。无时间 JSON 可按原顺序重新导入。</span>
       </div>
       <p id="feedback" role="status"></p>
       <p id="error" role="alert"></p>

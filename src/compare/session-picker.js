@@ -97,7 +97,7 @@ dialog.addEventListener('cancel', (event) => {
 });
 $('picker-cancel').addEventListener('click', closePicker);
 $('btn-clear').addEventListener('click', closePicker, true);
-$('hide-time').addEventListener('change', closePicker, true);
+$('hide-time').addEventListener('input', closePicker);
 watchOriginMask(({ hidden }) => {
   if (picker && hidden && !picker.masked) closePicker();
 });
