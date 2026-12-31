@@ -148,6 +148,14 @@ function hideForStatistics(control, hidden) {
   control.hidden = hidden;
 }
 
+// 原标签页关闭或报告到期时，先移走即将停用的按钮上的焦点。
+function setHeaderDisabled(button, disabled) {
+  if (disabled && document.activeElement === button) {
+    $(ui.statsOnly ? 'btn-stats-only' : 'scope-pill').focus();
+  }
+  button.disabled = disabled;
+}
+
 function renderHeader() {
   const origin = displayOrigin();
   $('site-host').textContent = !ui.statsOnly && originHidden() ? '来源已隐藏' : pageHost();
@@ -185,15 +193,11 @@ function renderHeader() {
   if (scope.enabled && ui.settings.localOnly) pill.title = LOCAL_ONLY_TEXT;
   if (scope.enabled && (ui.snapshot?.paused || ui.snapshot?.frozen)) pill.title = '刷新页面或重新扫描后恢复';
   if (ui.statsOnly) pill.title = '';
-  $('btn-rescan').disabled = ui.statsOnly || ui.busy || !scope.enabled;
-  const clear = $('btn-clear');
+  setHeaderDisabled($('btn-rescan'), ui.statsOnly || ui.busy || !scope.enabled);
   const clearDisabled = ui.busy || !scope.enabled || !ui.snapshot ||
     (ui.snapshot.paused && !ui.snapshot.storageError && !ui.snapshot.frozen);
-  if (clearDisabled && document.activeElement === clear) {
-    (ui.statsOnly ? $('btn-stats-only') : pill).focus();
-  }
-  clear.disabled = clearDisabled;
-  $('btn-expand').disabled = ui.statsOnly || !ui.documentId;
+  setHeaderDisabled($('btn-clear'), clearDisabled);
+  setHeaderDisabled($('btn-expand'), ui.statsOnly || !ui.documentId);
 }
 
 function currentScope() {

@@ -46,6 +46,59 @@ function watchDetails() {
   }).observe(document, { childList: true, subtree: true, attributes: true });
 }
 
+// 用工具栏弹窗的布局测试“新标签页”。仅向此窗口发送关闭事件，保留共用的原标签页。
+async function checkHeaderFocus(context, extension, tabId, check) {
+  const page = await context.newPage();
+  try {
+    await page.addInitScript((tabId) => {
+      chrome.tabs.query = async () => [{ id: tabId }];
+      const removed = chrome.tabs.onRemoved;
+      const add = removed.addListener.bind(removed);
+      removed.addListener = (listener) => {
+        window.closeOriginal = () => listener(tabId);
+        add(listener);
+      };
+    }, tabId);
+    const open = async () => {
+      await page.goto(extension + '/src/popup/popup.html');
+      await page.waitForSelector('#btn-clear:enabled');
+    };
+    for (const id of ['btn-rescan', 'btn-expand']) {
+      await open();
+      await page.focus('#' + id);
+      const moved = await page.evaluate((id) => {
+        const button = document.getElementById(id);
+        if (document.activeElement !== button) return false;
+        window.closeOriginal();
+        return button.disabled && document.activeElement.id === 'scope-pill' &&
+          document.getElementById('notice').textContent.includes('已关闭');
+      }, id);
+      await page.keyboard.press('Tab');
+      check(`弹窗键盘：原标签页关闭后，${await page.textContent('#' + id)}停用，焦点从状态移至隐私开关`,
+        moved && await page.evaluate(() => document.activeElement.id === 'btn-stats-only'));
+    }
+    await open();
+    await page.focus('#btn-rescan');
+    await page.focus('#btn-options');
+    await page.evaluate(() => window.closeOriginal());
+    check('弹窗键盘：原标签页关闭时保留用户已移到设置的焦点',
+      await page.isDisabled('#btn-rescan') && await page.evaluate(() => document.activeElement.id === 'btn-options'));
+    await open();
+    await page.focus('#btn-expand');
+    check('弹窗键盘：原标签页关闭时焦点留在当前对话框内', await page.evaluate(() => {
+      const dialog = document.createElement('dialog');
+      const button = document.createElement('button');
+      dialog.append(button);
+      document.body.append(dialog);
+      dialog.showModal();
+      window.closeOriginal();
+      return document.activeElement === button && document.getElementById('btn-expand').disabled;
+    }));
+  } finally {
+    await page.close();
+  }
+}
+
 // 只替换当前测试窗口的回复，避免修改共用的授权设置和原标签页。
 async function checkRevalidation(page, tabId, check) {
   await page.evaluate((type) => {
@@ -89,6 +142,7 @@ async function checkRevalidation(page, tabId, check) {
 }
 
 export async function checkPopupPrivacy({ context, extension, tabId, popup, shots, check }) {
+  await checkHeaderFocus(context, extension, tabId, check);
   const url = `${extension}/src/popup/popup.html?tabId=${tabId}`;
   const original = await popup.evaluate((key) => localStorage.getItem(key), key);
   const existing = context.pages().filter((p) => p.url() === url);
@@ -262,7 +316,9 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
         Date.now = now;
       }
     });
-    check('报告到期：清空按钮停用后焦点回到暂停状态', expired);
+    await page.keyboard.press('Tab');
+    check('报告到期：清空按钮停用后焦点回到暂停状态，Tab 可继续移至重新扫描',
+      expired && await page.evaluate(() => document.activeElement.id === 'btn-rescan'));
   } finally {
     await Promise.all([page.close(), reopened.close()]);
     for (const previous of existing) {
