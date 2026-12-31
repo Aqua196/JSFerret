@@ -189,7 +189,8 @@ function reconcileSelection(visible) {
   const allChanged = confirmedReportIds && (confirmedReportIds.size !== sessions.length ||
     sessions.some((item) => !confirmedReportIds.has(item.reportId)));
   if (allChanged || (confirming === 'selected' && changed)) {
-    cancel();
+    if ($('confirm').contains(document.activeElement)) cancel();
+    else showConfirmation(null);
     $('feedback').textContent = allChanged ? REPORTS_CHANGED : '所选报告已变化，请核对最新列表后重新确认。';
   }
 }
@@ -294,7 +295,9 @@ function clearFilters() {
 function renderRows() {
   const active = document.activeElement;
   const focused = active.closest('[data-tab-id]')?.dataset.tabId;
-  const follow = focused && visibleFocus(active);
+  const batchAction = $('selection').contains(active) || active === clearAllButton;
+  const hadSelection = selected.size > 0;
+  const follow = (focused || batchAction) && visibleFocus(active);
   const filtering = $('filters').contains(active);
   const now = Date.now();
   clearTimeout(expiryTimer);
@@ -328,6 +331,10 @@ function renderRows() {
     const current = [...list.rows].find((item) => item.dataset.tabId === focused);
     const target = current?.querySelector(active.matches('.select-session') ? 'input' : 'button');
     (target || refreshButton).focus({ preventScroll: !follow });
+  } else if (batchAction && !clearing && (active.disabled || active.closest('[hidden]'))) {
+    // 后台移除所选报告后可重新勾选。隐私切换已提前清空选择，沿用刷新按钮作为落点。
+    const target = hadSelection && selectable.length ? selectVisible : refreshButton;
+    target.focus({ preventScroll: !follow });
   }
   if (!sessions.length && (confirming || filtering)) {
     showConfirmation(null);
@@ -356,9 +363,10 @@ function resetOverview() {
   sessions = [];
   cancelExport();
   summaryStatus.textContent = '';
+  // 先让列表更新时的焦点恢复逻辑处理仍在确认区内的用户。
+  renderRows();
   showConfirmation(null);
   $('confirm-text').textContent = '';
-  renderRows();
   $('empty').hidden = true;
   clearUsage();
   $('session-count').textContent = '标签页结果';

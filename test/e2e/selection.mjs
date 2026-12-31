@@ -450,6 +450,43 @@ async function checkStatusFilters({ context, extension, check }) {
     check('状态筛选：重新确认后只清理仍符合条件的会话，隐藏来源时重置焦点可见',
       await ids() === '3,1,2,5' && await page.evaluate(() => window.cleared.join() === '4' &&
         document.activeElement === document.querySelector('#status-filters input')));
+
+    // 模拟其他窗口关闭标签页后重新读取。用程序点击刷新，保留键盘用户当前的焦点。
+    const removeReport = (tabId) => page.evaluate((tabId) => {
+      window.reports = window.reports.filter((item) => item.tabId !== tabId);
+      document.getElementById('btn-refresh').click();
+    }, tabId);
+    const visibleFocus = (id) => page.evaluate((id) => {
+      const focused = document.activeElement;
+      const rect = focused.getBoundingClientRect();
+      return focused.id === id && rect.top >= 0 && rect.bottom <= innerHeight;
+    }, id);
+    await page.press('[data-tab-id="2"] input', 'Space');
+    await page.focus('#btn-preview-selected');
+    await removeReport(2);
+    await page.waitForSelector('[data-tab-id="2"]', { state: 'detached' });
+    check('会话刷新：唯一所选项失效后焦点回到全选，仍隐藏来源',
+      await visibleFocus('select-visible') && !await selected.textContent() && !(await page.content()).includes('.invalid'));
+    await page.press('#btn-clear-all', 'Enter');
+    await page.focus('#sort-order');
+    await removeReport(3);
+    await page.waitForSelector('#confirm', { state: 'hidden' });
+    check('会话刷新：后台撤销清空确认时保留用户已移到排序框的焦点', await visibleFocus('sort-order'));
+    await page.focus('#omit-time');
+    await removeReport(1);
+    await page.waitForSelector('[data-tab-id="1"]', { state: 'detached' });
+    check('会话刷新：仍有可选报告时保留省略时间选项的焦点', await visibleFocus('omit-time'));
+    const lastReport = await page.evaluate(() => window.reports[0]);
+    await removeReport(5);
+    await page.waitForSelector('#empty');
+    check('会话刷新：最后一项失效后焦点回到刷新', await visibleFocus('btn-refresh'));
+    await page.evaluate((report) => { window.reports.push(report); }, lastReport);
+    await page.press('#btn-refresh', 'Enter');
+    await page.waitForSelector('#btn-clear-all:enabled');
+    await page.focus('#btn-clear-all');
+    await removeReport(5);
+    await page.waitForSelector('#empty');
+    check('会话刷新：清空全部按钮停用后焦点回到刷新', await visibleFocus('btn-refresh'));
   } finally {
     await page.close();
   }
