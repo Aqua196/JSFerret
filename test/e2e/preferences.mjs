@@ -105,7 +105,67 @@ async function checkDraftChanges(opts, check, original) {
   }
 }
 
-async function checkDraftProtection(opts, check, original) {
+async function checkBackupSelection(opts, check, file) {
+  const backup = JSON.parse(file.buffer.toString());
+  const minConfidence = backup.preferences.minConfidence === 'high' ? 'medium' : 'high';
+  Object.assign(backup.preferences, { minConfidence, retentionMinutes: 15 });
+  const input = opts.locator('#backup-file');
+  const preview = opts.locator('#backup-preview');
+  const selectAll = preview.getByRole('checkbox', { name: '全选偏好' });
+  const selectConfidence = preview.getByRole('checkbox', { name: '最低置信度' });
+  const confidence = opts.locator('[name="minConfidence"]');
+  const retention = opts.locator('[name="retentionMinutes"]');
+  const number = opts.locator('[name="maxSourcemapSizeMB"]');
+  const apply = opts.locator('#btn-backup-apply');
+  const load = async () => {
+    await input.setInputFiles({ ...file, buffer: Buffer.from(JSON.stringify(backup)) });
+    await preview.waitFor();
+  };
+  const status = await opts.textContent('#save-status');
+  await load();
+  await opts.keyboard.press('Tab');
+  check('备份选择：导入默认勾选全部差异，按 Tab 到全选框',
+    await selectAll.evaluate((element) => element.checked && document.activeElement === element) &&
+    await preview.locator('tbody input:checked').count() === 2);
+  await selectAll.press('Space');
+  check('备份选择：全部取消时停用应用，选择过程不修改草稿',
+    await apply.isDisabled() && await opts.isHidden('#btn-changes') && await opts.textContent('#save-status') === status);
+  await selectConfidence.press('Space');
+  await selectConfidence.press('Enter');
+  check('备份选择：选中部分时全选框为混合状态，回车不会提交设置',
+    await selectAll.evaluate((element) => element.indeterminate) && await apply.isEnabled() &&
+    (await opts.textContent('#backup-status')).includes('1 / 2') && await opts.textContent('#save-status') === status);
+  await load();
+  check('备份选择：重新导入相同文件重置上次的选项', await selectAll.isChecked() &&
+    await preview.locator('tbody input:checked').count() === 2);
+
+  await retention.selectOption('60');
+  check('备份选择：手动编辑后旧预览失效', await preview.isHidden() && await apply.isDisabled());
+  const equivalent = backup.preferences.maxSourcemapSizeMB + 'e0';
+  await number.fill(equivalent);
+  await load();
+  await preview.getByRole('checkbox', { name: '会话自动清理' }).press('Space');
+  await apply.press('Enter');
+  check('备份选择：仅应用勾选项，保留未选草稿和数值相等的原始输入',
+    await confidence.inputValue() === minConfidence && await retention.inputValue() === '60' &&
+    await number.inputValue() === equivalent && await opts.locator('#btn-backup-import:focus').count() === 1);
+
+  await number.fill('');
+  await number.pressSequentially('1e');
+  await load();
+  await selectAll.press('Space');
+  await preview.getByRole('checkbox', { name: '会话自动清理' }).press('Space');
+  await apply.press('Enter');
+  check('备份选择：应用清理期限保留未选的未完成数字和离页提醒',
+    await retention.inputValue() === '15' && await number.evaluate((field) => field.validity.badInput) &&
+    await opts.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+
+  await input.setInputFiles(file);
+  await apply.click();
+  check('备份选择：恢复原偏好后清除草稿提示', await opts.isHidden('#btn-changes') && await preview.isHidden());
+}
+
+async function checkDraftProtection(opts, check, original, file) {
   const other = await opts.context().newPage();
   const guarded = () => opts.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   const retention = opts.locator('[name="retentionMinutes"]');
@@ -166,8 +226,14 @@ async function checkDraftProtection(opts, check, original) {
     await saveElsewhere(original.minConfidence);
     await opts.waitForSelector('#btn-reload', { state: 'hidden' });
     check('设置冲突：另一页还原保存值后可继续编辑', await opts.isEnabled('#btn-save') && await retention.inputValue() === '60');
+    await opts.locator('#backup-file').setInputFiles(file);
+    await opts.press('#backup-all', 'Space');
     await saveElsewhere(changed);
     await opts.waitForSelector('#btn-reload');
+    check('备份选择：其他页面保存后关闭预览，焦点移到冲突提示并保留本地草稿',
+      await opts.isHidden('#backup-preview') && await opts.isDisabled('#btn-backup-apply') &&
+      await opts.isDisabled('#btn-backup-import') && await opts.locator('#save-status:focus').count() === 1 &&
+      await retention.inputValue() === '60' && await text.inputValue() === unfinished);
     opts.once('dialog', (dialog) => dialog.accept());
     await opts.click('#btn-reload');
     await opts.waitForSelector('#save-status.ok');
@@ -246,7 +312,8 @@ export async function checkPreferences({ opts, check }) {
     JSON.stringify(await saved()) === JSON.stringify(original));
   await checkSettingsNavigation(opts, check);
   await checkDraftChanges(opts, check, original);
-  await checkDraftProtection(opts, check, original);
+  await checkBackupSelection(opts, check, file);
+  await checkDraftProtection(opts, check, original, file);
   await checkLegacyScope(opts, check, original);
 }
 

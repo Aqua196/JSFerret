@@ -369,10 +369,12 @@ function restoreChange({ name, id, field }) {
 }
 
 function showConflict() {
+  const reviewingBackup = document.activeElement.closest('#backup-preview, #btn-backup-import');
   resetBackup();
   conflict = true;
   setStatus('其他页面已更新设置。草稿已保留，重新载入会替换草稿。', 'failed');
   syncActions();
+  if (reviewingBackup) document.getElementById('save-status').focus();
 }
 
 function useSettings(settings, message) {
@@ -401,8 +403,10 @@ function settingsChanged(next) {
     }
     return;
   }
-  if (dirty) showConflict();
-  else useSettings(next, '已同步其他页面保存的设置。');
+  if (dirty) return showConflict();
+  const reviewingBackup = document.activeElement.closest('#backup-preview');
+  useSettings(next, '已同步其他页面保存的设置。');
+  if (reviewingBackup) document.getElementById('btn-backup-import').focus();
 }
 
 async function updateSettings(draft) {
@@ -437,7 +441,7 @@ async function updateSettings(draft) {
 }
 
 form.addEventListener('input', (e) => {
-  if (e.target.hasAttribute('data-rule-id')) return;
+  if (e.target.hasAttribute('data-rule-id') || e.target.closest('#backup-preview')) return;
   if (e.target === preview) {
     updatePreview(e.inputType === 'insertText' && e.data?.length === 1);
     return;

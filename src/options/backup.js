@@ -27,38 +27,69 @@ export function displayValue(field, value) {
 export function setupBackup(form, markDirty) {
   const fileInput = document.getElementById('backup-file');
   const importButton = document.getElementById('btn-backup-import');
+  const applyButton = document.getElementById('btn-backup-apply');
+  const selectAll = document.getElementById('backup-all');
   const preview = document.getElementById('backup-preview');
   const rows = preview.querySelector('tbody');
   const status = document.getElementById('backup-status');
-  let pending = null;
+  let pending = [];
   let revision = 0;
 
   // 切换文件、编辑偏好或重新填表时，丢弃已显示的差异以及尚未返回的读取结果。
   function reset(message = '', error = false) {
     revision++;
-    pending = null;
+    pending = [];
+    selectAll.checked = false;
+    selectAll.indeterminate = false;
+    applyButton.disabled = true;
     preview.hidden = true;
     rows.replaceChildren();
     status.textContent = message;
     status.className = error ? 'error' : '';
   }
 
+  function updateSelection() {
+    const count = pending.filter(({ checkbox }) => checkbox.checked).length;
+    selectAll.checked = count === pending.length;
+    selectAll.indeterminate = count > 0 && count < pending.length;
+    applyButton.disabled = !count;
+    status.textContent = `已选 ${count} / ${pending.length} 项差异。应用到草稿后，点击保存生效。`;
+  }
+
   function showChanges(preferences) {
-    const changes = BACKUP_FIELDS.filter((key) => draftValue(form.elements[key]) !== preferences[key]);
-    if (!changes.length) return reset('备份与当前草稿一致。');
-    pending = preferences;
-    rows.replaceChildren(...changes.map((key) => {
+    for (const key of BACKUP_FIELDS) {
       const field = form.elements[key];
-      return h('tr', null,
-        h('th', { scope: 'row' }, LABELS[key]),
-        h('td', null, displayValue(field, draftValue(field))),
-        h('td', null, displayValue(field, preferences[key])),
-      );
-    }));
-    status.textContent = `有 ${changes.length} 项差异。应用到草稿后，点击保存生效。`;
+      const current = draftValue(field);
+      const value = preferences[key];
+      if (current === value) continue;
+      const checkbox = h('input', {
+        type: 'checkbox', checked: true,
+        'aria-describedby': `draft-heading draft-${key} backup-heading backup-${key}`,
+      });
+      pending.push({ field, value, checkbox });
+      rows.append(h('tr', null,
+        h('th', { scope: 'row' }, h('label', null, checkbox, LABELS[key])),
+        h('td', { id: 'draft-' + key }, field.validity.badInput ? '未输入完整' : displayValue(field, current)),
+        h('td', { id: 'backup-' + key }, displayValue(field, value)),
+      ));
+    }
+    if (!pending.length) return reset('备份与当前草稿一致。');
+    updateSelection();
     preview.hidden = false;
     preview.focus();
+    // 在矮窗口中聚焦整张表可能直接滚到中间，确保先看到选择计数和列标题。
+    status.scrollIntoView({ block: 'nearest' });
   }
+
+  preview.addEventListener('change', (event) => {
+    if (event.target === selectAll) {
+      for (const { checkbox } of pending) checkbox.checked = selectAll.checked;
+    }
+    updateSelection();
+  });
+  preview.addEventListener('keydown', (event) => {
+    if (event.target.type === 'checkbox' && event.key === 'Enter') event.preventDefault();
+  });
 
   document.getElementById('btn-backup-export').addEventListener('click', () => {
     const draft = {};
@@ -102,10 +133,12 @@ export function setupBackup(form, markDirty) {
     }
   });
 
-  document.getElementById('btn-backup-apply').addEventListener('click', () => {
-    if (!pending || importButton.disabled) return;
-    for (const key of BACKUP_FIELDS) form.elements[key].value = pending[key];
-    reset('偏好已应用到草稿，点击保存生效。');
+  applyButton.addEventListener('click', () => {
+    if (importButton.disabled) return;
+    const selected = pending.filter(({ checkbox }) => checkbox.checked);
+    if (!selected.length) return;
+    for (const { field, value } of selected) field.value = value;
+    reset(`已将 ${selected.length} 项偏好应用到草稿，点击保存生效。`);
     markDirty();
     importButton.focus();
   });

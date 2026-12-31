@@ -155,7 +155,7 @@
 
     <section>
       <h2 id="backup" tabindex="-1">偏好备份</h2>
-      <p class="hint" id="backup-help">导出当前草稿中的置信度、清理期限、资源限制和分包深度。授权范围、功能开关、规则和分析结果均保留在本机。导入 JSON 文件后可先核对差异，文件上限 16 KiB。</p>
+      <p class="hint" id="backup-help">导出当前草稿中的置信度、清理期限、资源限制和分包深度。授权范围、功能开关、规则和分析结果均保留在本机。导入 JSON 后可勾选要应用的差异项，文件上限 16 KiB。</p>
       <div class="row-buttons">
         <button type="button" id="btn-backup-export" aria-describedby="backup-help">导出偏好</button>
         <button type="button" id="btn-backup-import" aria-describedby="backup-help" aria-controls="backup-preview">导入偏好</button>
@@ -163,11 +163,17 @@
       <p id="backup-status" role="status" aria-atomic="true"></p>
       <div id="backup-preview" tabindex="-1" role="region" aria-labelledby="backup-status" hidden>
         <table aria-label="偏好差异">
-          <thead><tr><th scope="col">偏好项</th><th scope="col">当前草稿</th><th scope="col">备份</th></tr></thead>
+          <thead>
+            <tr>
+              <th scope="col"><label><input type="checkbox" id="backup-all">全选偏好</label></th>
+              <th scope="col" id="draft-heading">当前草稿</th>
+              <th scope="col" id="backup-heading">备份</th>
+            </tr>
+          </thead>
           <tbody></tbody>
         </table>
         <div class="row-buttons">
-          <button type="button" id="btn-backup-apply" class="primary">应用到草稿</button>
+          <button type="button" id="btn-backup-apply" class="primary" disabled>应用到草稿</button>
           <button type="button" id="btn-backup-cancel">取消</button>
         </div>
       </div>
