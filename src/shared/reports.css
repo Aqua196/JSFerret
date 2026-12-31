@@ -129,6 +129,7 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
   @bottom-center { content: ""; }
 }
 @media print {
+  :focus-visible { outline: none; }
   :root {
     color-scheme: light;
     --bg: white;

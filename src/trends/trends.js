@@ -2,7 +2,7 @@ import { CATEGORY_LABELS } from '../core/findings.js';
 import { exportSummaryCollection, inspectSummaryFile } from '../core/summary.js';
 import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, trendRange } from '../core/trends.js';
 import { downloadText, h } from '../shared/dom.js';
-import { bindFileInput } from '../shared/file-input.js';
+import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { exportTrendMetricCSV, exportTrendsCSV, LOSS_LABELS, reportStatus, trendMetricLabel } from '../shared/report-csv.js';
 import { formatReportTime } from '../shared/report-time.js';
@@ -190,9 +190,10 @@ function render() {
   for (const option of rangeEnd.options) option.disabled = option.index <= rangeStart.selectedIndex;
   $('btn-range-clear').disabled = !filtered;
   rangeButton.classList.toggle('filtered', filtered);
+  const actions = input.disabled ? '打印' : '下载和打印';
   let rangeNote = filtered
-    ? `共 ${summaries.length} 份摘要，下载和打印仅包含第 ${rangeStart.value} 至 ${rangeEnd.value} 份。` : '';
-  if (filtered && hideTime.checked) rangeNote += 'CSV 从 1 开始编号。';
+    ? `共 ${summaries.length} 份摘要，${actions}仅包含第 ${rangeStart.value} 至 ${rangeEnd.value} 份。` : '';
+  if (filtered && hideTime.checked && !input.disabled) rangeNote += 'CSV 从 1 开始编号。';
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
   $('timeline').hidden = !summaries.length;
   $('source-title').textContent = hideTime.checked ? '按序号查看统计变化' : '按时间查看统计变化';
@@ -232,6 +233,7 @@ function renderMetric(selected) {
 }
 
 export function clear() {
+  cancelFilePicker();
   pending = null;
   removed = null;
   summaries = [];
@@ -242,6 +244,12 @@ export function clear() {
   $('feedback').textContent = '';
   resetRange();
   render();
+}
+
+function moreSummariesHint() {
+  if (summaries.length >= 2) return '';
+  if (input.disabled) return '点击“重置示例”恢复全部摘要。';
+  return summaries.length === 1 ? addOneMore : '';
 }
 
 function remove(index) {
@@ -255,7 +263,7 @@ function remove(index) {
   $('error').textContent = '';
   const remaining = summaries.length ? `还剩 ${summaries.length} 份摘要。` : '已移除最后一份摘要。';
   const range = filtered ? '已恢复全部时间范围。' : '';
-  $('feedback').textContent = remaining + range + (summaries.length === 1 ? addOneMore : '') + '可撤销上次移除。';
+  $('feedback').textContent = remaining + range + moreSummariesHint() + '可撤销上次移除。';
   resetRange();
   render();
   const next = $('points').rows[Math.min(index, summaries.length - 1)];
@@ -270,7 +278,7 @@ function undoRemoval() {
   resetRange(start, end);
   showRangePanel(expanded);
   $('error').textContent = '';
-  $('feedback').textContent = `已恢复第 ${index + 1} 份摘要。` + (summaries.length === 1 ? addOneMore : '');
+  $('feedback').textContent = `已恢复第 ${index + 1} 份摘要。` + moreSummariesHint();
   render();
   $('points').rows[index - Math.max(0, start)].querySelector('button').focus();
 }

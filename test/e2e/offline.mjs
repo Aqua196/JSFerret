@@ -97,6 +97,122 @@ async function checkNavigation(page, view) {
   assert.equal(await page.locator('.dragging').count(), 0);
 }
 
+async function choose(page, selector) {
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.press(selector, 'Enter')]);
+  return picker;
+}
+
+async function checkPickers(page, collection) {
+  for (const [view, button, result, next] of [
+    ['redact', '#btn-pick', '#result', 'compare'],
+    ['trends', '#btn-pick', '#timeline', 'redact'],
+    ['compare', '#pick-a', '#comparison', 'trends'],
+  ]) {
+    await page.click(`nav [data-view=${view}]`);
+    await checkNavigation(page, view);
+    const stale = await choose(page, button);
+    await page.click(`nav [data-view=${next}]`);
+    await checkNavigation(page, next);
+    await page.click(`nav [data-view=${view}]`);
+    await checkNavigation(page, view);
+    assert.equal(await stale.element().evaluate((element) => element.isConnected), false);
+    await stale.setFiles(input(collection));
+    assert.ok(await page.isHidden(result));
+    assert.ok(await page.isVisible('#try-example'));
+    await page.check('#hide-time');
+    await page.press('#try-example', 'Enter');
+    await page.waitForSelector(result);
+    assert.ok(await page.isChecked('#hide-time'));
+    assert.equal(await page.locator('time, [datetime]').count(), 0);
+    await page.press('#exit-example', 'Enter');
+    assert.ok(await page.isChecked('#hide-time'));
+    await page.uncheck('#hide-time');
+    const current = await choose(page, button);
+    await current.setFiles(input(collection));
+    await page.waitForSelector(result);
+    assert.ok(await page.isHidden('#try-example'));
+    await page.click('#btn-clear');
+  }
+}
+
+async function checkExample(page, collection) {
+  const downloads = [];
+  const record = (download) => downloads.push(download.suggestedFilename());
+  page.on('download', record);
+  await page.click('[data-view=redact]');
+  await checkNavigation(page, 'redact');
+  const stale = await choose(page, '#btn-pick');
+  await page.press('#try-example', 'Enter');
+  await page.waitForSelector('#result');
+  await stale.setFiles(input(collection));
+  assert.match(await page.title(), /示例数据/);
+  assert.ok(await page.isVisible('#example-note'));
+  assert.equal(await page.locator('#summary option').count(), 6);
+  await page.selectOption('#summary', '2');
+  assert.match(await page.innerText('#warning'), /不完整/);
+  await page.check('#hide-time');
+  assert.doesNotMatch(await page.innerText('#time-hint'), /下载/);
+  await page.check('#print-all');
+  await page.emulateMedia({ media: 'print' });
+  const labels = await page.locator('#print-batch article:visible').evaluateAll((elements) =>
+    elements.map((element) => getComputedStyle(element, '::before').content));
+  assert.equal(labels.length, 6);
+  assert.ok(labels.every((label) => label.includes('示例数据')));
+  assert.equal(await page.locator('time, [datetime]').count(), 0);
+  await page.emulateMedia({ media: 'screen' });
+  await page.uncheck('#hide-time');
+  await checkExampleIsolation(page, '#source', collection);
+  await page.press('#btn-trends', 'Enter');
+  await checkNavigation(page, 'trends');
+  await checkExampleIsolation(page, '#source', collection);
+  assert.deepEqual(await page.locator('#points .value').allTextContents(), ['32', '38', '27', '31', '22', '18']);
+  await page.check('#hide-time');
+  for (let i = 0; i < 6; i++) await page.locator('#points button').first().press('Enter');
+  assert.ok(await page.isHidden('#timeline'));
+  await page.press('#btn-undo', 'Enter');
+  assert.match(await page.innerText('#feedback'), /重置示例/);
+  await page.press('#reset-example', 'Enter');
+  assert.ok(await page.isChecked('#hide-time'));
+  assert.equal(await page.locator('#points tr').count(), 6);
+  assert.ok(await page.isHidden('#btn-undo'));
+  await page.uncheck('#hide-time');
+  await page.click('#btn-range');
+  await page.selectOption('#range-start', '2');
+  await page.press('#btn-compare', 'Enter');
+  await checkNavigation(page, 'compare');
+  await checkExampleIsolation(page, '.source:first-child', collection);
+  assert.equal(await page.locator('#collection-a option').count(), 5);
+  assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-20');
+  await page.press('#btn-swap', 'Enter');
+  assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '+20');
+  await page.goBack();
+  await checkNavigation(page, 'trends');
+  assert.equal(await page.locator('#points tr').count(), 6);
+  await page.press('#exit-example', 'Enter');
+  assert.doesNotMatch(await page.title(), /示例数据/);
+  assert.ok(await page.isVisible('#try-example'));
+  assert.equal(await page.locator('#points tr').count(), 0);
+  assert.deepEqual(downloads, []);
+  page.off('download', record);
+  await drop(page, '#source', collection);
+  await page.waitForSelector('#timeline');
+  assert.equal(await getCollection(page), collection);
+}
+
+async function checkExampleIsolation(page, selector, collection) {
+  assert.equal(await page.locator('input[type=file]:enabled, .download:visible, #btn-clear:visible').count(), 0);
+  await page.locator(selector).evaluate((area, text) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([text], 'private-report-marker.json'));
+    area.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+    const input = area.querySelector('input[type=file]');
+    input.files = dataTransfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    for (const button of document.querySelectorAll('.download')) button.click();
+  }, collection);
+  await checkPage(page);
+}
+
 test('单文件离线工具', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'jsferret-reports-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -355,6 +471,8 @@ test('单文件离线工具', async (t) => {
       await page.click('[data-view=compare]');
       await page.waitForSelector('#comparison', { state: 'attached' });
       assert.equal(await page.locator('option, #tables tr').count(), 0);
+      await checkPickers(page, collection);
+      await checkExample(page, collection);
       const legacyURL = pathToFileURL(output).href + '?view=compare';
       await page.goto(legacyURL);
       await page.press('[data-view=compare]', 'Enter');

@@ -74,7 +74,14 @@ export async function buildReports(directory) {
     <h1 tabindex="-1">JSFerret 离线报告</h1>
     <nav aria-label="离线报告工具">${links.join('')}</nav>
   </header>
+  <div id="example-note" hidden>
+    <strong>示例数据</strong>
+    <span id="example-tip"></span>
+    <button id="reset-example" type="button" hidden>重置示例</button>
+    <button id="exit-example" type="button">退出示例</button>
+  </div>
   <p id="loading" role="status">请使用支持 JavaScript 的浏览器打开此文件。</p>
+  <button id="try-example" type="button" hidden>试用示例数据</button>
   ${pages.map((page) => page.markup).join('\n  ')}
   <script type="application/octet-stream" id="offline-worker">${worker}</script>
   <script type="module">${app}</script>

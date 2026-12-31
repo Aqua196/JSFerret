@@ -79,6 +79,7 @@ thead th:nth-child(5) { width: 12%; }
 thead th:last-child { width: 9%; }
 thead th:nth-child(5), .delta, .action { text-align: right; }
 .delta { white-space: nowrap; }
+#points button { scroll-margin-block: 6px; }
 .measure { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
 .value { min-width: var(--value-width); white-space: nowrap; font-weight: 600; text-align: right; }
 meter {

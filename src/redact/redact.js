@@ -5,7 +5,7 @@ import {
   exportSingleSummary, exportSummaryFile, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness,
 } from '../core/summary.js';
 import { downloadText, h } from '../shared/dom.js';
-import { bindFileInput, bindFilePicker } from '../shared/file-input.js';
+import { bindFileInput, bindFilePicker, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { exportTrendsCSV, LOSS_LABELS } from '../shared/report-csv.js';
 import { formatReportTime } from '../shared/report-time.js';
@@ -144,6 +144,7 @@ export function clear() {
 }
 
 function resetPreview() {
+  cancelFilePicker();
   stopWorker();
   cancelTransfer();
   summaries = [];

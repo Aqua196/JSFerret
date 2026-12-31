@@ -2,7 +2,7 @@ import { compareSummaries, exportSummaryCollection, inspectSummaryFile, MAX_SUMM
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { downloadText, h } from '../shared/dom.js';
-import { bindFileInput } from '../shared/file-input.js';
+import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { formatReportTime } from '../shared/report-time.js';
 import { exportComparisonCSV, LOSS_LABELS, reportStatus } from '../shared/report-csv.js';
@@ -107,7 +107,8 @@ function renderTables(diff) {
 function renderSources() {
   renderSource('a');
   renderSource('b');
-  $('btn-clear').disabled = !entries.a && !entries.b && !pendingPair && !$('error-pair').textContent && !hideTime.checked;
+  $('btn-clear').disabled = !entries.a && !entries.b && !pendingPair && !hideTime.checked &&
+    !$('error-pair').textContent && !$('error').textContent;
   // 合集必须包含原始时间。隐藏时仅允许打印和导出省去时间的 CSV。
   const canSave = !$('comparison').hidden && !hideTime.checked;
   $('btn-collection').disabled = !canSave;
@@ -271,6 +272,7 @@ $('btn-collection').addEventListener('click', () => {
 $('btn-print').addEventListener('click', () => window.print());
 
 export function clear() {
+  cancelFilePicker();
   pendingPair = null;
   entries.a = null;
   entries.b = null;

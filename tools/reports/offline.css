@@ -22,10 +22,35 @@ header nav a[aria-current] {
   color: var(--accent);
   background: var(--accent-bg);
 }
+#try-example {
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+}
+#source.drop-area:has(+ [hidden]) #try-example { margin-top: 4px; }
+#try-example:hover { text-decoration: underline; }
+#example-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+  padding: 10px 16px;
+  color: var(--fg);
+  background: var(--accent-bg);
+  border-radius: 9px;
+}
+#example-tip { flex: 1 1 220px; }
+@media screen {
+  #example-note:not([hidden]) ~ div :is(#btn-pick, #btn-append, #btn-clear, #hint, #pair,
+    #pair ~ .hint, .source button, #save-pair, .download, #source:has(#file) #feedback, #next span) { display: none; }
+  #example-note:not([hidden]) ~ div #btn-print { grid-column: 1 / -1; }
+}
 @media screen and (max-width: 600px) {
   header nav { flex-basis: 100%; }
   header nav a { padding: 7px 3px; }
 }
 @media print {
-  header nav { display: none; }
+  header nav, #example-note { display: none; }
+  #example-note:not([hidden]) ~ div #print-batch article::before { content: "示例数据"; }
 }
