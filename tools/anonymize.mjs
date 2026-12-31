@@ -13,6 +13,9 @@
 // node tools/anonymize.mjs --markdown --include-metrics counts.total,files.ok --output selected.md < report.json
 // node tools/anonymize.mjs --compare-markdown --changes-only --output diff.md < pair.json
 // node tools/anonymize.mjs --overview-markdown --output overview.md --collection a.json b.json
+// node tools/anonymize.mjs --tsv --include-metrics counts.total,files.ok --output selected.tsv < report.json
+// node tools/anonymize.mjs --compare-tsv --changes-only --output diff.tsv < pair.json
+// node tools/anonymize.mjs --overview-tsv --output overview.tsv --collection a.json b.json
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fsyncSync, linkSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -21,21 +24,27 @@ import { MAX_REPORT_BYTES, readReportFile, STRUCTURE_LIMIT_MESSAGE } from '../sr
 import { exportSummaryFile, MAX_SUMMARIES } from '../src/core/summary.js';
 import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV } from '../src/shared/report-csv.js';
 import { exportComparisonHTML, exportReportHTML, exportTrendMetricHTML } from '../src/shared/report-html.js';
-import { exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown } from '../src/shared/report-markdown.js';
+import {
+  comparisonPreview, markdownText, overviewPreview, spreadsheetText, summaryPreview,
+} from '../src/shared/report-markdown.js';
 import { REPORT_METRICS, trendMetricLabel } from '../src/shared/report-metrics.js';
 
 const tooLarge = '报告超过 16 MiB。';
 const regularFile = '请选择本地常规文件。';
 const remotePath = /^([/\\]{2}|[a-z][a-z\d+.-]*:\/\/)/i;
 const tooMany = `展开后摘要总数超过 ${MAX_SUMMARIES} 份，请减少输入。`;
-const comparisons = {
-  '--compare': exportComparisonCSV,
-  '--compare-html': exportComparisonHTML,
-  '--compare-markdown': exportComparisonMarkdown,
+const previewOutputs = {
+  '--markdown': markdownText,
+  '--compare-markdown': markdownText,
+  '--overview-markdown': markdownText,
+  '--tsv': spreadsheetText,
+  '--compare-tsv': spreadsheetText,
+  '--overview-tsv': spreadsheetText,
 };
-const comparisonChoices = Object.keys(comparisons).join(' 或 ');
-const markdownFormats = ['--markdown', '--compare-markdown', '--overview-markdown'];
-const formats = ['--csv', '--compare', '--html', '--compare-html', ...markdownFormats];
+const previewFormats = Object.keys(previewOutputs);
+const formats = ['--csv', '--compare', '--html', '--compare-html', ...previewFormats];
+const comparisonFormats = formats.filter((flag) => flag.startsWith('--compare'));
+const comparisonChoices = comparisonFormats.join(' 或 ');
 const valueHints = {
   '--output': '--output 后需要新的文件名。文件名以短横线开头时，请在前面加 ./。',
   '--metric': '--metric 后需要指标名。请用 --list-metrics 查看可用的指标名。',
@@ -69,12 +78,16 @@ const usage = `用法
   --markdown           展开后须恰好 1 份摘要，输出 Markdown 统计表，始终省略时间。
   --compare-markdown   展开后须恰好 2 份摘要，按输入顺序输出 Markdown 对比（B−A），始终省略时间。
   --overview-markdown  按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的 Markdown 指标概览，始终省略时间。
+  --tsv                展开后须恰好 1 份摘要，输出 TSV 统计表，始终省略时间。
+  --compare-tsv        展开后须恰好 2 份摘要，按输入顺序输出 TSV 对比（B−A），始终省略时间。
+  --overview-tsv       按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的 TSV 指标概览，始终省略时间。
+  TSV 使用制表符分列，适合电子表格。未知计数或差值留空，报告状态和说明列在表格之后。
 
 输出选项
   --changes-only 搭配 ${comparisonChoices}，只保留有变化或未知的指标，以及两份报告的元数据。
                  要生成与页面勾选“仅看变化”后的“当前对比 CSV”一致的无时间文件，请按 A、B 顺序输入。
                  node tools/anonymize.mjs --compare --changes-only --hide-time --output diff.csv < pair.json
-  --include-metrics ID,ID  搭配 ${markdownFormats.join(' 或 ')}，按报告顺序分享所选指标。
+  --include-metrics ID,ID  搭配 ${previewFormats.join(' 或 ')}，按报告顺序分享所选指标。
                  例如 --markdown --include-metrics counts.total,files.ok。可用 --list-metrics 查看指标名。
                  请用英文逗号分隔，指标名不能重复。先应用 --changes-only 或概览的筛选，未选中任何可见指标时报错。
   --metric ID    搭配 --csv 或 --html，按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的单项趋势，始终省略时间。
@@ -185,8 +198,8 @@ function parseOptions(args) {
   const baseline = flags.get('--baseline');
   const includeMetrics = flags.get('--include-metrics')?.split(',').map((id) => id.trim());
   if (includeMetrics) {
-    if (!markdownFormats.includes(format)) {
-      return { error: `--include-metrics 请搭配 ${markdownFormats.join(' 或 ')} 使用。` };
+    if (!previewFormats.includes(format)) {
+      return { error: `--include-metrics 请搭配 ${previewFormats.join(' 或 ')} 使用。` };
     }
     if (metric || baseline) return { error: '--include-metrics 不能与 --metric 或 --baseline 同时使用。' };
     if (includeMetrics.includes('')) return { error: '--include-metrics 的指标名不能为空，请检查英文逗号分隔的列表。' };
@@ -197,7 +210,7 @@ function parseOptions(args) {
       return { error: '--include-metrics 含重复指标，请将每个指标名只列一次。' };
     }
   }
-  if (changesOnly && !comparisons[format]) {
+  if (changesOnly && !comparisonFormats.includes(format)) {
     return { error: `--changes-only 请搭配 ${comparisonChoices} 使用。` };
   }
   if (metric && format !== '--csv' && format !== '--html') return { error: '--metric 请搭配 --csv 或 --html 使用。' };
@@ -213,18 +226,21 @@ function serialize(summaries, { format, changesOnly, includeMetrics, metric, bas
     const render = format === '--csv' ? exportTrendMetricCSV : exportTrendMetricHTML;
     return { output: render(summaries, metric, { baseline }) };
   }
-  const compare = comparisons[format];
-  if (compare) {
+  const renderPreview = previewOutputs[format];
+  if (comparisonFormats.includes(format)) {
     if (summaries.length !== 2) return { error: `${format} 需要恰好 2 份摘要，展开后共 ${summaries.length} 份。` };
-    return { output: compare(summaries[0], summaries[1], { hideTime, changesOnly, includeMetrics }) };
+    const [a, b] = summaries;
+    if (renderPreview) return { output: renderPreview(comparisonPreview(a, b, { changesOnly, includeMetrics })) };
+    const compare = format === '--compare' ? exportComparisonCSV : exportComparisonHTML;
+    return { output: compare(a, b, { hideTime, changesOnly }) };
   }
-  if (format === '--markdown') {
-    if (summaries.length !== 1) return { error: `--markdown 需要恰好 1 份摘要，展开后共 ${summaries.length} 份。` };
-    return { output: exportSummaryMarkdown(summaries[0], { includeMetrics }) };
+  if (renderPreview && format.startsWith('--overview-')) {
+    if (summaries.length < 2) return { error: `${format} 至少需要 2 份摘要。` };
+    return { output: renderPreview(overviewPreview(summaries, { includeMetrics })) };
   }
-  if (format === '--overview-markdown') {
-    if (summaries.length < 2) return { error: '--overview-markdown 至少需要 2 份摘要。' };
-    return { output: exportOverviewMarkdown(summaries, { includeMetrics }) };
+  if (renderPreview) {
+    if (summaries.length !== 1) return { error: `${format} 需要恰好 1 份摘要，展开后共 ${summaries.length} 份。` };
+    return { output: renderPreview(summaryPreview(summaries[0], { includeMetrics })) };
   }
   if (format === '--html') return { output: exportReportHTML(summaries) };
   if (format === '--csv') return { output: exportTrendsCSV(summaries, { hideTime }) };
@@ -268,7 +284,7 @@ async function run() {
     }
   }
 
-  // 所有输入都通过校验才写入。CSV 自带 UTF-8 BOM 和末行 CRLF。
+  // 所有输入都通过校验才写入。CSV 和 TSV 自带 UTF-8 BOM 和末行 CRLF。
   const { output, error } = serialize(summaries, options);
   if (error) return error;
   if (!output && options.includeMetrics) return '--include-metrics 所选指标均不在当前筛选结果中，请调整指标或筛选条件。';

@@ -53,6 +53,28 @@ export function markdownText(report) {
   return lines.join('\n\n') + '\n';
 }
 
+// 数值表排在最前，说明排在空行之后，粘贴后可直接框选数字。每行保持相同列数。
+// 只接收下方经校验的预览模型，表头和说明均为固定文案。
+export function spreadsheetText(report) {
+  if (!report) return null;
+  const { title, details, headings, rows } = report;
+  const lines = [headings];
+  for (const [label, ...values] of rows) {
+    const cells = values.map((value) => {
+      if (value === null || value === '—') return '';
+      return String(value).replace(/^\+/, '');
+    });
+    lines.push([label, ...cells]);
+  }
+  lines.push([''], ['报告', title]);
+  for (const line of details) lines.push(['摘要', line]);
+  for (const note of previewNotes(report)) {
+    lines.push(['说明', note === unknown ? '空白数值表示计数或差值未知。' : note]);
+  }
+  return '\uFEFF' + lines.map((line) =>
+    line.join('\t') + '\t'.repeat(headings.length - line.length)).join('\r\n') + '\r\n';
+}
+
 export function summaryPreview(summary, { includeMetrics } = {}) {
   const items = validatedUndatedSummaries([summary]);
   if (!items) return null;

@@ -106,7 +106,7 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
   background: var(--bg-2);
   resize: none;
 }
-#markdown-preview .markdown-actions button:first-child { margin-right: auto; }
+#markdown-preview .markdown-actions select { min-width: 0; margin-right: auto; }
 #markdown-note { margin: 0; color: var(--fg-2); }
 #markdown-pick { display: flex; flex-direction: column; gap: 8px; min-height: 156px; }
 #markdown-pick label { display: flex; align-items: center; gap: 8px; min-height: 34px; cursor: pointer; }
@@ -165,8 +165,13 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
   }
   #markdown-content td::before { content: attr(data-label); color: var(--fg-2); white-space: normal; text-align: left; }
 }
-@media screen and (max-width: 340px) {
-  #markdown-preview .markdown-actions .primary { flex-basis: 100%; }
+@media screen and (max-width: 480px) {
+  #markdown-preview .markdown-actions:not([hidden]) {
+    display: grid;
+    /* 大字号下单列排列，给完整的格式名留出空间。 */
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(8.5em, 40%)), 1fr));
+  }
+  #markdown-preview .markdown-actions select { width: 100%; }
 }
 @media screen and (max-width: 440px) {
   #markdown-title { flex-basis: 100%; }

@@ -39,7 +39,7 @@ let removed = null;
 let imageRequest = null;
 let rangeScope = new AbortController();
 const closeMarkdown = bindMarkdown($('btn-markdown'), {
-  title: '区间指标概览', filename: 'jsferret-overview.md',
+  title: '区间指标概览', filename: 'jsferret-overview',
   render: () => overviewPreview(selectedSummaries()),
 });
 

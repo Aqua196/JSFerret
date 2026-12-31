@@ -1,5 +1,5 @@
 import { downloadText, h } from './dom.js';
-import { markdownText, previewNotes, selectPreviewRows } from './report-markdown.js';
+import { markdownText, previewNotes, selectPreviewRows, spreadsheetText } from './report-markdown.js';
 
 const privacyNote = '仅含匿名统计，已省略导出时间。';
 
@@ -86,26 +86,41 @@ export function bindMarkdown(button, { title, filename, render }) {
     if (button.disabled || active) return;
     const report = render();
     let current = report;
-    let text = markdownText(current);
+    let text;
     let article = renderPreview(current);
     let sourceVisible = false;
-    const preview = h('textarea', {
-      readonly: true, hidden: true, autocomplete: 'off', spellcheck: 'false',
-      'aria-label': 'Markdown 源文', value: text || '',
-    });
-    const status = h('p', { id: 'markdown-note', role: 'status', 'aria-atomic': 'true' },
-      text ? privacyNote : '生成失败，请重新导入摘要。');
-    const copy = h('button', { type: 'button', class: 'primary', disabled: !text }, '复制 Markdown');
-    const save = h('button', { type: 'button', disabled: !text }, '下载 .md');
-    const toggle = h('button', { type: 'button', disabled: !text }, '查看原文');
+    const preview = h('textarea', { readonly: true, hidden: true, autocomplete: 'off', spellcheck: 'false' });
+    const status = h('p', { id: 'markdown-note', role: 'status', 'aria-atomic': 'true' });
+    const format = h('select', { 'aria-label': '分享格式', autocomplete: 'off', disabled: !report },
+      h('option', { value: 'md' }, 'Markdown'),
+      h('option', { value: 'tsv' }, '表格 TSV'));
+    const copy = h('button', { type: 'button', class: 'primary', disabled: !report });
+    const save = h('button', { type: 'button', disabled: !report });
+    const toggle = h('button', { type: 'button', disabled: !report }, '查看原文');
     const choose = h('button', { type: 'button', hidden: !report || report.rows.length < 2 }, '选择指标');
     const heading = h('div', { class: 'heading' },
-      h('h2', { id: 'markdown-title' }, title + ' · Markdown'),
+      h('h2', { id: 'markdown-title' }, title + ' · 分享预览'),
       choose, h('button', { type: 'button', onclick: close }, '关闭'));
-    const actions = h('div', { class: 'heading markdown-actions' }, toggle, save, copy);
+    const actions = h('div', { class: 'heading markdown-actions' }, format, toggle, save, copy);
     const dialog = h('dialog', {
       id: 'markdown-preview', 'aria-labelledby': 'markdown-title', 'aria-describedby': 'markdown-note',
     }, heading, article, preview, status, actions);
+
+    function updateFormat() {
+      const spreadsheet = format.value === 'tsv';
+      text = spreadsheet ? spreadsheetText(current) : markdownText(current);
+      copy.textContent = spreadsheet ? '复制表格' : '复制 Markdown';
+      save.textContent = '下载 .' + format.value;
+      preview.setAttribute('aria-label', spreadsheet ? 'TSV 源文' : 'Markdown 源文');
+      // 文件保留 BOM，剪贴板和手动复制使用相同的无 BOM 文字。
+      preview.value = text?.replace(/^\uFEFF/, '') || '';
+      preview.setSelectionRange(0, 0);
+      preview.scrollTop = 0;
+      preview.scrollLeft = 0;
+      status.textContent = spreadsheet ? '已省略时间。可粘贴到电子表格，未知值留空。' : privacyNote;
+      if (!text) status.textContent = '生成失败，请重新导入摘要。';
+    }
+    format.addEventListener('change', updateFormat);
 
     function showSource(source) {
       sourceVisible = source;
@@ -119,13 +134,9 @@ export function bindMarkdown(button, { title, filename, render }) {
       dialog.querySelector('#markdown-pick').remove();
       actions.hidden = false;
       choose.hidden = false;
-      status.textContent = privacyNote;
+      if (result) current = result;
+      updateFormat();
       if (result) {
-        current = result;
-        text = markdownText(current);
-        preview.value = text;
-        preview.setSelectionRange(0, 0);
-        preview.scrollTop = 0;
         const next = renderPreview(current);
         article.replaceWith(next);
         article = next;
@@ -152,10 +163,11 @@ export function bindMarkdown(button, { title, filename, render }) {
       if (copy.hasAttribute('aria-disabled')) return;
       copy.setAttribute('aria-disabled', 'true');
       choose.disabled = true;
+      format.disabled = true;
       status.textContent = '正在复制…';
       try {
-        await navigator.clipboard.writeText(text);
-        if (dialog.open) status.textContent = '已复制 Markdown。';
+        await navigator.clipboard.writeText(preview.value);
+        if (dialog.open) status.textContent = format.value === 'tsv' ? '已复制表格。' : '已复制 Markdown。';
       } catch {
         if (!dialog.open) return;
         showSource(true);
@@ -164,12 +176,15 @@ export function bindMarkdown(button, { title, filename, render }) {
       } finally {
         copy.removeAttribute('aria-disabled');
         choose.disabled = false;
+        format.disabled = false;
       }
     });
     save.addEventListener('click', () => {
       try {
-        downloadText(filename, text, 'text/markdown');
-        status.textContent = '已开始下载 ' + filename + '。';
+        const name = filename + '.' + format.value;
+        const type = format.value === 'tsv' ? 'text/tab-separated-values' : 'text/markdown';
+        downloadText(name, text, type);
+        status.textContent = '已开始下载 ' + name + '。';
       } catch {
         status.textContent = '下载失败，可复制后在本地保存。';
       }
@@ -185,7 +200,7 @@ export function bindMarkdown(button, { title, filename, render }) {
     });
     active = dialog;
     document.body.append(dialog);
-    preview.setSelectionRange(0, 0);
+    updateFormat();
     retainPrintFocus(dialog);
     dialog.showModal();
   });

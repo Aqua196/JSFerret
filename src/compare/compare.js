@@ -18,7 +18,7 @@ let pendingPair = null;
 const changesOnly = $('changes-only');
 const hideTime = $('hide-time');
 const closeMarkdown = bindMarkdown($('btn-markdown'), {
-  title: '当前对比', filename: 'jsferret-compare.md',
+  title: '当前对比', filename: 'jsferret-compare',
   render: () => comparisonPreview(entries.a.summary, entries.b.summary, { changesOnly: changesOnly.checked }),
 });
 

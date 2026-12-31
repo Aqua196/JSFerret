@@ -30,7 +30,7 @@ let previous = null;
 let beforeEdit = null;
 let resultScope = new AbortController();
 const closeMarkdown = bindMarkdown($('btn-markdown'), {
-  title: '当前摘要', filename: 'jsferret-summary.md',
+  title: '当前摘要', filename: 'jsferret-summary',
   render: () => summaryPreview(summaries[preview.selectedIndex]),
 });
 

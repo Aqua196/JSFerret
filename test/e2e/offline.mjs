@@ -273,7 +273,7 @@ async function checkTrendImage(page) {
   assert.equal(await page.innerText('#error'), importError);
 }
 
-async function checkMetricSelection(page, dialog, table, original) {
+async function checkMetricSelection(page, dialog, table, original, name) {
   const chooseMetrics = dialog.getByRole('button', { name: '选择指标' });
   const preview = dialog.locator('textarea');
   const all = dialog.getByRole('checkbox', { name: '全选', exact: true });
@@ -310,10 +310,29 @@ async function checkMetricSelection(page, dialog, table, original) {
   assert.deepEqual(await page.evaluate(() => window.copied.splice(0)), [selected]);
   const file = await downloadFile(page, () => dialog.getByRole('button', { name: '下载 .md' }).press('Enter'));
   assert.equal(await readFile(await file.path(), 'utf8'), selected);
+  const format = dialog.getByRole('combobox', { name: '分享格式' });
+  await format.selectOption('tsv');
+  assert.equal(await dialog.locator('tbody tr').count(), 1);
+  const copyTable = dialog.getByRole('button', { name: '复制表格' });
+  await copyTable.press('Enter');
+  const [copied] = await page.evaluate(() => window.copied.splice(0));
+  assert.equal(copied, await preview.inputValue());
+  assert.match(copied, /^指标\t/);
+  assert.match(copied, /仅列出所选的 1 项指标/);
+  assert.doesNotMatch(copied, /private-report-marker|2026|UTC|https?:|exportedAt|\uFEFF/);
+  const data = table[2].split('|').slice(1, -1).map((cell) => cell.trim().replace(/^\+|^—$/g, ''));
+  assert.deepEqual(copied.split('\n')[1].split('\t'), data);
+  assert.ok(!copied.split('\n')[2].trim());
+  const tsv = await downloadFile(page, () => dialog.getByRole('button', { name: '下载 .tsv' }).press('Enter'));
+  assert.equal(tsv.suggestedFilename(), 'jsferret-' + name + '.tsv');
+  assert.equal(await readFile(await tsv.path(), 'utf8'), '\uFEFF' + copied.replaceAll('\n', '\r\n'));
   await chooseMetrics.press('Enter');
   assert.ok(await all.evaluate((input) => input.indeterminate));
   await all.press('Space');
   await apply.press('Enter');
+  assert.equal(await format.inputValue(), 'tsv');
+  assert.doesNotMatch(await preview.inputValue(), /仅列出所选/);
+  await format.selectOption('md');
   assert.equal(await preview.inputValue(), original);
 }
 
@@ -347,7 +366,7 @@ async function checkMarkdown(page, name, expected) {
   assert.ok(await article.isVisible());
   assert.equal(await article.locator('tbody tr:visible').count(), rows.length);
   await page.emulateMedia({ media: null });
-  await checkMetricSelection(page, dialog, table, expected);
+  await checkMetricSelection(page, dialog, table, expected, name);
   assert.ok(await preview.isHidden());
   const save = dialog.getByRole('button', { name: '下载 .md' });
   const download = await downloadFile(page, () => save.press('Enter'));
@@ -367,6 +386,11 @@ async function checkMarkdown(page, name, expected) {
   assert.match(await page.innerText('#markdown-note'), /Ctrl\+C/);
   assert.ok(await preview.evaluate((area) => document.activeElement === area &&
     area.selectionStart === 0 && area.selectionEnd === area.value.length));
+  await dialog.getByRole('combobox', { name: '分享格式' }).selectOption('tsv');
+  assert.ok(await dialog.getByRole('textbox', { name: 'TSV 源文' }).isVisible());
+  await dialog.getByRole('button', { name: '复制表格' }).press('Enter');
+  assert.ok(await preview.evaluate((area) => document.activeElement === area &&
+    area.value.startsWith('指标\t') && area.selectionStart === 0 && area.selectionEnd === area.value.length));
   await page.keyboard.press('Escape');
   assert.equal(await dialog.count(), 0);
   assert.ok(await page.isVisible('#btn-markdown:focus'));

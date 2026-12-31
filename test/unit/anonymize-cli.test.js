@@ -17,7 +17,10 @@ import {
 } from '../../src/core/summary.js';
 import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
 import { exportComparisonHTML, exportReportHTML, exportTrendMetricHTML } from '../../src/shared/report-html.js';
-import { exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown } from '../../src/shared/report-markdown.js';
+import {
+  comparisonPreview, exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown,
+  overviewPreview, spreadsheetText, summaryPreview,
+} from '../../src/shared/report-markdown.js';
 import { REPORT_METRICS, trendMetricLabel } from '../../src/shared/report-metrics.js';
 
 const cli = fileURLToPath(new URL('../../tools/anonymize.mjs', import.meta.url));
@@ -133,7 +136,7 @@ test('重复 JSON 字段提示省略输入内容和路径，批量校验失败�
   assert.deepEqual(readdirSync(directory).sort(), [basename(valid), basename(other)].sort());
 });
 
-test('--output 写入的 JSON、CSV、HTML 和 Markdown 与标准输出逐字节一致，成功时保持静默', (t) => {
+test('--output 写入的 JSON、CSV、HTML、Markdown 和 TSV 与标准输出逐字节一致，成功时保持静默', (t) => {
   const { directory, valid, other } = fixture(t);
   writeFileSync(other, old);
   const batch = ['--collection', valid, other];
@@ -148,6 +151,7 @@ test('--output 写入的 JSON、CSV、HTML 和 Markdown 与标准输出逐字节
     [['--markdown'], [], '单份 摘要.md'],
     [['--compare-markdown'], ['--changes-only', ...batch], '变化.md'],
     [['--overview-markdown'], batch, '多份概览.md'],
+    [['--compare-tsv'], ['--changes-only', ...batch], '变化.tsv'],
   ];
   for (const [before, after, filename] of cases) {
     const expected = run({ input: current }, [...before, ...after]);
@@ -320,8 +324,13 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /--markdown.*恰好 1 份.*Markdown.*始终省略时间/);
   assert.match(help.stdout, /--compare-markdown.*恰好 2 份.*B−A.*始终省略时间/);
   assert.match(help.stdout, /--overview-markdown.*2 至 30 份.*概览.*始终省略时间/);
-  assert.match(help.stdout, /--changes-only.*--compare-markdown/);
+  assert.match(help.stdout, /--tsv.*恰好 1 份.*统计表.*始终省略时间/);
+  assert.match(help.stdout, /--compare-tsv.*恰好 2 份.*B−A.*始终省略时间/);
+  assert.match(help.stdout, /--overview-tsv.*2 至 30 份.*概览.*始终省略时间/);
+  assert.match(help.stdout, /TSV.*制表符.*未知.*留空/);
+  assert.match(help.stdout, /--changes-only.*--compare-markdown.*--compare-tsv/);
   assert.match(help.stdout, /--include-metrics ID,ID.*--markdown.*--compare-markdown.*--overview-markdown.*报告顺序/);
+  assert.match(help.stdout, /--include-metrics ID,ID.*--tsv.*--compare-tsv.*--overview-tsv.*报告顺序/);
   assert.match(help.stdout, /--include-metrics counts\.total,files\.ok.*--list-metrics/);
   assert.match(help.stdout, /先应用 --changes-only 或概览.*未选中.*报错/);
   assert.match(help.stdout, /--baseline first\|previous.*--metric.*默认 previous.*首份/);
@@ -339,6 +348,7 @@ test('批量命令在读取前指出放错位置的选项，错误信息省略�
   const { directory, valid, other } = fixture(t);
   for (const flag of [
     '--csv', '--compare', '--html', '--compare-html', '--markdown', '--compare-markdown', '--overview-markdown',
+    '--tsv', '--compare-tsv', '--overview-tsv',
     '--metric', '--include-metrics', '--baseline', '--changes-only', '--hide-time', '--output',
   ]) {
     const result = run({}, ['--collection', other, valid, flag, other]);
@@ -454,6 +464,27 @@ test('Markdown 按报告顺序选择指标，先应用变化和概览筛选，�
   }
 });
 
+test('三种 TSV 与页面的指标选择和筛选结果逐字节一致，始终省略时间', () => {
+  const a = anonymizeReport(current);
+  const b = anonymizeReport(old);
+  b.counts.api = b.confidence.high = 4;
+  const pair = exportSummaryCollection([a, b]);
+  const includeMetrics = ['files.ok', 'counts.total', 'losses.truncatedFiles'];
+  for (const [input, args, preview] of [
+    [current, ['--tsv'], summaryPreview(a, { includeMetrics })],
+    [pair, ['--compare-tsv', '--changes-only'], comparisonPreview(a, b, { includeMetrics, changesOnly: true })],
+    [pair, ['--overview-tsv'], overviewPreview([a, b], { includeMetrics })],
+  ]) {
+    const result = run({ input }, [...args, '--include-metrics', includeMetrics.join(',')]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    assert.equal(result.stdout, spreadsheetText(preview));
+    assert.match(result.stdout, /^\uFEFF指标\t/);
+    assert.doesNotMatch(result.stdout, /UTC|2026-|exportedAt|private-cli-marker/);
+  }
+  checkFailure(run({ input: pair }, ['--tsv']), /--tsv 需要恰好 1 份.*共 2 份/);
+});
+
 test('所选指标与筛选结果无交集时不输出、不创建文件，省略选项时仍可分享无变化说明', (t) => {
   const { directory, valid, other } = fixture(t);
   const a = anonymizeReport(current);
@@ -461,6 +492,8 @@ test('所选指标与筛选结果无交集时不输出、不创建文件，省�
   for (const [args, note] of [
     [['--compare-markdown', '--changes-only'], /全部指标均无变化/],
     [['--overview-markdown'], /均保持不变/],
+    [['--compare-tsv', '--changes-only'], /全部指标均无变化/],
+    [['--overview-tsv'], /均保持不变/],
   ]) {
     const same = exportSummaryCollection([a, a]);
     assert.match(run({ input: same }, args).stdout, note);
@@ -694,6 +727,13 @@ test('导出选项冲突、指标错误或摘要不足时不产生目标文件�
     [['--compare-html'], /恰好 2 份/],
     [['--compare-markdown'], /恰好 2 份.*共 1 份/],
     [['--overview-markdown'], /至少需要 2 份/],
+    [['--compare-tsv'], /--compare-tsv 需要恰好 2 份.*共 1 份/],
+    [['--overview-tsv'], /--overview-tsv 至少需要 2 份/],
+    [['--tsv', '--changes-only'], /搭配 .*--compare-tsv/],
+    [['--overview-tsv', '--changes-only'], /搭配 .*--compare-tsv/],
+    [['--tsv', '--include-metrics', marker], /未知指标.*--list-metrics/],
+    [['--tsv', '--metric', 'files.total'], /搭配 --csv 或 --html/],
+    [['--tsv', '--markdown'], /互斥/],
     [['--markdown', '--changes-only'], /搭配 .*--compare-markdown/],
     [['--overview-markdown', '--changes-only'], /搭配 .*--compare-markdown/],
     [['--compare-markdown', '--metric', marker], /搭配 --csv 或 --html/],

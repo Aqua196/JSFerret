@@ -4,7 +4,7 @@ import { exportSummary } from '../../src/core/export.js';
 import { MAX_SUMMARIES, parseSummary } from '../../src/core/summary.js';
 import {
   comparisonPreview, exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown,
-  markdownText, overviewPreview, selectPreviewRows, summaryPreview,
+  markdownText, overviewPreview, selectPreviewRows, spreadsheetText, summaryPreview,
 } from '../../src/shared/report-markdown.js';
 import { REPORT_METRICS } from '../../src/shared/report-metrics.js';
 
@@ -26,6 +26,32 @@ function checkTable(markdown, columns, rows) {
   for (const line of lines) assert.equal(line.split('|').length, columns + 2);
   assert.ok(lines[1].includes(':---') && lines[1].includes('---:'));
 }
+
+test('分享表格的数值列保留零和负数，旧版未知留空，说明与数值行等宽', () => {
+  for (const report of [
+    summaryPreview(old), comparisonPreview(old, peak), comparisonPreview(peak, old),
+    overviewPreview([old, peak, first]), overviewPreview([first, first]),
+  ]) {
+    const text = spreadsheetText(report);
+    assert.ok(text.startsWith('\uFEFF指标\t') && text.endsWith('\r\n'));
+    assert.doesNotMatch(text, /2026|03:04|exportedAt|https?:|file:|—/);
+    const rows = text.slice(1, -2).split('\r\n').map((line) => line.split('\t'));
+    for (const cells of rows) assert.equal(cells.length, report.headings.length);
+    assert.deepEqual(rows[0], report.headings);
+    assert.ok(rows[report.rows.length + 1].every((cell) => cell === ''));
+    assert.ok(text.includes(report.title) && report.details.every((line) => text.includes(line)));
+    for (const row of rows.slice(1, report.rows.length + 1)) {
+      for (const value of row.slice(1)) assert.match(value, /^(?:-?\d+)?$/);
+    }
+  }
+  const selected = { includeMetrics: ['counts.total', 'losses.droppedFiles'] };
+  const diff = spreadsheetText(comparisonPreview(old, peak, selected));
+  assert.match(diff, /发现总数\t0\t9007199254740991\t9007199254740991\r\n丢弃文件\t\t0\t\r\n/);
+  assert.match(diff, /空白数值表示计数或差值未知/);
+  assert.doesNotMatch(diff, /文件总数|个人信息/);
+  assert.match(spreadsheetText(comparisonPreview(peak, old)), /\t-9007199254740991\r\n/);
+  assert.equal(spreadsheetText(summaryPreview({ ...old, page: 'private' })), null);
+});
 
 test('匿名 Markdown 复核整批输入，拒绝外部文字和不一致计数', () => {
   for (const item of [null, { ...first, page: 'private' }, { ...first, minConfidence: 'private' },

@@ -82,14 +82,13 @@
 #change-summary { color: var(--fg-2); }
 #tables:empty { display: none; }
 @media screen {
+  #result-title { min-width: max-content; }
   .current-exports { display: flex; gap: 8px; }
+  .current-exports span { display: block; font-size: 12px; color: var(--fg-2); }
 }
 @media screen and (max-width: 900px) {
   .current-exports { flex-basis: 100%; }
   .current-exports button { flex: 1; padding-inline: 4px; }
-}
-@media screen and (max-width: 680px) {
-  .current-exports span { display: block; }
 }
 @media screen and (max-width: 440px) {
   .current-exports { flex-wrap: wrap; }
