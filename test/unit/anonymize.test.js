@@ -91,3 +91,33 @@ test('按 UTF-8 字节和 JSON 复杂度限制离线输入', () => {
   assert.deepEqual(anonymizeReportResult('{' + marker), { summary: null });
   assert.deepEqual(anonymizeReportResult(current), { summary: anonymizeReport(current) });
 });
+
+test('原始文件字节数须符合 UTF-8 正文和可选的 BOM', () => {
+  const current = exportJSON(state, { now });
+  const bytes = Buffer.byteLength(current);
+  for (const value of [undefined, null, NaN, Infinity, -1, bytes - 1, bytes + 1, bytes + 0.5, String(bytes)]) {
+    assert.deepEqual(readReportFile(current, value), { error: 'invalid' });
+  }
+  const expected = { summaries: [anonymizeReport(current)], converted: true };
+  assert.deepEqual(readReportFile(current, bytes), expected);
+  assert.deepEqual(readReportFile(current, bytes + 3), expected);
+  const over = current.replace('已脱敏', '文'.repeat(6000000));
+  assert.deepEqual(readReportFile(over, over.length), { error: 'size' });
+});
+
+test('跨分块边界的中文与代理对按原始字节计数，BOM 也计入 16 MiB', () => {
+  const report = JSON.parse(exportJSON(state, { now }));
+  report.page.title = '占位';
+  const input = JSON.stringify(report);
+  const prefix = input.slice(0, input.indexOf('占位'));
+  const expected = anonymizeReport(input);
+  for (const distance of [1, 2, 3]) {
+    const lead = 'a'.repeat(65536 - Buffer.byteLength(prefix) - distance);
+    const text = input.replace('占位', lead + '📝文'.repeat(12000));
+    const result = readReportFile(text, Buffer.byteLength(text));
+    assert.deepEqual(result.summaries, [expected]);
+  }
+  const exact = input + ' '.repeat(MAX_REPORT_BYTES - Buffer.byteLength(input) - 3);
+  assert.deepEqual(readReportFile(exact, MAX_REPORT_BYTES).summaries, [expected]);
+  assert.deepEqual(readReportFile(exact + ' ', MAX_REPORT_BYTES + 1), { error: 'size' });
+});

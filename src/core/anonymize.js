@@ -18,15 +18,35 @@ export function anonymizeReport(text) {
   return anonymizeReportResult(text).summary;
 }
 
+// 分块复核 UTF-8 长度，避免为整份报告再分配一份字节数组。
+function utf8Length(text) {
+  const encoder = new TextEncoder();
+  const buffer = new Uint8Array(Math.min(64 * 1024, text.length * 3));
+  let bytes = 0;
+  let offset = 0;
+  while (offset < text.length && bytes <= MAX_REPORT_BYTES) {
+    // 每个 UTF-16 码元至少占一个字节。多读一个码元让 encodeInto 识别边界上的代理对。
+    const part = text.slice(offset, offset + buffer.length + 1);
+    const { read, written } = encoder.encodeInto(part, buffer);
+    offset += read;
+    bytes += written;
+  }
+  return bytes;
+}
+
 // 供离线 Worker 和命令行共用。原始字节长度包含解码时可能移除的 UTF-8 BOM。
 export function readReportFile(text, bytes) {
-  if (bytes > MAX_REPORT_BYTES) return { error: 'size' };
+  if (typeof text !== 'string' || !Number.isSafeInteger(bytes) || bytes < 0) return { error: 'invalid' };
+  if (bytes > MAX_REPORT_BYTES || text.length > MAX_REPORT_BYTES) return { error: 'size' };
+  const length = utf8Length(text);
+  if (length > MAX_REPORT_BYTES) return { error: 'size' };
+  if (bytes !== length && bytes !== length + 3) return { error: 'invalid' };
   if (bytes <= SUMMARY_MAX_BYTES) {
     const result = inspectSummaryFile(text);
     if (result.summaries) return { summaries: result.summaries, converted: false };
     if (result.error === 'limit' || result.error === 'duplicate') return result;
   }
-  const { summary, error } = anonymizeReportResult(text);
+  const { summary, error } = parseReport(text);
   if (!summary) return { error: error || 'invalid' };
   return { summaries: [summary], converted: true };
 }
@@ -34,7 +54,11 @@ export function readReportFile(text, bytes) {
 // 在解析前识别结构限制，不为诊断再解析超限文件，也不传递输入原文或异常。
 export function anonymizeReportResult(text) {
   if (typeof text !== 'string' || text.length > MAX_REPORT_BYTES ||
-      new TextEncoder().encode(text).length > MAX_REPORT_BYTES) return { summary: null };
+      utf8Length(text) > MAX_REPORT_BYTES) return { summary: null };
+  return parseReport(text);
+}
+
+function parseReport(text) {
   const { value, error } = parseImportJson(text);
   if (error === 'invalid') return { summary: null };
   if (error) return { summary: null, error };

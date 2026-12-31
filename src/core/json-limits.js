@@ -8,20 +8,29 @@ function roundedToInteger(token) {
   return places > 0 && /[1-9]/.test((whole + fraction).slice(-places));
 }
 
+// 常规字段直接定位引号。遇到可能转义的引号时按 JSON 规则逐对跳过反斜杠及其后字符。
+// 缺少结束引号时由 JSON.parse 报告格式错误。
+function stringEnd(text, start) {
+  const end = text.indexOf('"', start + 1);
+  if (end < 0) return text.length;
+  if (text[end - 1] !== '\\') return end;
+
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === '"') return i;
+  }
+  return text.length;
+}
+
 // 在 JSON.parse 分配对象前限制嵌套和结构项。字符串中的标点不参与计数。
 function measureJson(text, maxItems, maxDepth, checkNumbers) {
-  let quoted = false;
   let depth = 0;
   let items = 0;
   let fields = 0;
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
-    if (quoted) {
-      if (char === '\\') i++;
-      else if (char === '"') quoted = false;
-      continue;
-    }
-    if (char === '"') quoted = true;
+    if (char === ' ') continue;
+    if (char === '"') i = stringEnd(text, i);
     else if (char === '[' || char === '{') {
       depth++;
       items++;
