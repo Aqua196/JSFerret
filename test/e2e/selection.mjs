@@ -6,6 +6,7 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
   const preview = sessions.locator('#btn-preview-selected');
   const compare = sessions.locator('#btn-compare-selected');
   const trends = sessions.locator('#btn-trends-selected');
+  const omitTime = sessions.locator('#omit-time');
   const status = sessions.locator('#summary-status');
   const open = async (action) => {
     const [tool] = await Promise.all([sessions.waitForEvent('popup'), action.press('Enter')]);
@@ -107,7 +108,8 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
       return reply;
     };
   }, MSG.SESSION_SUMMARY);
-  for (const [button, title, results] of [[preview, '预览', '#result'], [compare, '对比', '#comparison'], [trends, '趋势', '#timeline']]) {
+  const destinations = [[preview, '预览', '#result'], [compare, '对比', '#comparison'], [trends, '趋势', '#timeline']];
+  for (const [button, title, results] of destinations) {
     await delaySample();
     const target = await open(button);
     try {
@@ -126,6 +128,34 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
       await target.close();
     }
   }
+  await delaySample();
+  const interrupted = await open(preview);
+  try {
+    await sessions.waitForFunction(() => !!window.nextSample);
+    await omitTime.press('Space');
+    await interrupted.locator('#error:not(:empty)').waitFor();
+    await sessions.evaluate(() => window.nextSample());
+    check('会话直达：更改时间选项取消旧取样，保留勾选并允许重试',
+      (await status.innerText()).includes('时间选项已变化') && await preview.isEnabled() &&
+      await sessions.locator('.select-session:checked').count() === 3 && await interrupted.isHidden('#result'));
+  } finally {
+    await interrupted.close();
+  }
+  for (const [button, title, results] of destinations) {
+    const tool = await open(button);
+    try {
+      await tool.waitForSelector(results);
+      await status.filter({ hasText: '已省略取样时间' }).waitFor();
+      check(`会话直达：${title}只收到按勾选顺序取样的无时间序列`,
+        await tool.isChecked('#hide-time') && await tool.isDisabled('#hide-time') &&
+        !await tool.locator('time, [datetime]').count() && await anonymous(tool) &&
+        !(await tool.innerText('body')).includes('时间为本次取样时间') &&
+        await sessions.evaluate((order) => window.sampled.slice(-3).join() === order.join(), order));
+    } finally {
+      await tool.close();
+    }
+  }
+  await omitTime.uncheck();
   await delaySample();
   const cancelled = await open(trends);
   try {
@@ -156,6 +186,18 @@ async function checkDirectTransfer({ sessions, box, first, second, third, visibl
     await replacement.close();
   }
   await box(second).uncheck();
+  await omitTime.check();
+  const undated = await open(compare);
+  try {
+    await undated.waitForSelector('#meta-a:not(:empty)');
+    await status.filter({ hasText: '已省略取样时间' }).waitFor();
+    check('会话直达：无时间的单份基准可继续补入 B，默认锁定时间隐藏',
+      await undated.isDisabled('#hide-time') && await undated.isChecked('#hide-time') &&
+      await undated.isHidden('#comparison') && await undated.isEnabled('#pick-b') && await anonymous(undated));
+  } finally {
+    await undated.close();
+  }
+  await omitTime.uncheck();
 }
 
 async function checkStatsMask({ sessions, controller, visible, hidden, first, check }) {
@@ -213,6 +255,7 @@ async function checkStatsMask({ sessions, controller, visible, hidden, first, ch
 
 async function checkSummaryDownload({ sessions, visible, hidden, master, selected, box, first, check }) {
   const action = sessions.locator('#btn-summary');
+  const omitTime = sessions.locator('#omit-time');
   const masking = sessions.locator('#hide-origins');
   const search = sessions.locator('#site-search');
   const status = sessions.locator('#summary-status');
@@ -227,7 +270,15 @@ async function checkSummaryDownload({ sessions, visible, hidden, master, selecte
   check('会话导出：单选仅下载一份匿名摘要，保留勾选', single.name === 'jsferret-summary.json' &&
     single.items?.length === 1 && single.items[0].files.ok === 1 && await box(first).isChecked() &&
     (await status.innerText()).includes('已请求下载 1 份'));
+  await omitTime.check();
+  const undated = await download();
   await master.check();
+  const sequence = await download();
+  check('会话导出：单份和全选均可省略取样时间，文件名和内容仅保留匿名统计',
+    undated.items?.length === 1 && sequence.items?.length === 3 && [undated, sequence].every(({ name, items, text }) =>
+      name === 'jsferret-sequence.json' && items.every((item) => item.exportedAt === null && item.files.ok === 1) &&
+      !['exportedAt', visible, hidden, 'tabId', 'documentId', 'reportId'].some((word) => text.includes(word))));
+  await omitTime.uncheck();
   const batch = await download();
   check('会话导出：全选只导出筛选内的三份计数，文件名与内容省略来源和标识',
     batch.items?.length === 3 && batch.items.every((item) => item.files.ok === 1) &&
@@ -286,13 +337,14 @@ async function checkSummaryDownload({ sessions, visible, hidden, master, selecte
   check('会话导出：收到回复时恰好过期的记录无法下载', !extra && await action.isEnabled());
   sessions.off('download', record);
 
+  await omitTime.check();
   await masking.check();
   await sessions.click('#btn-refresh');
   await sessions.getByText('已刷新', { exact: true }).waitFor();
   const html = await sessions.content();
   check('会话隐私：刷新后仍隐藏来源，清空搜索与勾选，站点从辅助标签移除',
     !html.includes(visible) && !html.includes(hidden) && !await selected.count() &&
-    await search.isHidden() && !await search.inputValue() && await action.isDisabled() &&
+    await search.isHidden() && !await search.inputValue() && await action.isDisabled() && await omitTime.isChecked() &&
     await sessions.locator('#session-list tr').count() === 4);
   await sessions.click('#btn-compare');
   await sessions.click('#session-a');
@@ -301,6 +353,7 @@ async function checkSummaryDownload({ sessions, visible, hidden, master, selecte
   await sessions.keyboard.press('Escape');
   await sessions.click('#btn-sessions');
   await box(first).waitFor();
+  check('会话隐私：离开管理页再返回会重置取样时间选项', !await omitTime.isChecked());
   check('会话隐私：同一标签页的摘要选择器和返回后的列表沿用隐藏来源',
     !picker.includes(visible) && !picker.includes(hidden) && picker.includes('标签页 ' + first) &&
     await masking.isChecked() && await search.isHidden() && !(await sessions.content()).includes(visible));

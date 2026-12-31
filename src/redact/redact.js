@@ -262,7 +262,7 @@ function readReports(selected, append = false) {
     if (data?.error === 'limit') return fail(`第 ${index + 1} 份文件包含超过 30 份摘要，请选择较小的合集。`);
     if (data?.error === 'structure') return fail(`第 ${index + 1} 份报告的 ${STRUCTURE_LIMIT_MESSAGE}`);
     const items = parseSummaryFile(data?.text);
-    if (!items) return fail(`第 ${index + 1} 份文件无效，请检查报告格式与大小。摘要和合集上限为 32 KiB。`);
+    if (!items) return fail(`第 ${index + 1} 份文件无效，请检查报告格式与大小。摘要、合集和无时间序列上限为 32 KiB。`);
     if (results.length + items.length > MAX_SUMMARIES) {
       return fail(`展开第 ${index + 1} 份文件后摘要总数超过 30 份，请减少文件后重试。`);
     }
@@ -305,7 +305,8 @@ export function importSummaryText(text) {
   resetPreview();
   $('btn-clear').disabled = false;
   showResults(items, 0);
-  $('feedback').textContent = `已按勾选顺序载入 ${items.length} 份会话摘要。时间为本次取样时间。`;
+  const timing = hasUndatedSummary(items) ? '已省略取样时间。' : '时间为本次取样时间。';
+  $('feedback').textContent = `已按勾选顺序载入 ${items.length} 份会话摘要。` + timing;
   return true;
 }
 

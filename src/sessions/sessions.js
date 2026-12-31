@@ -17,6 +17,7 @@ const compareButton = $('btn-compare-selected');
 const trendsButton = $('btn-trends-selected');
 const summaryStatus = $('summary-status');
 const hideOrigins = $('hide-origins');
+const omitTime = $('omit-time');
 const selectVisible = $('select-visible');
 const search = $('site-search');
 const sortOrder = $('sort-order');
@@ -63,9 +64,9 @@ function cancelExport() {
   exporting = null;
 }
 
-function selectionChanged() {
+function selectionChanged(reason = '所选报告已变化，请重新核对后取样。') {
   summaryStatus.classList.toggle('error', !!exporting);
-  summaryStatus.textContent = exporting ? '所选报告已变化，请重新核对后取样。' : '';
+  summaryStatus.textContent = exporting ? reason : '';
   cancelExport();
 }
 
@@ -91,11 +92,12 @@ function updateSelection() {
   const tooMany = count > MAX_SUMMARIES;
   $('summary-help').hidden = !count;
   const help = count > 1
-    ? '按勾选顺序取样，全选按当前列表顺序。对比默认取首尾两份，趋势图使用本次取样时间。'
+    ? '按勾选顺序取样，全选按列表顺序。默认对比首尾两份。'
     : '预览可打印或下载 CSV。选择两份以上可查看趋势。';
+  const timing = omitTime.checked ? '导出和转交均省略时间。' : '导出和转交均含本次取样时间。';
   $('summary-help').textContent = tooMany ? '一次最多取样 30 份摘要。'
     : unavailable ? '请先取消勾选存储或清理失败的会话。'
-    : help + ' 统计采用已保存的最低置信度，隐藏站点和明细。';
+    : help + '按已保存的最低置信度统计。' + timing;
   summaryButton.disabled = !!exporting || clearing || !count || tooMany || unavailable;
   previewButton.disabled = summaryButton.disabled;
   compareButton.disabled = summaryButton.disabled;
@@ -103,7 +105,7 @@ function updateSelection() {
   trendsButton.disabled = summaryButton.disabled || count < 2;
 }
 
-async function readSelection(items, signal) {
+async function readSelection(items, signal, hideTime) {
   const summaries = [];
   for (const { tabId, documentId, reportId } of items) {
     summaryStatus.textContent = `正在生成第 ${summaries.length + 1} / ${items.length} 份摘要…`;
@@ -117,13 +119,14 @@ async function readSelection(items, signal) {
     if (!summary) return null;
     summaries.push(summary);
   }
-  return exportSummaryFile(summaries);
+  return exportSummaryFile(summaries, { hideTime });
 }
 
 async function exportSelected(button, destination) {
   if (button.disabled) return;
   showConfirmation(null);
   const items = [...selected.values()];
+  const hideTime = omitTime.checked;
   const controller = new AbortController();
   exporting = controller;
   updateSelection();
@@ -132,7 +135,7 @@ async function exportSelected(button, destination) {
   let message;
   async function read() {
     try {
-      const text = await readSelection(items, controller.signal);
+      const text = await readSelection(items, controller.signal, hideTime);
       if (!text) message = '所选报告已变化或无法读取，请刷新并重新选择。';
       return text;
     } catch {
@@ -147,7 +150,8 @@ async function exportSelected(button, destination) {
     } else {
       const text = await read();
       if (!text || controller.signal.aborted) return;
-      const name = items.length > 1 ? 'jsferret-collection.json' : 'jsferret-summary.json';
+      const name = hideTime ? 'jsferret-sequence.json'
+        : items.length > 1 ? 'jsferret-collection.json' : 'jsferret-summary.json';
       downloadText(name, text, 'application/json');
     }
   } catch {
@@ -158,7 +162,7 @@ async function exportSelected(button, destination) {
       updateSelection();
       summaryStatus.classList.toggle('error', !!message);
       const action = destination ? '已在新标签页打开' : '已请求下载';
-      summaryStatus.textContent = message || `${action} ${items.length} 份匿名摘要。`;
+      summaryStatus.textContent = message || `${action} ${items.length} 份匿名摘要${hideTime ? '，已省略取样时间' : ''}。`;
       if (document.activeElement === document.body && !button.disabled) button.focus();
     }
   }
@@ -424,6 +428,11 @@ summaryButton.addEventListener('click', () => exportSelected(summaryButton));
 previewButton.addEventListener('click', () => exportSelected(previewButton, 'redact'));
 compareButton.addEventListener('click', () => exportSelected(compareButton, 'compare'));
 trendsButton.addEventListener('click', () => exportSelected(trendsButton, 'trends'));
+omitTime.addEventListener('change', () => {
+  showConfirmation(null);
+  selectionChanged('时间选项已变化，已取消本次取样。请重新操作。');
+  updateSelection();
+});
 function resetSelection() {
   showConfirmation(null);
   selectionChanged();
@@ -509,6 +518,7 @@ function watchOverview() {
 
 window.addEventListener('pagehide', () => {
   revision++;
+  omitTime.checked = false;
   for (const unsubscribe of subscriptions) unsubscribe();
   subscriptions = [];
   clearTimeout(refreshTimer);
