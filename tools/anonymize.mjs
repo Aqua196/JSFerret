@@ -5,6 +5,8 @@
 // node tools/anonymize.mjs --csv --hide-time --output summaries.csv --collection a.json b.json
 // node tools/anonymize.mjs --compare --output comparison.csv < summaries.json
 // node tools/anonymize.mjs --compare --hide-time --output comparison.csv --collection a.json b.json
+// node tools/anonymize.mjs --html --output report.html < report.json
+// node tools/anonymize.mjs --html --output reports.html --collection a.json b.json
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fsyncSync, linkSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -12,16 +14,18 @@ import { basename, dirname, join } from 'node:path';
 import { MAX_REPORT_BYTES, readReportFile, STRUCTURE_LIMIT_MESSAGE } from '../src/core/anonymize.js';
 import { exportSummaryFile, MAX_SUMMARIES } from '../src/core/summary.js';
 import { exportComparisonCSV, exportTrendsCSV } from '../src/shared/report-csv.js';
+import { exportReportHTML } from '../src/shared/report-html.js';
 
 const tooLarge = '报告超过 16 MiB。';
 const regularFile = '请选择本地常规文件。';
 const remotePath = /^([/\\]{2}|[a-z][a-z\d+.-]*:\/\/)/i;
 const tooMany = `展开后摘要总数超过 ${MAX_SUMMARIES} 份，请减少输入。`;
-const outputFlags = ['--csv', '--compare', '--hide-time'];
+const formats = ['--csv', '--compare', '--html'];
+const outputFlags = [...formats, '--hide-time'];
 const usage = `用法
   node tools/anonymize.mjs --help
-  node tools/anonymize.mjs [--csv | --compare] [--hide-time] [--output FILE] < report.json
-  node tools/anonymize.mjs [--csv | --compare] [--hide-time] [--output FILE] --collection first.json second.json ...
+  node tools/anonymize.mjs [--csv | --compare | --html] [--hide-time] [--output FILE] < report.json
+  node tools/anonymize.mjs [--csv | --compare | --html] [--hide-time] [--output FILE] --collection first.json second.json ...
 
 可输入完整报告、匿名摘要、合集或无时间序列。用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
 完整报告每份最多 16 MiB，其余文件每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
@@ -29,6 +33,7 @@ const usage = `用法
 输出选项请放在 --collection 之前。输入文件与选项同名或输出文件名以短横线开头时，请在文件名前加 ./。
   --csv          按输入顺序输出全部指标的 CSV，每份摘要一行。
   --compare      展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
+  --html         按输入顺序将 1 至 ${MAX_SUMMARIES} 份摘要导出为可离线阅读的静态 HTML，始终省略时间。
   --hide-time    省略导出时间。JSON 保存为无时间序列（sequence），--csv 首列改为从 1 开始的序号。
   --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。目录需支持硬链接。
                  省略此选项时写入标准输出。用 > 重定向可能在校验前清空已有文件，保存时建议用 --output。
@@ -125,10 +130,10 @@ async function run() {
   }
   if (new Set(options).size !== options.length) return usage;
   if (options.some((flag) => !outputFlags.includes(flag))) return usage;
-  const csv = options.includes('--csv');
-  const compare = options.includes('--compare');
+  const selectedFormats = options.filter((flag) => formats.includes(flag));
+  if (selectedFormats.length > 1) return usage;
+  const [format] = selectedFormats;
   const hideTime = options.includes('--hide-time');
-  if (csv && compare) return usage;
 
   const summaries = [];
   if (!paths) {
@@ -148,10 +153,13 @@ async function run() {
 
   // 所有输入都通过校验才写入。CSV 自带 UTF-8 BOM 和末行 CRLF。
   let output;
-  if (compare) {
+  if (format === '--html') {
+    output = exportReportHTML(summaries);
+    if (!output) return '无法生成匿名统计 HTML。';
+  } else if (format === '--compare') {
     if (summaries.length !== 2) return `--compare 需要恰好 2 份摘要，展开后共 ${summaries.length} 份。`;
     output = exportComparisonCSV(summaries[0], summaries[1], { hideTime });
-  } else if (csv) {
+  } else if (format === '--csv') {
     output = exportTrendsCSV(summaries, { hideTime });
   } else {
     const json = exportSummaryFile(summaries, { hideTime });

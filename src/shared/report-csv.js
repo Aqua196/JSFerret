@@ -7,12 +7,13 @@ export const LOSS_LABELS = { truncatedFiles: '截断文件', droppedFiles: '丢�
 const timestampLabel = '导出时间（UTC）';
 const metadataLabels = ['最低置信度', '报告状态'];
 const fileLabels = Object.fromEntries(SUMMARY_FILE_STATUSES.map((key) => [key, FILE_STATUS_TEXT[key]]));
-const metrics = [
+export const REPORT_GROUPS = [
   ['counts', '发现类别', { total: '发现总数', ...CATEGORY_LABELS }],
   ['files', '文件状态', { total: '文件总数', ...fileLabels }],
   ['confidence', '置信度', CONFIDENCE_TEXT],
   ['losses', '截断与丢弃', LOSS_LABELS],
-].flatMap(([group, title, labels]) => Object.entries(labels).map(([key, label]) => {
+];
+const metrics = REPORT_GROUPS.flatMap(([group, title, labels]) => Object.entries(labels).map(([key, label]) => {
   let heading = label;
   if (group === 'confidence') heading = label + '置信度发现';
   if (group === 'files' && key !== 'total') heading = '文件状态 · ' + label;

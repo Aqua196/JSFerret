@@ -8,6 +8,7 @@ import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { exportTrendsCSV, LOSS_LABELS } from '../shared/report-csv.js';
+import { exportReportHTML } from '../shared/report-html.js';
 import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { createOrganizer } from './organize.js';
 
@@ -135,6 +136,8 @@ function showResults(results, selectedIndex, undo = null) {
   $('btn-download').disabled = false;
   $('btn-csv').disabled = false;
   $('btn-csv').textContent = batch ? '下载全部 CSV' : '下载 CSV';
+  $('btn-html').disabled = false;
+  $('btn-html').textContent = batch ? `下载 ${summaries.length} 份无时间 HTML` : '下载无时间 HTML';
   $('btn-print').disabled = false;
   renderPreview(selectedIndex);
   $('result').hidden = false;
@@ -240,6 +243,8 @@ function resetPreview() {
   $('btn-download').classList.add('primary');
   $('btn-csv').disabled = true;
   $('btn-csv').textContent = '下载 CSV';
+  $('btn-html').disabled = true;
+  $('btn-html').textContent = '下载无时间 HTML';
   $('btn-clear').disabled = !hideTime.checked;
   $('btn-pick').textContent = '选择 JSON 文件';
   $('btn-pick').classList.add('primary');
@@ -423,6 +428,9 @@ $('btn-csv').addEventListener('click', () => {
 $('btn-collection').addEventListener('click', () => {
   if (summaries.length < 2) return;
   download(hideTime.checked ? 'jsferret-sequence.json' : 'jsferret-collection.json', summaryText());
+});
+$('btn-html').addEventListener('click', () => {
+  if (summaries.length) download('jsferret-report.html', exportReportHTML(summaries), 'text/html');
 });
 // 供扩展页和离线工具的显式跳转使用。仅交接通过校验的摘要。
 export function summaryText() {

@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { exportSummaryCollection, parseSummary, parseSummaryFile } from '../../src/core/summary.js';
 import { exportTrendsCSV } from '../../src/shared/report-csv.js';
+import { exportReportHTML } from '../../src/shared/report-html.js';
 
 async function dropFile(page, target, text) {
   return page.locator(target).evaluate((element, content) => {
@@ -41,7 +42,8 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     !document.querySelector('#print-batch article') && !document.querySelector('#print-all').checked &&
     !document.querySelector('#organize[open], #organize-list li') && document.querySelector('#organized').hidden &&
     document.querySelector('#btn-download').disabled && document.querySelector('#btn-print').disabled &&
-    document.querySelector('#btn-csv').disabled && document.querySelector('#btn-trends').hidden &&
+    document.querySelector('#btn-csv').disabled && document.querySelector('#btn-html').disabled &&
+    document.querySelector('#btn-trends').hidden &&
     document.querySelector('#btn-csv').textContent === '下载 CSV' &&
     document.querySelector('#btn-download').textContent === '下载摘要 JSON' &&
     document.querySelector('#btn-collection').hidden && !document.querySelector('#summary option') &&
@@ -256,6 +258,12 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     const rows = await readFile(await csv.path(), 'utf8');
     check('报告预览：批量 CSV 与命令行共用统计口径并按导入顺序保留两份报告',
       csv.suggestedFilename() === 'jsferret-summaries.csv' && rows === exportTrendsCSV(batch) && safe(rows));
+    const [html] = await Promise.all([page.waitForEvent('download'), page.press('#btn-html', 'Enter')]);
+    const documentText = await readFile(await html.path(), 'utf8');
+    check('报告预览：静态 HTML 保存全部统计，页面显示时间时也省略时间和来源',
+      html.suggestedFilename() === 'jsferret-report.html' && documentText === exportReportHTML(batch) &&
+      safe(documentText) && !documentText.includes(current.exportedAt) && await page.isVisible('#meta time') &&
+      (await page.innerText('#btn-html')).includes('2 份'));
     await page.check('#hide-time');
     await page.press('#btn-organize', 'Enter');
     await page.press('#organize-reverse', 'Enter');

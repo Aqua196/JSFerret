@@ -12,7 +12,7 @@ const exampleNote = document.getElementById('example-note');
 const tryExample = document.getElementById('try-example');
 const resetExample = document.getElementById('reset-example');
 const exampleTips = {
-  redact: '切换预览，看看第 3 份报告为什么标为不完整。',
+  redact: '试试整理摘要、切换预览或合并打印。',
   compare: '交换 A 和 B，或勾选“仅看变化”查看差值。',
   trends: '至少保留 2 份即可查看指标波动、对比首尾。',
 };
@@ -45,7 +45,7 @@ function makePanel(view) {
     tryExample.hidden = !exampleNote.hidden;
   });
   // 即使控件在刷新后重新启用，也禁止把示例下载成可混入其他批次的文件。
-  for (const button of panel.querySelectorAll('#btn-download, #btn-collection, #btn-csv, #btn-metric-csv')) {
+  for (const button of panel.querySelectorAll('#btn-download, #btn-collection, #btn-csv, #btn-metric-csv, #btn-html')) {
     button.classList.add('download');
     button.addEventListener('click', (event) => {
       if (!exampleNote.hidden) event.stopImmediatePropagation();
@@ -80,7 +80,7 @@ function prepareExample() {
   if (active.view === 'redact') {
     active.panel.querySelector('#source-title').textContent = example ? '预览设置' : '打开报告与匿名摘要';
   }
-  resetExample.hidden = !example || active.view !== 'trends';
+  resetExample.hidden = !example;
   document.getElementById('example-tip').textContent = example ? exampleTips[active.view] : '';
   document.title = 'JSFerret ' + active.tab.textContent + (example ? ' · 示例数据' : '');
   heading.textContent = document.title;
@@ -126,13 +126,13 @@ tryExample.addEventListener('click', async () => {
   await active.module.importSummaryText(exampleCollection());
   focusTitle();
 });
-resetExample.addEventListener('click', () => {
-  if (exampleNote.hidden || active.view !== 'trends') return;
+resetExample.addEventListener('click', async () => {
+  if (exampleNote.hidden) return;
   const hideTime = active.panel.querySelector('#hide-time');
   const hidden = hideTime.checked;
   active.module.clear();
   hideTime.checked = hidden;
-  active.module.importSummaryText(exampleCollection());
+  await active.module.importSummaryText(exampleCollection());
   focusTitle();
 });
 function exitExample() {

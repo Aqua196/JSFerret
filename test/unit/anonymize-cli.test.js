@@ -12,8 +12,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { anonymizeReport, MAX_REPORT_BYTES } from '../../src/core/anonymize.js';
 import { exportJSON } from '../../src/core/export.js';
-import { exportSummaryCollection, MAX_SUMMARIES, parseSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
+import {
+  exportSummaryCollection, exportSummaryFile, MAX_SUMMARIES, parseSummaryFile, SUMMARY_MAX_BYTES,
+} from '../../src/core/summary.js';
 import { exportComparisonCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
+import { exportReportHTML } from '../../src/shared/report-html.js';
 
 const cli = fileURLToPath(new URL('../../tools/anonymize.mjs', import.meta.url));
 const marker = 'private-cli-marker';
@@ -101,6 +104,7 @@ test('无法读取标准输入或写入标准输出时安全失败', (t) => {
   checkFailure(run({ stdio: [writeOnly, 'pipe', 'pipe'] }), /读取/);
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }), /写入/);
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }, ['--csv']), /写入/);
+  checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }, ['--html']), /写入/);
   checkFailure(run({ stdio: ['pipe', readOnly, 'pipe'] }, ['--help']), /无法写入标准输出/);
 });
 
@@ -124,7 +128,7 @@ test('重复 JSON 字段提示省略输入内容和路径，批量校验失败�
   assert.deepEqual(readdirSync(directory).sort(), [basename(valid), basename(other)].sort());
 });
 
-test('--output 写入的 JSON、趋势和对比 CSV 与标准输出逐字节一致，成功时保持静默', (t) => {
+test('--output 写入的 JSON、CSV 和 HTML 与标准输出逐字节一致，成功时保持静默', (t) => {
   const { directory, valid, other } = fixture(t);
   writeFileSync(other, old);
   const batch = ['--collection', valid, other];
@@ -133,6 +137,7 @@ test('--output 写入的 JSON、趋势和对比 CSV 与标准输出逐字节一�
     [[], batch, '合集.json'],
     [['--csv'], ['--hide-time', ...batch], '趋势.csv'],
     [['--compare', '--hide-time'], batch, '对比.csv'],
+    [['--html'], batch, '离线统计.html'],
   ];
   for (const [before, after, filename] of cases) {
     const expected = run({ input: current }, [...before, ...after]);
@@ -291,6 +296,8 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.equal(help.stderr, '');
   assert.match(help.stdout, /--collection/);
   assert.match(help.stdout, /--compare.*2 份.*B−A/);
+  assert.match(help.stdout, /--csv \| --compare \| --html/);
+  assert.match(help.stdout, /--html.*1 至 30 份.*离线.*始终省略时间/);
   assert.match(help.stdout, /--hide-time.*JSON.*sequence.*序号/);
   assert.match(help.stdout, /--output FILE.*拒绝覆盖/);
   assert.match(help.stdout, />.*校验前.*清空.*--output/);
@@ -303,7 +310,7 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
 
 test('批量命令在读取前指出放错位置的选项，错误信息省略文件路径', (t) => {
   const { directory, valid, other } = fixture(t);
-  for (const flag of ['--csv', '--compare', '--hide-time', '--output']) {
+  for (const flag of ['--csv', '--compare', '--html', '--hide-time', '--output']) {
     const result = run({}, ['--collection', other, valid, flag, other]);
     checkFailure(result, /输出选项.*放在 --collection 之前.*同名/);
     assert.ok(result.stderr.includes(flag));
@@ -316,13 +323,51 @@ test('批量命令在读取前指出放错位置的选项，错误信息省略�
 
 test('批量命令接受短横线开头的文件名，选项同名文件可用显式相对路径', (t) => {
   const { directory } = fixture(t);
-  const names = ['-a.json', '--csv.json', '--hide-time', '--output', '--collection', '--help'];
+  const names = ['-a.json', '--csv.json', '--html', '--hide-time', '--output', '--collection', '--help'];
   for (const name of names) writeFileSync(join(directory, name), current);
-  const paths = ['-a.json', '--csv.json', './--hide-time', './--output', './--collection', './--help'];
+  const paths = ['-a.json', '--csv.json', './--html', './--hide-time', './--output', './--collection', './--help'];
   const result = run({ cwd: directory }, ['--collection', ...paths]);
   assert.equal(result.status, 0);
   assert.equal(result.stderr, '');
   assert.deepEqual(parseSummaryFile(result.stdout), Array(names.length).fill(anonymizeReport(current)));
+});
+
+test('HTML 输出与离线导出逐字节一致，单份和合集始终省略时间', () => {
+  const summary = anonymizeReport(current);
+  const batch = [anonymizeReport(old), ...Array(MAX_SUMMARIES - 1).fill(summary)];
+  const cases = [[current, [summary]], [JSON.stringify(summary), [summary]], [exportSummaryCollection(batch), batch]];
+  for (const [input, summaries] of cases) {
+    const result = run({ input }, ['--html']);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    assert.equal(result.stdout, exportReportHTML(summaries));
+    assert.ok(!result.stdout.includes(marker));
+    assert.doesNotMatch(result.stdout, /2026-01-02|03:04:05/);
+    assert.equal(run({ input }, ['--hide-time', '--html']).stdout, result.stdout);
+  }
+});
+
+test('HTML 按顺序展开混合输入，错误或超限时不生成部分文件', (t) => {
+  const { directory, valid, other } = fixture(t);
+  const output = join(directory, 'summary.html');
+  const args = ['--html', '--output', output, '--collection', valid, other];
+  const summary = anonymizeReport(current);
+  writeFileSync(other, exportSummaryCollection(Array(MAX_SUMMARIES).fill(summary)));
+  checkFailure(run({}, args), /第 2 份报告.*展开后摘要总数超过/);
+  writeFileSync(other, marker);
+  checkFailure(run({}, args), /第 2 份报告/);
+  const changed = {
+    ...summary,
+    counts: { ...summary.counts, api: 4 }, confidence: { ...summary.confidence, high: 4 },
+  };
+  const sequence = exportSummaryFile([changed, anonymizeReport(old)], { hideTime: true });
+  writeFileSync(other, sequence);
+  const result = run({}, args);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
+  assert.equal(readFileSync(output, 'utf8'), exportReportHTML([summary, ...parseSummaryFile(sequence)]));
+  checkFailure(run({}, args), /输出文件已存在/);
 });
 
 test('隐藏时间的 CSV 从 1 开始编号，保留混合输入的顺序和重复项', (t) => {
@@ -449,8 +494,11 @@ test('无时间序列遵守原始字节数和展开上限，非法成员导致�
   checkFailure(run({}, ['--csv', '--collection', valid, other]), /第 2 份报告.*无时间序列/);
 });
 
-test('对比和趋势选项互斥，输出选项不可重复', () => {
-  for (const args of [['--csv', '--compare'], ['--compare', '--compare'], ['--hide-time', '--hide-time']]) {
+test('对比、趋势和 HTML 输出互斥，输出选项不可重复', () => {
+  for (const args of [
+    ['--csv', '--compare'], ['--html', '--csv'], ['--compare', '--html'],
+    ['--html', '--html'], ['--compare', '--compare'], ['--hide-time', '--hide-time'],
+  ]) {
     checkFailure(run({ input: current }, args), /用法/);
   }
 });

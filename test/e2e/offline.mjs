@@ -147,6 +147,14 @@ async function checkSequence(page, saved) {
   await drop(page, '#pair', second, saved);
   await page.waitForSelector('#comparison');
   assert.equal(await page.getAttribute('#meta-a time', 'datetime'), now.toISOString());
+  await page.click('[data-view=trends]');
+  await checkNavigation(page, 'trends');
+  await drop(page, '#source', saved);
+  await page.waitForSelector('#points tr');
+  await checkPendingAppend(page, text, second);
+  assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0', '1', '1']);
+  await page.click('[data-view=compare]');
+  await checkNavigation(page, 'compare');
 }
 
 async function checkNavigation(page, view) {
@@ -163,7 +171,44 @@ async function choose(page, selector) {
   return picker;
 }
 
-async function checkOrganizer(page, collection) {
+async function checkStaticReport(page, directory) {
+  const [download] = await Promise.all([page.waitForEvent('download'), page.press('#btn-html', 'Enter')]);
+  assert.equal(download.suggestedFilename(), 'jsferret-report.html');
+  const filename = join(directory, download.suggestedFilename());
+  await download.saveAs(filename);
+  const source = await readFile(filename, 'utf8');
+  assert.doesNotMatch(source, /<script|<time\b|exportedAt|2026[-/]|UTC|private-report-marker|https?:|file:/i);
+  const reader = await page.context().browser().newPage({
+    javaScriptEnabled: false, offline: true, viewport: { width: 320, height: 480 },
+  });
+  reader.setDefaultTimeout(5000);
+  try {
+    const requests = [];
+    reader.on('request', (request) => requests.push(request.url()));
+    const url = pathToFileURL(filename).href;
+    await reader.goto(url);
+    assert.equal(await reader.locator('article').count(), 3);
+    assert.equal(await reader.locator('article table').count(), 12);
+    assert.equal(await reader.locator('article tbody tr').count(), 63);
+    assert.equal(await reader.locator('#report-1 td').getByText('—').count(), 3);
+    assert.match(await reader.innerText('#report-1'), /完整性未知/);
+    assert.deepEqual(await reader.locator('#overview tbody td:first-of-type').allTextContents(), ['发现1', '发现0', '发现1']);
+    assert.equal(await reader.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await reader.click('a[href="#report-2"]');
+    await reader.waitForURL(url + '#report-2');
+    await reader.click('#report-2 a');
+    await reader.waitForURL(url + '#overview');
+    // Firefox 对本地文件导航可能不发 request 事件。
+    assert.deepEqual(requests.filter((request) => request !== url), []);
+    await reader.emulateMedia({ media: 'print' });
+    assert.equal(await reader.locator('article a:visible, header p:visible').count(), 0);
+    assert.equal(await reader.locator('article table:visible').count(), 12);
+  } finally {
+    await reader.close();
+  }
+}
+
+async function checkOrganizer(page, collection, directory) {
   await page.click('[data-view=redact]');
   await checkNavigation(page, 'redact');
   await page.setViewportSize({ width: 320, height: 480 });
@@ -203,6 +248,7 @@ async function checkOrganizer(page, collection) {
   assert.equal(await page.locator('#print-batch article').count(), 3);
   assert.deepEqual(parseSummaryFile(await getCollection(page)).map((item) => [item.version, item.counts.api]),
     [[0, 1], [1, 0], [1, 1]]);
+  await checkStaticReport(page, directory);
   await page.keyboard.press('Control+z');
   assert.equal(await page.inputValue('#summary'), '3');
   assert.equal(await page.locator('#summary option').count(), 4);
@@ -306,12 +352,42 @@ async function checkExample(page, collection) {
   assert.equal(await page.locator('time, [datetime]').count(), 0);
   await page.emulateMedia({ media: 'screen' });
   await page.uncheck('#hide-time');
+  await page.press('#btn-organize', 'Enter');
+  await page.press('#organize-all', 'Space');
+  await page.locator('#organize-list input').last().check();
+  await page.press('#organize-apply', 'Enter');
+  assert.ok(await page.isHidden('#preview'));
+  await page.press('#reset-example', 'Enter');
+  assert.equal(await page.locator('#summary option').count(), 6);
+  assert.ok(await page.isHidden('#organized'));
   await checkExampleIsolation(page, '#source', collection);
   await page.press('#btn-trends', 'Enter');
   await checkNavigation(page, 'trends');
   await checkExampleIsolation(page, '#source', collection);
   assert.deepEqual(await page.locator('#points .value').allTextContents(), ['32', '38', '27', '31', '22', '18']);
+  const chooser = page.getByRole('combobox', { name: '逐点查看' });
+  const detail = page.locator('#point-detail');
+  const plot = page.locator('#trend-chart');
+  await chooser.press('Home');
+  assert.match(await detail.innerText(), /区间首份/);
+  await chooser.press('ArrowRight');
+  assert.equal(await chooser.inputValue(), '2');
+  assert.match(await detail.innerText(), /较上一份 \+6/);
+  assert.equal(await page.textContent('#points [aria-current] .value'), '38');
+  await chooser.press('End');
+  assert.equal(await chooser.inputValue(), '6');
+  await plot.hover({ position: { x: 15, y: 20 } });
+  assert.equal(await chooser.inputValue(), '1');
+  await chooser.selectOption('3');
   await page.check('#hide-time');
+  assert.equal(await chooser.inputValue(), '3');
+  assert.doesNotMatch(await detail.innerText(), /UTC|2026/);
+  await page.selectOption('#metric', 'files.error');
+  assert.equal(await detail.locator('strong').textContent(), '文件 · 失败 1');
+  await page.emulateMedia({ media: 'print' });
+  assert.ok(await page.isHidden('#trend-inspector'));
+  assert.ok(await page.isVisible('#trend-print-chart'));
+  await page.emulateMedia({ media: 'screen' });
   for (let i = 0; i < 6; i++) await page.locator('#points button').first().press('Enter');
   assert.ok(await page.isHidden('#timeline'));
   await page.press('#btn-undo', 'Enter');
@@ -328,8 +404,17 @@ async function checkExample(page, collection) {
   await checkExampleIsolation(page, '.source:first-child', collection);
   assert.equal(await page.locator('#collection-a option').count(), 5);
   assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-20');
-  await page.press('#btn-swap', 'Enter');
+  await page.focus('#btn-swap');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
   assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '+20');
+  await page.check('#hide-time');
+  await page.press('#reset-example', 'Enter');
+  assert.ok(await page.isChecked('#hide-time'));
+  assert.equal(await page.locator('time, [datetime]').count(), 0);
+  assert.equal(await page.locator('#collection-a option').count(), 6);
+  assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-14');
   await page.goBack();
   await checkNavigation(page, 'trends');
   assert.equal(await page.locator('#points tr').count(), 6);
@@ -337,11 +422,41 @@ async function checkExample(page, collection) {
   assert.doesNotMatch(await page.title(), /示例数据/);
   assert.ok(await page.isVisible('#try-example'));
   assert.equal(await page.locator('#points tr').count(), 0);
+  assert.equal(await detail.textContent(), '');
+  assert.equal(await page.locator('#point-index option').count(), 0);
   assert.deepEqual(downloads, []);
   page.off('download', record);
   await drop(page, '#source', collection);
   await page.waitForSelector('#timeline');
   assert.equal(await getCollection(page), collection);
+}
+
+async function checkPendingAppend(page, sequence, dated) {
+  // 阻塞第一批，模拟用户在读取完成前再次投放。后一次操作不能覆盖待追加的无时间序列。
+  await page.evaluate(() => {
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function () {
+      Blob.prototype.arrayBuffer = read;
+      await new Promise((resolve) => { window.resumeRead = resolve; });
+      return read.call(this);
+    };
+  });
+  await drop(page, '#source', sequence);
+  assert.ok(await page.isDisabled('#btn-pick'));
+  assert.equal(await page.locator('#source').evaluate((area, dated) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([dated], 'other.json'));
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      area.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+      if (area.classList.contains('dragging')) return false;
+    }
+    window.resumeRead();
+    delete window.resumeRead;
+    return true;
+  }, dated), true);
+  await page.waitForSelector('#btn-pick:enabled');
+  assert.ok(await page.isDisabled('#hide-time'));
+  assert.equal(await page.locator('time, [datetime]').count(), 0);
 }
 
 async function checkExampleIsolation(page, selector, collection) {
@@ -391,6 +506,10 @@ test('单文件离线工具', async (t) => {
       await page.waitForSelector('#error:not(:empty)');
       assert.equal(await page.locator('#result').isHidden(), true);
       assert.match(await page.innerText('#error'), /第 2 份/);
+      const duplicate = '{"tool":"' + marker + '",' + second.slice(1);
+      await drop(page, '#source', first, duplicate);
+      await page.waitForFunction(() => document.getElementById('error').textContent.includes('重复字段'));
+      assert.doesNotMatch(await page.innerText('#error'), /private-report-marker/);
       await drop(page, '#source', previous, first);
       await page.waitForSelector('#result:visible, #error:not(:empty)');
       assert.equal(await page.textContent('#error'), '', issues.join('\n'));
@@ -404,7 +523,7 @@ test('单文件离线工具', async (t) => {
       const saved = await readFile(await download.path(), 'utf8');
       assert.equal(parseSummary(saved)?.counts.api, 1);
       assert.equal((download.suggestedFilename() + saved).includes(marker), false);
-      await page.setInputFiles('#append-files', [input(second), input(collection)]);
+      await drop(page, '#btn-append', second, collection);
       await page.waitForSelector('#summary option:nth-child(5)', { state: 'attached' });
       assert.equal(await page.inputValue('#summary'), '2');
       const appended = await getCollection(page);
@@ -456,6 +575,9 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.inputValue('#collection-b'), '1');
       await page.check('#changes-only');
       assert.equal(await page.locator('#tables tbody tr').count(), 5);
+      await page.setInputFiles('#file-b', input(duplicate));
+      await page.waitForFunction(() => document.getElementById('error-b').textContent.includes('重复'));
+      assert.equal(await page.inputValue('#collection-b'), '1');
       await page.setInputFiles('#file-b', input('{'));
       await page.waitForSelector('#error-b:not(:empty)');
       assert.match(await page.innerText('#error-b'), /保留原摘要/);
@@ -506,6 +628,9 @@ test('单文件离线工具', async (t) => {
       await drop(page, '#source', saved, '{}');
       await page.waitForSelector('#error:not(:empty)');
       assert.match(await page.innerText('#error'), /第 2/);
+      assert.equal(await page.locator('#points tr').count(), 1);
+      await drop(page, '#source', duplicate);
+      await page.waitForFunction(() => document.getElementById('error').textContent.includes('重复'));
       assert.equal(await page.locator('#points tr').count(), 1);
       await drop(page, '#source', collection);
       await page.waitForSelector('#points tr:nth-child(3)');
@@ -617,7 +742,7 @@ test('单文件离线工具', async (t) => {
       await page.waitForSelector('#comparison', { state: 'attached' });
       assert.equal(await page.locator('option, #tables tr').count(), 0);
       await checkPickers(page, collection);
-      await checkOrganizer(page, collection);
+      await checkOrganizer(page, collection, directory);
       await checkExample(page, collection);
       await checkSequence(page, saved);
       const legacyURL = pathToFileURL(output).href + '?view=compare';
