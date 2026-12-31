@@ -172,15 +172,19 @@ async function exportSelected(button, destination) {
   }
 }
 
-// 重新扫描可复用文档 ID。刷新后只保留仍可见且属于同一份报告的勾选。
+// 重新扫描可复用文档 ID。勾选和键盘焦点都只跟随同一份报告。
+function sameReport(previous, current) {
+  return current && previous.tabId === current.tabId &&
+    previous.documentId === current.documentId && previous.reportId === current.reportId;
+}
+
 function reconcileSelection(visible) {
   selectable = visible.filter((item) => item.documentId && item.reportId);
   // 保持手动勾选的先后顺序，排序和后台更新不能改变对比基准。
   const current = new Map(selectable.map((item) => [item.tabId, item]));
   const previous = selected.size;
   for (const [tabId, old] of selected) {
-    const item = current.get(tabId);
-    if (!item || old.documentId !== item.documentId || old.reportId !== item.reportId) selected.delete(tabId);
+    if (!sameReport(old, current.get(tabId))) selected.delete(tabId);
   }
   const changed = previous !== selected.size;
   if (changed) selectionChanged();
@@ -294,7 +298,8 @@ function clearFilters() {
 
 function renderRows() {
   const active = document.activeElement;
-  const focused = active.closest('[data-tab-id]')?.dataset.tabId;
+  const focusedTab = active.closest('[data-tab-id]')?.dataset.tabId;
+  const focused = focusedTab && selectable.find((item) => item.tabId === Number(focusedTab));
   const batchAction = $('selection').contains(active) || active === clearAllButton;
   const hadSelection = selected.size > 0;
   const follow = (focused || batchAction) && visibleFocus(active);
@@ -328,7 +333,7 @@ function renderRows() {
   list.replaceChildren(...visible.map((item) => row(item, query)));
   showOrder();
   if (focused) {
-    const current = [...list.rows].find((item) => item.dataset.tabId === focused);
+    const current = list.rows[visible.findIndex((item) => sameReport(focused, item))];
     const target = current?.querySelector(active.matches('.select-session') ? 'input' : 'button');
     (target || refreshButton).focus({ preventScroll: !follow });
   } else if (batchAction && !clearing && (active.disabled || active.closest('[hidden]'))) {

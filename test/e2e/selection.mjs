@@ -461,6 +461,21 @@ async function checkStatusFilters({ context, extension, check }) {
       const rect = focused.getBoundingClientRect();
       return focused.id === id && rect.top >= 0 && rect.bottom <= innerHeight;
     }, id);
+    const refreshReport = (patch) => page.evaluate((patch) => {
+      Object.assign(window.reports.find((item) => item.tabId === 5), patch);
+      document.getElementById('btn-refresh').click();
+    }, patch);
+    await page.press('[data-tab-id="5"] input', 'Tab');
+    await refreshReport({ updatedAt: Date.now() });
+    await page.waitForSelector('[data-tab-id="5"]:nth-child(3)');
+    check('会话刷新：同一份报告重排后保留行内清空按钮的焦点',
+      await page.locator('[data-tab-id="5"] .clear-session:focus').count() === 1);
+    await refreshReport({ reportId: 'replacement', files: 17 });
+    await page.locator('[data-tab-id="5"] [data-label="文件"]').filter({ hasText: '17' }).waitFor();
+    await page.keyboard.press('Enter');
+    check('会话刷新：原文档换成新报告后焦点回到刷新，按回车保留新报告',
+      await visibleFocus('btn-refresh') && await page.evaluate(() => window.cleared.join() === '4'));
+
     await page.press('[data-tab-id="2"] input', 'Space');
     await page.focus('#btn-preview-selected');
     await removeReport(2);
