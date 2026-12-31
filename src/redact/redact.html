@@ -24,6 +24,10 @@
         <input id="append-files" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
         <button id="btn-append" class="drop-area" type="button" aria-describedby="replace-note" hidden>追加文件</button>
         <button id="btn-restore" type="button" aria-describedby="error" hidden></button>
+        <div id="import-progress" hidden>
+          <progress id="file-progress" aria-label="已完成的文件数"></progress>
+          <button id="btn-cancel-import" type="button" aria-describedby="feedback">取消导入</button>
+        </div>
         <button id="btn-clear" type="button" disabled>清空</button>
       </div>
       <details id="hint" class="hint" open>

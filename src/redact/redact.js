@@ -19,9 +19,13 @@ const preview = $('summary');
 const printAll = $('print-all');
 const hideTime = $('hide-time');
 const restore = $('btn-restore');
+const progress = $('import-progress');
+const fileProgress = $('file-progress');
+const cancelImport = $('btn-cancel-import');
 const organizer = createOrganizer($('organize'), applyOrganization);
 let worker = null;
 let reader = null;
+let progressTimer;
 let summaries = [];
 let previous = null;
 let beforeEdit = null;
@@ -181,10 +185,14 @@ document.addEventListener('keydown', (event) => {
 });
 
 function stopWorker() {
-  reader?.abort();
-  reader = null;
+  clearTimeout(progressTimer);
+  progress.hidden = true;
+  fileProgress.removeAttribute('max');
+  fileProgress.removeAttribute('value');
   worker?.terminate();
   worker = null;
+  reader?.abort();
+  reader = null;
 }
 
 function cancelTransfer() {
@@ -244,6 +252,7 @@ function resetPreview() {
 }
 
 function fail(message) {
+  const cancelFocused = document.activeElement === cancelImport;
   stopWorker();
   $('feedback').textContent = '';
   $('error').textContent = message;
@@ -251,12 +260,14 @@ function fail(message) {
     restore.textContent = `恢复上次的 ${previous.summaries.length} 份摘要`;
     restore.hidden = false;
     focusAfterImport(restore);
+  } else if (cancelFocused) {
+    $('btn-pick').focus();
   }
 }
 
 // WebKit 可能仍将焦点留在已隐藏的追加按钮上。不要抢走用户移到其他控件的焦点。
 function focusAfterImport(control, trigger = $('btn-append')) {
-  if (document.activeElement !== document.body && document.activeElement !== trigger) return;
+  if (![document.body, trigger, cancelImport].includes(document.activeElement)) return;
   control.focus({ preventScroll: true });
   control.scrollIntoView({ block: 'center' });
 }
@@ -292,6 +303,7 @@ function readReports(selected, { keyboard, append = false }) {
 
   // 逐份读取，上一份完成后才分配下一份的缓冲区。整批成功前不开放预览和下载。
   function readNext() {
+    if (files.length > 1) fileProgress.value = index;
     $('feedback').textContent = `正在本地处理第 ${index + 1} / ${files.length} 个文件…`;
     try {
       reader = new FileReader();
@@ -322,6 +334,11 @@ function readReports(selected, { keyboard, append = false }) {
     return fail(unavailable);
   }
   worker = task;
+  fileProgress.max = files.length;
+  // 短任务只更新状态，避免取消按钮一闪即逝。单文件无法估算处理时长，使用不定进度。
+  progressTimer = setTimeout(() => {
+    if (worker === task) progress.hidden = false;
+  }, 180);
   task.onmessage = ({ data }) => {
     if (worker !== task) return;
     if (data?.error === 'processing') return fail(unavailable);
@@ -338,13 +355,14 @@ function readReports(selected, { keyboard, append = false }) {
     if (data.converted) converted++;
     index++;
     if (index < files.length) return readNext();
+    const cancelFocused = document.activeElement === cancelImport;
     stopWorker();
     showResults(results, start);
     const note = converted ? `已脱敏 ${converted} 份完整报告。` : '';
     let status = results.length > 1 ? `共 ${results.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。';
     if (append) status = `已在末尾追加 ${results.length - start} 份，共 ${results.length} 份。`;
     $('feedback').textContent = note + status;
-    if (append || keyboard) {
+    if (append || keyboard || cancelFocused) {
       focusAfterImport(results.length > 1 ? preview : $('result-title'), append ? $('btn-append') : $('btn-pick'));
     }
   };
@@ -357,13 +375,29 @@ function readReports(selected, { keyboard, append = false }) {
 
 bindFileInput(input, $('btn-pick'), (files, keyboard) => readReports(files, { keyboard }));
 bindFileInput($('append-files'), $('btn-append'), (files) => readReports(files, { append: true }));
-restore.addEventListener('click', () => {
-  if (!previous || worker) return;
+
+function restorePrevious(prefix = '') {
   const { summaries, index, undo } = previous;
   $('error').textContent = '';
   showResults(summaries, index, undo);
-  $('feedback').textContent = `已恢复上次的 ${summaries.length} 份摘要。`;
+  $('feedback').textContent = prefix + `已恢复上次的 ${summaries.length} 份摘要。`;
   (summaries.length > 1 ? preview : $('btn-csv')).focus();
+}
+
+restore.addEventListener('click', () => {
+  if (previous && !worker) restorePrevious();
+});
+cancelImport.addEventListener('click', () => {
+  if (!worker || progress.hidden) return;
+  if (previous) {
+    cancelFilePicker();
+    stopWorker();
+    restorePrevious('已取消导入，');
+    return;
+  }
+  resetPreview();
+  $('feedback').textContent = '已取消导入。';
+  $('btn-pick').focus();
 });
 
 // 会话管理只交接经过校验的匿名统计。原始报告仅通过文件选择器进入 Worker。

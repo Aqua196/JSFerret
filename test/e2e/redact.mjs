@@ -38,6 +38,7 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     return { filename: download.suggestedFilename(), text, summary: parseSummary(text) };
   };
   const cleared = () => page.evaluate(() => document.querySelector('#result').hidden &&
+    document.querySelector('#import-progress').hidden && !document.querySelector('#file-progress[max]') &&
     !document.querySelector('#tables tr') && !document.querySelector('#meta').textContent &&
     !document.querySelector('#print-batch article') && !document.querySelector('#print-all').checked &&
     !document.querySelector('#organize[open], #organize-list li') && document.querySelector('#organized').hidden &&
@@ -357,6 +358,68 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     check('报告脱敏：清空后移除旧内容并恢复键盘焦点',
       await cleared() && await page.isVisible('#hint p') && await page.isHidden('#replace-note') &&
       await page.evaluate(() => document.activeElement.id === 'btn-pick'));
+    // 暂停第二个文件，模拟用户在第一份已校验、整批尚未完成时取消。
+    await page.evaluate(() => {
+      const Reader = window.FileReader;
+      let count = 0;
+      window.FileReader = class extends Reader {
+        readAsArrayBuffer(blob) {
+          if (++count === 1) return super.readAsArrayBuffer(blob);
+          window.FileReader = Reader;
+          window.lateRead = this.onload;
+        }
+        abort() {
+          window.readAborted = true;
+          super.abort();
+        }
+      };
+    });
+    await page.setInputFiles('#file', [file(saved.text), file(marker), file(report)]);
+    await page.waitForSelector('#file-progress[value="1"]');
+    await page.press('#btn-pick', 'Tab');
+    check('报告脱敏：进度按已处理的文件数显示，未完成时禁止导出',
+      await page.getAttribute('#file-progress', 'max') === '3' && (await page.innerText('#feedback')).includes('2 / 3') &&
+      await page.isHidden('#result') && await page.isDisabled('#btn-download') && await page.isVisible('#btn-cancel-import:focus'));
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => window.lateRead());
+    check('报告脱敏：取消首批导入停止读取，丢弃半批统计并回到文件选择',
+      await page.evaluate(() => window.readAborted) && await cleared() && await page.isVisible('#btn-pick:focus') &&
+      await page.isDisabled('#btn-clear') && await page.isHidden('#btn-restore') && !await page.textContent('#error'));
+    await load(exportSummaryCollection([later, saved.summary, converted.summary]));
+    await page.press('#btn-organize', 'Enter');
+    await page.press('#organize-reverse', 'Enter');
+    await page.uncheck('#organize-list li:first-child input');
+    await page.press('#organize-apply', 'Enter');
+    await page.check('#print-all');
+    await page.evaluate(() => {
+      const OriginalWorker = window.Worker;
+      window.Worker = class extends OriginalWorker {
+        postMessage() {
+          window.Worker = OriginalWorker;
+          window.lateReply = () => this.onmessage({ data: { error: 'processing' } });
+        }
+        terminate() {
+          window.workerStopped = true;
+          super.terminate();
+        }
+      };
+    });
+    await page.setInputFiles('#append-files', file(report));
+    await page.waitForSelector('#btn-cancel-import');
+    await page.waitForFunction(() => typeof window.lateReply === 'function');
+    await page.check('#hide-time');
+    await page.click('#btn-cancel-import');
+    await page.evaluate(() => window.lateReply());
+    check('报告脱敏：取消追加终止处理，恢复整理后的选择与隐私设置，取消合并打印',
+      await page.evaluate(() => window.workerStopped) && await page.isVisible('#summary:focus') &&
+      await page.inputValue('#summary') === '1' && await page.locator('#summary option').count() === 2 &&
+      await page.isChecked('#hide-time') && !await page.isChecked('#print-all') && await page.isHidden('#btn-cancel-import') &&
+      !await page.locator('time, #print-batch article').count() && !await page.textContent('#error'));
+    await page.keyboard.press('Control+z');
+    await page.uncheck('#hide-time');
+    check('报告脱敏：取消追加后仍可撤销整理并恢复原选中项',
+      await page.inputValue('#summary') === '0' && await page.locator('#summary option').count() === 3 &&
+      await page.getAttribute('#meta time', 'datetime') === later.exportedAt);
     // 保留旧读取的回调，分别在清空和更换文件后送达。新任务不能接收其内容或失败原因。
     await page.evaluate(() => {
       const Reader = window.FileReader;

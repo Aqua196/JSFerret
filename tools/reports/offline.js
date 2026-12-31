@@ -41,8 +41,11 @@ function makePanel(view) {
   panel.addEventListener('drop', ({ target, dataTransfer }) => {
     if (target.closest('.drop-area') && dataTransfer?.files.length) tryExample.hidden = true;
   }, true);
-  panel.querySelector('#btn-clear').addEventListener('click', () => {
-    tryExample.hidden = !exampleNote.hidden;
+  panel.addEventListener('click', ({ target }) => {
+    // 取消首批导入回到空态。已有预览时继续保留刚恢复的工作区。
+    if (target.id === 'btn-clear' || (target.id === 'btn-cancel-import' && panel.querySelector('#result').hidden)) {
+      tryExample.hidden = !exampleNote.hidden;
+    }
   });
   // 即使控件在刷新后重新启用，也禁止把示例下载成可混入其他批次的文件。
   for (const button of panel.querySelectorAll('#btn-download, #btn-collection, #btn-csv, #btn-metric-csv, #btn-html')) {
