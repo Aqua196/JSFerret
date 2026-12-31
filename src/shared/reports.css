@@ -1,0 +1,291 @@
+/* 报告页和单文件版共用同一套导入、表格与打印布局。 */
+html, body { background: var(--bg-2); }
+body {
+  max-width: 940px;
+  margin: 0 auto;
+  padding: 28px 22px 42px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+header, .heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+header { gap: 12px; margin-bottom: 22px; }
+h1, h2, h3 { flex: 1; margin: 0; }
+h1 { font-size: 21px; }
+h2 { font-size: 16px; }
+h3 { font-size: 14px; }
+a { color: var(--accent); }
+header a { text-decoration: none; padding: 7px 0; }
+header a:hover { text-decoration: underline; }
+button, select { min-height: 34px; }
+button { padding: 5px 12px; }
+button.primary { font-weight: 600; }
+.export-time { display: block; font-size: 12px; font-weight: 400; }
+button:not(.primary) .export-time { color: var(--fg-2); }
+main {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+section { padding: 20px 22px; }
+section + section { border-top: 1px solid var(--border); }
+p { margin: 8px 0 0; }
+p:empty { display: none; }
+.hint, #feedback, #meta, .source p { font-size: 13px; color: var(--fg-2); }
+#import-progress { display: flex; align-items: center; gap: 12px; width: min(100%, 320px); margin-top: 8px; order: -1; }
+#file-progress { min-width: 0; flex: 1; accent-color: var(--accent); }
+#source #btn-cancel-import { margin: 0; padding: 5px 12px; }
+#source:has(#import-progress:not([hidden])) #hint { display: none; }
+#source:has(#import-progress:not([hidden])) :is(h2, #feedback) { order: -2; }
+.time-privacy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+  color: var(--fg-2);
+}
+.time-privacy label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  cursor: pointer;
+  color: var(--fg);
+}
+.time-privacy input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.time-privacy span { flex: 1 1 230px; }
+.time-privacy:not(:has(input:checked)) span { display: none; }
+#error, #transfer-error, .source [role="alert"] { color: var(--high); }
+#warning, #warnings {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+}
+#warnings p:first-child { margin: 0; }
+table { width: 100%; border-collapse: collapse; align-self: start; }
+thead { background: var(--bg-2); color: var(--fg-2); font-size: 12px; }
+tbody th { font-weight: 400; }
+tbody tr + tr { border-top: 1px solid var(--border); }
+tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
+.total th, .total td { font-weight: 600; }
+.sources, #tables, .summary-tables {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 24px;
+  margin-top: 16px;
+}
+:is(#tables, .summary-tables) :is(th, td) { padding: 6px 9px; text-align: right; }
+:is(#tables, .summary-tables) th:first-child { text-align: left; }
+
+#btn-markdown { scroll-margin-block: 8px; }
+#markdown-preview {
+  width: min(680px, 100vw - 24px);
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  padding: clamp(12px, 3vw, 20px);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+#markdown-preview::backdrop { background: rgb(10 18 30 / 45%); }
+#markdown-preview[open] { display: flex; flex-direction: column; gap: 12px; }
+#markdown-preview .heading { justify-content: flex-end; }
+#markdown-preview :is(article, textarea) {
+  width: 100%;
+  min-height: 5em;
+  height: min(48dvh, 400px);
+  overscroll-behavior: contain;
+}
+#markdown-preview textarea {
+  padding: 10px;
+  font: 13px/1.6 var(--mono);
+  background: var(--bg-2);
+  resize: none;
+}
+#markdown-preview .markdown-actions select { min-width: 0; margin-right: auto; }
+#markdown-note { margin: 0; color: var(--fg-2); }
+#markdown-pick { display: flex; flex-direction: column; gap: 8px; min-height: 156px; }
+#markdown-pick label { display: flex; align-items: center; gap: 8px; min-height: 34px; cursor: pointer; }
+#markdown-pick input { margin: 0; width: 16px; height: 16px; flex: 0 0 auto; accent-color: var(--accent); }
+#markdown-pick .heading label { margin-right: auto; padding-left: 8px; }
+#markdown-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr));
+  border-block: 1px solid var(--border);
+  padding-block: 6px;
+  max-height: 48dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#markdown-metrics label { padding: 4px 8px; }
+#markdown-metrics label:hover, #markdown-metrics label:focus-within { background: var(--accent-bg); }
+#markdown-content {
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+#markdown-content h3 { font-size: 16px; }
+#markdown-content p { margin-top: 6px; }
+#markdown-content table { margin-top: 14px; }
+#markdown-content thead { position: sticky; top: -12px; }
+#markdown-content :is(th, td) { width: auto; padding: 6px 8px; text-align: right; }
+#markdown-content th:first-child { text-align: left; }
+#markdown-content td { white-space: nowrap; }
+#markdown-content tbody th { font-weight: 500; }
+#markdown-preview [aria-disabled="true"] { opacity: 0.7; cursor: wait; }
+
+/* 长数字和窄屏多列表格都改为逐项显示。打印时保留完整列。 */
+@media screen {
+  #markdown-content:has(.wide) { container: stacked / inline-size; }
+}
+@media screen and (max-width: 600px) {
+  #markdown-preview button { padding-inline: 6px; }
+  #markdown-preview .markdown-actions { gap: 6px; }
+  #markdown-content { padding: 8px; }
+  #markdown-content thead { top: -8px; }
+  #markdown-content :is(th, td) { padding: 5px 4px; }
+  #markdown-content:has(.multiple) { container: stacked / inline-size; }
+}
+@container stacked (width > 0px) {
+  #markdown-content :is(table, tbody, tr) { display: block; }
+  #markdown-content thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #markdown-content tbody th { display: block; font-weight: 600; }
+  #markdown-content td {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 8px;
+    padding-block: 2px;
+    font-size: min(1em, 9cqi);
+  }
+  #markdown-content td::before { content: attr(data-label); color: var(--fg-2); white-space: normal; text-align: left; }
+}
+@media screen and (max-width: 480px) {
+  #markdown-preview .markdown-actions:not([hidden]) {
+    display: grid;
+    /* 大字号下单列排列，给完整的格式名留出空间。 */
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(8.5em, 40%)), 1fr));
+  }
+  #markdown-preview .markdown-actions select { width: 100%; }
+}
+@media screen and (max-width: 440px) {
+  #markdown-title { flex-basis: 100%; }
+  #markdown-title + button { margin-right: auto; }
+}
+@media screen and (max-height: 440px) {
+  #markdown-preview[open] { gap: 6px; padding: 8px; max-height: calc(100dvh - 8px); }
+  #markdown-pick { gap: 4px; min-height: 126px; }
+  #markdown-note { font-size: 12px; }
+}
+
+@media screen {
+  body:has(#btn-print:disabled) #print-hint { display: none; }
+  /* 导入后收起投放区域，给统计表和图表留出空间。 */
+  #source.drop-area:has(+ [hidden]) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    margin: 18px;
+    padding: clamp(24px, 6vw, 58px) 16px;
+    border: 1px dashed var(--fg-3);
+    border-radius: 9px;
+    background: var(--bg-2);
+  }
+  #source.drop-area:has(+ [hidden]) .heading { display: contents; }
+  #source.drop-area:has(+ [hidden]) h2 { font-size: 20px; }
+  #source.drop-area:has(+ [hidden]) .hint { line-height: 1.75; }
+  #source.drop-area:has(+ [hidden]) button { order: 1; margin-top: 20px; padding: 8px 20px; }
+  #source.drop-area:has(+ [hidden]) button:disabled { display: none; }
+  #source.drop-area:has(+ [hidden]) #btn-clear { margin-top: 8px; }
+  #source:not(:has(+ [hidden])) br { display: none; }
+  .source.drop-area { border: 1px dashed var(--fg-3); }
+  .source:has(time) { border: 1px solid var(--border); }
+  .drop-area.dragging {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background: var(--accent-bg) !important;
+  }
+}
+
+@media screen and (max-width: 740px) {
+  body { padding: 16px 10px; }
+  header { gap: 8px; margin-bottom: 14px; }
+  h1 { font-size: 17px; }
+  section { padding: 12px; }
+  #source.drop-area:has(+ [hidden]) { margin: 10px; }
+  #source.drop-area:has(+ [hidden]) h2 { font-size: 17px; }
+  .sources, #tables { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #tables th, #tables td { padding: 5px 4px; }
+}
+@media screen and (max-width: 560px) {
+  #source-title { flex-basis: 100%; }
+}
+@media screen and (max-width: 460px) {
+  button { padding-inline: 8px; }
+}
+@media (forced-colors: active) {
+  .drop-area.dragging { outline-color: Highlight; }
+}
+
+@page {
+  margin: 12mm;
+  /* 空白页边框内容替代 Chromium 默认打印的页面地址和标题。 */
+  @top-center { content: ""; }
+  @bottom-center { content: ""; }
+}
+@media print {
+  :focus-visible { outline: none; }
+  :root {
+    color-scheme: light;
+    --bg: white;
+    --bg-2: white;
+    --bg-3: #e5ebf0;
+    --fg: #15191f;
+    --fg-2: #343d47;
+    --border: #bdc6d0;
+    --accent: #163d77;
+    --accent-bg: white;
+    --warn-bg: white;
+    --warn-border: #825615;
+  }
+  body:has(#btn-print:disabled), #source, button, a, #feedback, #transfer-error, p.hint, nav, .time-privacy { display: none; }
+  /* 预览时使用系统打印快捷键只输出当前的无时间正文。 */
+  body:has(#markdown-preview[open]) > :not(#markdown-preview),
+  body:has(#markdown-pick),
+  #markdown-preview::backdrop, #markdown-preview > :not(article) { display: none; }
+  #markdown-preview[open] {
+    display: block;
+    position: static;
+    width: auto;
+    max-height: none;
+    overflow: visible;
+    margin: 0;
+    border: none;
+    padding: 0;
+    box-shadow: none;
+  }
+  #markdown-preview #markdown-content {
+    display: block !important;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+    border: none;
+  }
+  #markdown-content .hint { display: block; font-size: 9pt; }
+  #markdown-content thead { position: static; }
+  #markdown-content :is(th, td) { padding: 3px; }
+  #markdown-content table.wide { font-size: 8pt; }
+  body { max-width: none; padding: 0; font-size: 10pt; }
+  header { margin-bottom: 3mm; }
+  main, section + section { border: 0; }
+  section { padding: 0; }
+  #warning, #warnings { padding: 2mm; border-left-width: 3pt; border-radius: 0; }
+  :is(#tables, .summary-tables) table, tr { break-inside: avoid; }
+  thead { border-bottom: 1pt solid var(--fg); }
+}

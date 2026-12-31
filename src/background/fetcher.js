@@ -7,6 +7,8 @@
 
 import { formatBytes } from '../shared/format.js';
 
+const MAX_LANE_JOBS = 512;
+
 export class Lane {
   /**
    * @param {object} o
@@ -25,11 +27,13 @@ export class Lane {
 
   /** 加入任务。priority 越小越先执行；tag 用于批量取消（例如标签页跳转后丢弃旧任务）。 */
   push(fn, { priority = 0, tag = null } = {}) {
+    if (this.size >= MAX_LANE_JOBS) return false;
     const job = { fn, priority, tag, seq: this.seq++ };
     let i = this.queue.length;
     while (i > 0 && this.queue[i - 1].priority > priority) i--;
     this.queue.splice(i, 0, job);
     this.pump();
+    return true;
   }
 
   /** 丢弃尚未开始的任务，返回被丢弃的 tag 列表。 */
@@ -42,6 +46,10 @@ export class Lane {
       }
       return true;
     });
+    if (!this.queue.length && this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     return dropped;
   }
 
@@ -65,7 +73,7 @@ export class Lane {
       this.lastStart = Date.now();
       Promise.resolve()
         .then(job.fn)
-        .catch((e) => console.warn('[JSFerret] job failed', e))
+        .catch(() => console.warn('[JSFerret] 后台任务失败'))
         .finally(() => {
           this.running--;
           this.pump();
@@ -82,18 +90,32 @@ const HTML_SNIFF_RE = /^\s*(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>])
  *   或 { ok: false, reason, status? }
  * HTML 识别的原因：SPA 服务器对不存在的路径常常返回 index.html + 200，不识别的话会把首页当成 chunk 分析。
  */
-export async function fetchText(url, { credentials = 'omit', maxBytes = 10 * 1024 * 1024, timeoutMs = 20000 } = {}) {
+export async function fetchText(url, { credentials = 'omit', maxBytes = 10 * 1024 * 1024, timeoutMs = 20000, signal } = {}) {
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(() => controller.abort(new DOMException('超时', 'TimeoutError')), timeoutMs);
+  try {
+    return await downloadText(url, { credentials, maxBytes, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
+  }
+}
+
+async function downloadText(url, { credentials, maxBytes, signal }) {
   let res;
   try {
     res = await fetch(url, {
       method: 'GET',
       credentials,
-      cache: 'force-cache', // 能命中缓存就不再发网络请求
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
     });
   } catch (e) {
-    return { ok: false, reason: e && e.name === 'TimeoutError' ? '超时' : `网络错误：${e && e.message ? e.message : e}` };
+    return { ok: false, reason: e?.name === 'TimeoutError' ? '超时' : '网络错误' };
   }
   const contentType = res.headers.get('content-type') || '';
   const meta = {
@@ -125,7 +147,7 @@ export async function fetchText(url, { credentials = 'omit', maxBytes = 10 * 102
       try {
         r = await reader.read();
       } catch (e) {
-        return { ok: false, reason: `读取失败：${e && e.message ? e.message : e}`, ...meta };
+        return { ok: false, reason: e?.name === 'TimeoutError' ? '超时' : '读取失败', ...meta };
       }
       if (r.done) break;
       total += r.value.byteLength;
@@ -155,7 +177,7 @@ export async function fetchText(url, { credentials = 'omit', maxBytes = 10 * 102
 
 function cancel(res) {
   try {
-    if (res.body) res.body.cancel();
+    if (res.body) res.body.cancel().catch(() => {});
   } catch {
     /* ignore */
   }

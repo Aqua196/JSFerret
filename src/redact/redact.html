@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>JSFerret 报告脱敏</title>
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/reports.css">
+  <link rel="stylesheet" href="redact.css">
+</head>
+<body>
+  <header>
+    <img src="../../icons/icon48.png" width="32" height="32" alt="">
+    <h1>JSFerret 报告脱敏</h1>
+    <a href="../sessions/sessions.html">返回会话管理</a>
+  </header>
+  <main>
+    <section id="source" class="drop-area" aria-labelledby="source-title">
+      <div class="heading">
+        <h2 id="source-title">打开报告与匿名摘要</h2>
+        <input id="file" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
+        <button id="btn-pick" type="button" class="primary" aria-describedby="hint">选择 JSON 文件</button>
+        <input id="append-files" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
+        <button id="btn-append" class="drop-area" type="button" aria-describedby="replace-note" hidden>追加文件</button>
+        <button id="btn-restore" type="button" aria-describedby="error" hidden></button>
+        <div id="import-progress" hidden>
+          <progress id="file-progress" aria-label="已完成的文件数"></progress>
+          <button id="btn-cancel-import" type="button" aria-describedby="feedback">取消导入</button>
+        </div>
+        <button id="btn-clear" type="button" disabled>清空</button>
+      </div>
+      <details id="hint" class="hint" open>
+        <summary id="replace-note" hidden></summary>
+        <p>可一起拖入 JSFerret 完整报告（每份最多 16 MiB）、摘要、合集或无时间序列（每份最多 32 KiB），共 1 至 30 份摘要。<br>在本地移除站点和明细，保留置信度、状态、计数和可选的导出时间。</p>
+      </details>
+      <div class="time-privacy">
+        <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
+        <span id="time-hint">勾选后，预览、打印、下载和转交均省略导出时间。无时间 JSON 可按原顺序重新导入。</span>
+      </div>
+      <p id="feedback" role="status"></p>
+      <p id="error" role="alert"></p>
+    </section>
+    <section id="result" aria-labelledby="result-title" hidden>
+      <div class="heading">
+        <h2 id="result-title" tabindex="-1">匿名统计摘要</h2>
+        <button id="btn-print" type="button" aria-describedby="print-hint" disabled>打印 / 保存 PDF</button>
+        <button id="btn-csv" type="button" disabled>下载 CSV</button>
+        <button id="btn-download" type="button" class="primary" disabled>下载摘要 JSON</button>
+        <button id="btn-collection" type="button" class="primary" hidden>下载合集 JSON</button>
+        <button id="btn-html" type="button" title="保存为可离线阅读的静态网页，始终省略导出时间" disabled>下载无时间 HTML</button>
+      </div>
+      <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
+      <div id="organized" hidden>
+        <span id="organized-status" role="status"></span>
+        <button id="btn-undo-organize" type="button" aria-keyshortcuts="Control+Z Meta+Z" title="撤销整理（Ctrl+Z 或 ⌘Z）">撤销整理</button>
+      </div>
+      <div id="preview" hidden>
+        <label for="summary">当前预览</label>
+        <select id="summary" aria-controls="meta warning tables"></select>
+        <button id="btn-organize" type="button" aria-haspopup="dialog" aria-controls="organize">整理摘要</button>
+        <label class="print-all"><input id="print-all" type="checkbox" autocomplete="off">合并打印全部摘要</label>
+      </div>
+      <div class="summary-heading">
+        <p id="meta"></p>
+        <button id="btn-markdown" type="button" aria-haspopup="dialog" disabled>按指标分享<span class="export-time">Markdown / 表格</span></button>
+      </div>
+      <p id="warning" role="status" hidden></p>
+      <div id="tables"></div>
+      <p class="hint" id="next">
+        <span>将匿名摘要送到新标签页</span>
+        <a id="btn-compare" href="../compare/compare.html" aria-describedby="next-order">摘要对比</a>
+        <a id="btn-trends" href="../trends/trends.html" aria-describedby="next-order" hidden>摘要趋势</a>
+        <span id="next-order"></span>
+      </p>
+      <p id="transfer-error" class="extension-only" role="alert"></p>
+    </section>
+    <div id="print-batch"></div>
+    <dialog id="organize" aria-labelledby="organize-title" aria-describedby="organize-help">
+      <div class="heading">
+        <h2 id="organize-title">整理摘要</h2>
+        <button id="organize-first" type="button" aria-controls="organize-list" aria-describedby="organize-matches" hidden>每组保留首份</button>
+      </div>
+      <p id="organize-help" class="hint">
+        <span>按勾选和序号更新预览、下载和打印。</span>
+        <span id="organize-matches" hidden>同组统计、阈值和状态相同，忽略导出时间，内容可能不同。首份指组内当前首个勾选项。</span>
+      </p>
+      <div class="heading organize-actions">
+        <label><input id="organize-all" type="checkbox" aria-controls="organize-list" autofocus>全选</label>
+        <button id="organize-original" type="button">恢复原序</button>
+        <button id="organize-time" type="button">按时间升序</button>
+        <button id="organize-reverse" type="button">倒序</button>
+      </div>
+      <ol id="organize-list" aria-label="保留的摘要与排列顺序"></ol>
+      <div class="heading organize-footer">
+        <span id="organize-status" role="status" aria-atomic="true"></span>
+        <button id="organize-cancel" type="button">取消</button>
+        <button id="organize-apply" type="button" class="primary" disabled>应用</button>
+      </div>
+    </dialog>
+  </main>
+  <script type="module" src="redact.js"></script>
+  <script type="module" src="../shared/report-transfer.js"></script>
+</body>
+</html>

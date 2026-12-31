@@ -77,7 +77,18 @@ export function createSiteServer() {
   let port = 0;
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const host = req.headers.host;
+    if (host !== `localhost:${port}` && host !== `127.0.0.1:${port}`) {
+      res.writeHead(400);
+      return res.end();
+    }
+    let url;
+    try {
+      url = new URL(req.url, `http://${host}`);
+    } catch {
+      res.writeHead(400);
+      return res.end();
+    }
     const entry = {
       t: Date.now(),
       method: req.method,
@@ -101,6 +112,7 @@ export function createSiteServer() {
       return res.end();
     }
     log.push(entry);
+    if (log.length > 5000) log.shift();
     const values = fakeValues(port);
 
     // JSONP 接口：页面以 <script> 方式加载，插件不应该重新请求它
@@ -120,6 +132,11 @@ export function createSiteServer() {
     if (file.startsWith(ROOT) && fs.existsSync(file) && fs.statSync(file).isFile()) {
       const ext = path.extname(file);
       const headers = { 'content-type': TYPES[ext] || 'application/octet-stream', 'cache-control': 'no-cache' };
+      // 明确允许本地测试页读取加载状态，避免断言依赖授权回包和 load 事件的先后顺序。
+      if (url.pathname === '/cdn/lib.js') {
+        headers['Access-Control-Allow-Origin'] = `http://localhost:${port}`;
+        headers['Timing-Allow-Origin'] = `http://localhost:${port}`;
+      }
       // vendor.js 不写 sourceMappingURL 注释，而是通过响应头声明 sourcemap
       if (url.pathname === '/static/js/vendor.js') headers.SourceMap = 'vendor.js.map';
       let body = substitute(fs.readFileSync(file, 'utf8'), values);
@@ -136,8 +153,10 @@ export function createSiteServer() {
   return {
     log,
     listen(p = 0) {
-      return new Promise((resolve) => {
-        server.listen(p, () => {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(p, '127.0.0.1', () => {
+          server.off('error', reject);
           port = server.address().port;
           resolve(port);
         });
@@ -153,5 +172,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const p = await site.listen(Number(process.argv[2]) || 8848);
   console.log(`JSFerret 测试站点已启动：http://localhost:${p}/`);
   console.log('（127.0.0.1 与 localhost 被浏览器视为不同站点，用于模拟跨域 CDN）');
-  setInterval(() => {}, 1 << 30);
 }

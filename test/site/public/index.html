@@ -26,7 +26,7 @@ function inlineHelper(){return 1}
 <!-- 场景 5：通过 SourceMap 响应头声明的 sourcemap -->
 <script src="/static/js/vendor.js"></script>
 <!-- 场景 6：跨域 CDN 脚本（127.0.0.1 与 localhost 是不同站点） -->
-<script src="http://127.0.0.1:__FAKE_PORT__/cdn/lib.js"></script>
+<script crossorigin="anonymous" src="http://127.0.0.1:__FAKE_PORT__/cdn/lib.js"></script>
 <!-- 场景 7：JSONP 接口（以 script 方式加载，插件不应重新请求） -->
 <script>function cb(d){window.__jsonp=d}</script>
 <script src="/api/jsonp?callback=cb"></script>

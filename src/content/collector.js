@@ -2,9 +2,7 @@
 //
 // 只做"收集"：
 //   - 内联 <script> 的文本（包括 type="application/json" 的状态数据，如 __NEXT_DATA__）
-//   - 外链脚本的 URL：<script src>、<link rel=modulepreload/preload/prefetch as=script>、
-//     以及 Resource Timing（PerformanceObserver）里所有脚本资源——
-//     webpack 加载完 chunk 后会删除 <script> 标签，只看 DOM 会漏掉，所以必须看 Resource Timing。
+//   - 外链脚本的 URL：可信的脚本 load 事件和带成功状态的 Resource Timing。
 //   - SPA 后续动态插入的脚本（MutationObserver）
 // 不做：分析（在 service worker 里做，不占页面主线程）、任何网络请求。
 //
@@ -20,41 +18,58 @@
   if (globalThis.__jsferretCollector) return;
   globalThis.__jsferretCollector = true;
 
-  const MSG = { PAGE_INIT: 'jsf:page-init', SCRIPTS: 'jsf:scripts', RESEND: 'jsf:resend' };
+  const MSG = { PAGE_INIT: 'jsf:page-init', SCRIPTS: 'jsf:scripts', RESEND: 'jsf:resend', STOP: 'jsf:stop' };
   const MAX_INLINE_CHARS = 2_000_000; // 单个内联脚本上限
   const MAX_BATCH_CHARS = 8_000_000; // 单条消息上限（runtime 消息有 64MB 限制，留足余量）
+  const MAX_EXTERNAL = 2000;
+  const MAX_INLINE = 500;
+  const MAX_INLINE_TOTAL = 16_000_000;
+  const MAX_URL_CHARS = 4096;
+  const MAX_TYPE_CHARS = 128;
+  const MAX_DROPPED_FILES = MAX_EXTERNAL + MAX_INLINE;
   const MIN_INLINE_CHARS = 16;
   const FLUSH_DELAY_MS = 600;
 
-  const isTop = window.top === window;
-  let token = newToken();
-  let active = false;
+  let token = null;
+  let revision = 0;
   let options = { analyzeInline: true, analyzeExternal: true };
   let domReady = document.readyState !== 'loading';
   const sentUrls = new Set();
   const sentInline = new Set();
+  const sentInlineSamples = new Set();
+  const dropped = new Set();
+  let pendingDropped = 0;
+  let inlineChars = 0;
   let pendingInline = [];
   let pendingExternal = [];
   let flushTimer = 0;
   let perfObserver = null;
   let mutationObserver = null;
 
-  function newToken() {
-    try {
-      return crypto.randomUUID();
-    } catch {
-      return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    }
-  }
-
   // FNV-1a 32 位哈希 + 长度：只用于去重，不需要密码学强度
   function hashText(s) {
+    const imul = Math.imul;
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) {
       h ^= s.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
+      h = imul(h, 0x01000193);
     }
     return (h >>> 0).toString(16) + ':' + s.length;
+  }
+
+  // 超出预算后只对有限片段做去重，不保存遗漏的正文或 URL。样本相同或达到上限时计数为下界。
+  function sampleKey(s) {
+    if (s.length <= 384) return hashText(s);
+    const middle = Math.floor(s.length / 2);
+    const sample = s.slice(0, 128) + s.slice(middle - 64, middle + 64) + s.slice(-128);
+    return s.length + ':' + hashText(sample);
+  }
+
+  function recordDrop(key) {
+    if (dropped.size >= MAX_DROPPED_FILES || dropped.has(key)) return;
+    dropped.add(key);
+    pendingDropped++;
+    scheduleFlush();
   }
 
   function absolutize(u) {
@@ -66,44 +81,69 @@
   }
 
   function addExternal(raw) {
-    if (!active || !options.analyzeExternal || !raw) return;
-    const abs = absolutize(raw);
+    if (!token || !options.analyzeExternal || !raw) return;
+    const oversized = raw.length > MAX_URL_CHARS;
+    if ((oversized || sentUrls.size >= MAX_EXTERNAL) && dropped.size >= MAX_DROPPED_FILES) return;
+    const abs = oversized ? raw : absolutize(raw);
     if (!abs || !/^https?:/i.test(abs)) return;
-    const url = abs.split('#')[0];
+    // 超长 URL 也按去掉片段后的地址去重。多保留一个字符就能判断是否超限。
+    const url = abs.slice(0, MAX_URL_CHARS + 1).split('#', 1)[0];
     if (sentUrls.has(url)) return;
+    if (oversized || sentUrls.size >= MAX_EXTERNAL || url.length > MAX_URL_CHARS) {
+      recordDrop('url:' + sampleKey(url));
+      return;
+    }
     sentUrls.add(url);
     pendingExternal.push(url);
     scheduleFlush();
   }
 
   function addInline(el) {
-    if (!active || !options.analyzeInline || el.src) return;
-    let text = el.textContent || '';
-    if (text.trim().length < MIN_INLINE_CHARS) return;
-    if (text.length > MAX_INLINE_CHARS) text = text.slice(0, MAX_INLINE_CHARS);
+    if (!token || !options.analyzeInline || el.src) return;
+    const full = sentInline.size >= MAX_INLINE || inlineChars + MIN_INLINE_CHARS > MAX_INLINE_TOTAL;
+    if (full && dropped.size >= MAX_DROPPED_FILES) return;
+    const raw = el.textContent || '';
+    if (raw.length < MIN_INLINE_CHARS) return;
+    const truncated = raw.length > MAX_INLINE_CHARS;
+    const text = truncated ? raw.slice(0, MAX_INLINE_CHARS) : raw;
+    const overBudget = full || inlineChars + text.length > MAX_INLINE_TOTAL;
+    if (overBudget && dropped.size >= MAX_DROPPED_FILES) return;
+    const key = sampleKey(text);
+    const sample = (truncated ? 'partial:' : 'inline:') + key;
+    if (overBudget && (sentInlineSamples.has(sample) || dropped.has(sample))) return;
+    if (text.trim().length < MIN_INLINE_CHARS) {
+      if (truncated) recordDrop(sample);
+      return;
+    }
+    if (overBudget) {
+      recordDrop(sample);
+      return;
+    }
     const hash = hashText(text);
-    if (sentInline.has(hash)) return;
+    if (sentInline.has(hash)) {
+      // 一个完整脚本与更长脚本的截断前缀相同，后者无法再作为独立文件发送。
+      if (truncated && !sentInlineSamples.has(sample)) recordDrop(sample);
+      return;
+    }
     sentInline.add(hash);
-    pendingInline.push({ hash, text, type: (el.type || '').toLowerCase() });
+    sentInlineSamples.add(sample);
+    if (truncated) sentInlineSamples.add('inline:' + key);
+    inlineChars += text.length;
+    const type = (el.type || '').slice(0, MAX_TYPE_CHARS).toLowerCase().slice(0, MAX_TYPE_CHARS);
+    const item = { hash, text, type };
+    if (truncated) item.truncated = true;
+    pendingInline.push(item);
     scheduleFlush();
   }
 
-  function handleScriptElement(el) {
-    if (el.src) addExternal(el.src);
-    else addInline(el);
-  }
-
   function scanDom() {
-    for (const s of document.scripts) handleScriptElement(s);
-    const links = document.querySelectorAll(
-      'link[rel="modulepreload"][href], link[rel="preload"][as="script"][href], link[rel="prefetch"][as="script"][href]',
-    );
-    for (const l of links) addExternal(l.href);
+    for (const s of document.scripts) addInline(s);
   }
 
   function isScriptEntry(e) {
+    if (e.responseStatus < 200 || e.responseStatus >= 300 || !e.responseStatus) return false;
     if (e.initiatorType === 'script') return true;
-    const path = String(e.name).split(/[?#]/)[0];
+    const path = String(e.name).split(/[?#]/, 1)[0];
     return /\.m?js$/i.test(path);
   }
 
@@ -121,8 +161,8 @@
 
   function flush() {
     flushTimer = 0;
-    if (!active) return;
-    while (pendingInline.length || pendingExternal.length) {
+    if (!token) return;
+    while (pendingInline.length || pendingExternal.length || pendingDropped) {
       const inline = [];
       let size = 0;
       while (pendingInline.length && (inline.length === 0 || size + pendingInline[0].text.length <= MAX_BATCH_CHARS)) {
@@ -130,28 +170,40 @@
         size += item.text.length;
         inline.push(item);
       }
-      const external = pendingExternal;
-      pendingExternal = [];
-      send({ type: MSG.SCRIPTS, token, isTop, frameUrl: location.href, inline, external });
+      const external = pendingExternal.splice(0, 128);
+      const message = { type: MSG.SCRIPTS, token, inline, external };
+      if (pendingDropped) {
+        message.droppedFiles = pendingDropped;
+        pendingDropped = 0;
+      }
+      send(message);
     }
   }
 
-  function send(message) {
+  async function send(message) {
+    const current = revision;
     try {
-      return chrome.runtime.sendMessage(message).catch(() => stop());
+      const res = await chrome.runtime.sendMessage(message);
+      if (current === revision && !res?.ok) stop();
     } catch {
       // 扩展被重新加载后，旧页面里的 content script 会失去连接
-      stop();
-      return Promise.resolve(null);
+      if (current === revision) stop();
     }
+  }
+
+  function onScriptLoad(e) {
+    const node = e.target;
+    if (e.isTrusted && node?.nodeName === 'SCRIPT' && node.src) addExternal(node.src);
   }
 
   function start() {
-    active = true;
+    const current = revision;
     if (options.analyzeExternal) {
+      document.addEventListener('load', onScriptLoad, true);
       scanPerformance();
       try {
         perfObserver = new PerformanceObserver((list) => {
+          if (current !== revision) return;
           for (const e of list.getEntries()) if (isScriptEntry(e)) addExternal(e.name);
         });
         perfObserver.observe({ type: 'resource', buffered: true });
@@ -159,18 +211,16 @@
         /* 不支持 PerformanceObserver */
       }
     }
+    if (!options.analyzeInline) return;
     mutationObserver = new MutationObserver((records) => {
       // DOMContentLoaded 之前交给 scanDom 统一处理（避免读到写了一半的内联脚本）
-      if (!domReady) return;
+      if (!domReady || current !== revision) return;
       for (const r of records) {
         for (const node of r.addedNodes) {
           if (node.nodeType !== 1) continue;
-          if (node.nodeName === 'SCRIPT') handleScriptElement(node);
-          else if (node.nodeName === 'LINK') {
-            const rel = (node.rel || '').toLowerCase();
-            if (rel === 'modulepreload' || ((rel === 'preload' || rel === 'prefetch') && node.as === 'script')) addExternal(node.href);
-          } else if (node.getElementsByTagName) {
-            for (const s of node.getElementsByTagName('script')) handleScriptElement(s);
+          if (node.nodeName === 'SCRIPT') addInline(node);
+          else if (node.getElementsByTagName) {
+            for (const s of node.getElementsByTagName('script')) addInline(s);
           }
         }
       }
@@ -180,7 +230,9 @@
   }
 
   function stop() {
-    active = false;
+    revision++;
+    token = null;
+    document.removeEventListener('load', onScriptLoad, true);
     if (perfObserver) perfObserver.disconnect();
     if (mutationObserver) mutationObserver.disconnect();
     perfObserver = null;
@@ -189,54 +241,59 @@
     flushTimer = 0;
     pendingInline = [];
     pendingExternal = [];
+    sentUrls.clear();
+    sentInline.clear();
+    sentInlineSamples.clear();
+    dropped.clear();
+    pendingDropped = 0;
+    inlineChars = 0;
   }
 
   async function init() {
+    stop();
+    if (document.prerendering) return;
+    const current = revision;
     let res = null;
     try {
-      res = await chrome.runtime.sendMessage({ type: MSG.PAGE_INIT, token, isTop, url: location.href });
+      res = await chrome.runtime.sendMessage({ type: MSG.PAGE_INIT });
     } catch {
       return;
     }
-    if (!res || !res.enabled) return; // 不在作用域内：什么都不做，只保留下面的 RESEND 监听
+    if (current !== revision || !res?.enabled || !res.token) return;
+    token = res.token;
     options = { analyzeInline: res.analyzeInline !== false, analyzeExternal: res.analyzeExternal !== false };
     start();
-  }
-
-  function restart() {
-    stop();
-    sentUrls.clear();
-    sentInline.clear();
-    token = newToken();
-    init();
   }
 
   document.addEventListener(
     'DOMContentLoaded',
     () => {
       domReady = true;
-      if (active) scanDom();
+      if (token && options.analyzeInline) scanDom();
     },
     { once: true },
   );
   window.addEventListener(
     'load',
     () => {
-      if (active) {
-        scanDom();
-        scanPerformance();
-      }
+      if (token && options.analyzeInline) scanDom();
+      if (token && options.analyzeExternal) scanPerformance();
     },
     { once: true },
   );
   // 从往返缓存（bfcache）恢复时，页面不会重新执行 content script，但后台已经切换到别的页面了
+  window.addEventListener('pagehide', stop);
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted) restart();
+    if (e.persisted) init();
   });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (msg && msg.type === MSG.RESEND) {
-      restart();
+    if (sender.id !== chrome.runtime.id) return;
+    if (msg?.type === MSG.STOP) {
+      if (!token || token === msg.token) stop();
+      sendResponse({ ok: true });
+    } else if (msg?.type === MSG.RESEND) {
+      init();
       sendResponse({ ok: true });
     }
   });

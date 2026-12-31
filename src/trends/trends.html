@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>JSFerret 摘要趋势</title>
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/reports.css">
+  <link rel="stylesheet" href="trends.css">
+</head>
+<body>
+  <header>
+    <img src="../../icons/icon48.png" width="32" height="32" alt="">
+    <h1>JSFerret 摘要趋势</h1>
+    <a id="btn-sessions" href="../sessions/sessions.html">返回会话管理</a>
+  </header>
+  <main>
+    <section id="source" class="drop-area" aria-labelledby="source-title">
+      <div class="heading">
+        <h2 id="source-title">按时间查看统计变化</h2>
+        <input id="files" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
+        <button id="btn-pick" type="button" class="primary" aria-describedby="hint error">选择 JSON 文件</button>
+        <div id="import-progress" hidden>
+          <progress id="file-progress" aria-label="已完成的文件数"></progress>
+          <button id="btn-cancel-import" type="button" aria-describedby="feedback">取消导入</button>
+        </div>
+        <button id="btn-clear" type="button" disabled>清空</button>
+        <div class="heading" id="exports" role="group" aria-label="导出所选范围" hidden>
+          <button id="btn-html" type="button" aria-describedby="metric-title delta-title export-error" disabled>当前指标 HTML<span class="export-time">（无时间）</span></button>
+          <button id="btn-metric-csv" type="button" aria-describedby="metric-title delta-title export-error" disabled>当前指标 CSV<span class="export-time">（无时间）</span></button>
+          <button id="btn-csv" type="button" aria-describedby="export-error" disabled>全指标 CSV</button>
+          <button id="btn-collection" type="button" aria-describedby="export-error" disabled>下载合集 JSON</button>
+          <button id="btn-markdown" type="button" aria-haspopup="dialog" aria-describedby="metric-counts" disabled>分享指标概览<span class="export-time">Markdown / 表格</span></button>
+          <button id="btn-print" type="button" aria-describedby="print-hint" disabled>打印 / 保存 PDF</button>
+        </div>
+      </div>
+      <div id="export-error" role="alert" aria-atomic="true"></div>
+      <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
+      <p id="hint" class="hint"><span>可混合拖入 JSFerret 的 JSON 文件，满 2 份摘要即可查看趋势。</span><br>完整报告在本地脱敏，每份最多 16 MiB。摘要、合集或无时间序列每份最多 32 KiB。<br>共可导入 30 份摘要，按导出时间排序。含无时间摘要时按导入顺序追加。离开本页时清空。</p>
+      <div class="time-privacy">
+        <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
+        <span id="time-hint">勾选后，页面、打印和 CSV 使用序号，下载 JSON 和转交摘要时使用无时间序列。</span>
+      </div>
+      <p id="feedback" role="status"></p>
+      <p id="error" role="alert"></p>
+    </section>
+    <section id="timeline" aria-labelledby="timeline-title" hidden>
+      <div class="heading">
+        <h2 id="timeline-title"></h2>
+        <label for="metric">查看指标</label>
+        <select id="metric" autocomplete="off" aria-controls="overview warnings trend-chart results"></select>
+        <label id="baseline-control">差值基准
+          <select id="baseline" autocomplete="off" aria-controls="range-note point-detail warnings results">
+            <option value="previous">上一份</option>
+            <option value="first">区间首份</option>
+          </select>
+        </label>
+        <div class="timeline-links">
+          <a id="btn-compare" href="../compare/compare.html" title="在新标签页对比当前区间内的首尾摘要，可改选其他摘要" hidden>对比首尾</a>
+          <a id="btn-redact" href="../redact/redact.html" title="在新标签页按当前顺序整理筛选后的匿名摘要，可合并打印" hidden>整理与打印</a>
+        </div>
+        <button type="button" id="btn-range" aria-expanded="false" aria-controls="range-panel" hidden>范围与筛选</button>
+      </div>
+      <p id="transfer-error" class="extension-only" role="alert"></p>
+      <div id="range-panel" role="group" aria-label="范围与筛选" hidden>
+        <label>起始摘要<select id="range-start" aria-controls="metric-overview overview warnings trend-chart results"></select></label>
+        <label>结束摘要<select id="range-end" aria-controls="metric-overview overview warnings trend-chart results"></select></label>
+        <label>最低置信度
+          <select id="filter-threshold" autocomplete="off" aria-controls="range-note overview results">
+            <option value="">全部</option>
+            <option value="high">高</option>
+            <option value="medium">中</option>
+            <option value="low">低</option>
+          </select>
+        </label>
+        <label>报告完整性
+          <select id="filter-completeness" autocomplete="off" aria-controls="range-note overview results">
+            <option value="">全部</option>
+            <option value="complete">完整</option>
+            <option value="incomplete">不完整</option>
+            <option value="unknown">完整性未知</option>
+          </select>
+        </label>
+        <button type="button" id="btn-range-clear" disabled>显示全部</button>
+      </div>
+      <p id="range-note" role="status"></p>
+      <p id="print-range"></p>
+      <details id="metric-overview" hidden>
+        <summary>指标概览 <span id="metric-counts"></span></summary>
+        <div id="metric-list"></div>
+      </details>
+      <div id="overview" role="status" aria-atomic="true" tabindex="-1"></div>
+      <div id="warnings" role="note" hidden></div>
+      <p id="reference" hidden></p>
+      <div id="trend-inspector" hidden>
+        <div id="trend-plot">
+          <canvas id="trend-chart" role="img" aria-details="results" aria-describedby="reference" width="0" hidden></canvas>
+          <span id="point-guide" aria-hidden="true" hidden><span></span></span>
+        </div>
+        <div id="point-reader">
+          <label for="point-index">逐点查看</label>
+          <select id="point-index" aria-controls="point-detail results" aria-keyshortcuts="ArrowLeft ArrowRight Home End"
+            title="左右方向键逐份查看，Home 和 End 跳到区间首尾" autocomplete="off"></select>
+          <div id="point-detail" role="status" aria-atomic="true"></div>
+          <button type="button" id="btn-png" aria-describedby="metric-title delta-title png-error" disabled
+            title="按当前顺序从 1 开始等距绘制，只保存当前指标">保存无时间图表 PNG</button>
+        </div>
+        <div id="png-error" role="alert" aria-atomic="true"></div>
+      </div>
+      <canvas id="trend-print-chart" role="img" aria-details="results" aria-describedby="reference" width="0" hidden></canvas>
+      <table id="results" aria-labelledby="timeline-title">
+        <thead>
+          <tr>
+            <th id="record-title" scope="col" aria-sort="ascending">导出时间</th>
+            <th scope="col">最低置信度</th>
+            <th scope="col">报告状态</th>
+            <th scope="col" id="metric-title"></th>
+            <th scope="col" id="delta-title">较上一份</th>
+            <th scope="col" class="action">操作</th>
+          </tr>
+        </thead>
+        <tbody id="points"></tbody>
+      </table>
+    </section>
+    <div id="undo-removal" hidden>
+      <span id="removed-summary"></span>
+      <button id="btn-undo" type="button" aria-describedby="removed-summary"
+        aria-keyshortcuts="Control+Z Meta+Z" title="撤销移除（Ctrl+Z 或 ⌘Z）">撤销移除</button>
+    </div>
+  </main>
+  <script type="module" src="trends.js"></script>
+  <script type="module" src="../shared/report-transfer.js"></script>
+</body>
+</html>

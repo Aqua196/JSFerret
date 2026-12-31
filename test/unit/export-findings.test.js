@@ -46,13 +46,17 @@ test('JSON 与 TXT', () => {
   const j = JSON.parse(exportJSON(state, { now }));
   assert.equal(j.tool, 'JSFerret');
   assert.equal(j.counts.api, 3);
-  assert.equal(j.findings.secret[0].note, 'n');
+  assert.equal(j.findings.secret[0].value, '已脱敏');
+  assert.equal(j.findings.secret[0].redacted, true);
+  assert.equal(j.findings.secret[0].note, undefined);
+  assert.equal(j.page.url, 'https://www.target.com');
   assert.equal(j.findings.api[0].confidence, 'high');
   assert.equal(j.files.length, 1);
   const t = exportTXT(state, { now, minConfidence: 'high' });
   assert.match(t, /## 接口 \(2\)/);
   assert.match(t, /## 密钥 \(1\)/);
   assert.doesNotMatch(t, /\/login/);
+  assert.doesNotMatch(t, /LTAIxxx/);
 });
 
 test('搜索过滤（值、标签、来源文件）', () => {

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; worker-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>JSFerret 摘要对比</title>
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/reports.css">
+  <link rel="stylesheet" href="compare.css">
+</head>
+<body>
+  <header>
+    <img src="../../icons/icon48.png" width="32" height="32" alt="">
+    <h1>JSFerret 摘要对比</h1>
+    <a id="btn-sessions" href="../sessions/sessions.html">返回会话管理</a>
+  </header>
+  <main>
+    <section aria-labelledby="source-title">
+      <div class="heading">
+        <h2 id="source-title">统计摘要</h2>
+        <button type="button" id="btn-swap" disabled>交换顺序</button>
+        <button type="button" id="btn-clear" disabled>清空</button>
+        <div class="heading" id="pair-exports">
+          <button type="button" id="btn-csv" disabled>下载全部指标 CSV</button>
+          <button type="button" id="btn-print" class="primary" aria-describedby="print-hint" disabled>打印 / 保存 PDF</button>
+        </div>
+      </div>
+      <div class="time-privacy">
+        <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
+        <span id="time-hint">勾选后，页面、打印和 CSV 省略导出时间，JSON 和转交的摘要使用无时间序列。<span class="extension-only">会话选择器同时隐藏来源。</span>清空或离开后重置。</span>
+      </div>
+      <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
+      <div id="pair" class="drop-area">
+        <input id="file-pair" type="file" accept=".json,application/json" autocomplete="off" multiple hidden>
+        <button id="pick-pair" type="button" aria-describedby="pair-hint error-pair">同时导入</button>
+        <details id="pair-guide" class="hint" open>
+          <summary id="pair-hint">拖入两份报告或摘要，也可导入一个合集或无时间序列</summary>
+          <p>完整报告（每份最多 16 MiB）在本机脱敏，可与摘要混合导入。摘要、合集或无时间序列每个 JSON 最多 32 KiB。单独导入合集或序列时需含 2 至 30 份摘要。</p>
+          <p>按导出时间升序，时间相同或缺失时按文件顺序。A 默认选首份，B 默认选末份。下方可单独改选或导入。<span class="extension-only">选择会话时生成摘要。</span>离开时自动清空。</p>
+        </details>
+      </div>
+      <p id="error-pair" role="alert"></p>
+      <div class="sources">
+        <div class="source drop-area">
+          <div class="heading">
+            <h3>基准 A</h3>
+            <input id="file-a" type="file" accept=".json,application/json" autocomplete="off" hidden>
+            <button id="pick-a" type="button" aria-label="导入 JSON 作为基准 A" aria-describedby="meta-a error-a">导入 JSON</button>
+            <button id="session-a" class="extension-only" type="button" aria-label="从会话选择基准 A" aria-haspopup="dialog" aria-controls="session-picker" aria-describedby="meta-a error-a">从会话选择</button>
+          </div>
+          <select id="collection-a" aria-label="选择基准 A 的摘要" aria-describedby="meta-a" autocomplete="off" hidden></select>
+          <p id="meta-a" role="status"></p>
+          <p id="error-a" role="alert"></p>
+        </div>
+        <div class="source drop-area">
+          <div class="heading">
+            <h3>对比 B</h3>
+            <input id="file-b" type="file" accept=".json,application/json" autocomplete="off" hidden>
+            <button id="pick-b" type="button" aria-label="导入 JSON 作为对比 B" aria-describedby="meta-b error-b">导入 JSON</button>
+            <button id="session-b" class="extension-only" type="button" aria-label="从会话选择对比 B" aria-haspopup="dialog" aria-controls="session-picker" aria-describedby="meta-b error-b">从会话选择</button>
+          </div>
+          <select id="collection-b" aria-label="选择对比 B 的摘要" aria-describedby="meta-b" autocomplete="off" hidden></select>
+          <p id="meta-b" role="status"></p>
+          <p id="error-b" role="alert"></p>
+        </div>
+      </div>
+      <div class="heading" id="save-pair" hidden>
+        <button type="button" id="btn-collection" aria-describedby="collection-hint" disabled></button>
+        <p id="collection-hint" class="hint"></p>
+        <a id="btn-redact" href="../redact/redact.html" title="在新标签页按 A、B 顺序整理两份匿名摘要，可合并打印">整理 A、B</a>
+      </div>
+      <p id="transfer-error" class="extension-only" role="alert"></p>
+      <p id="error" role="alert"></p>
+      <p id="feedback" role="status" class="visually-hidden"></p>
+    </section>
+    <section id="comparison" aria-labelledby="result-title" hidden>
+      <div class="heading">
+        <h2 id="result-title">计数变化</h2>
+        <span class="hint">差值为 B − A</span>
+        <label class="filter">
+          <input id="changes-only" type="checkbox" autocomplete="off" aria-controls="change-summary tables">
+          仅看变化
+        </label>
+        <div class="current-exports">
+          <button id="btn-current-csv" type="button" aria-describedby="change-summary" disabled>下载当前对比 <span>CSV（无时间）</span></button>
+          <button id="btn-html" type="button" aria-describedby="change-summary" disabled>下载当前对比 <span>HTML（无时间）</span></button>
+          <button id="btn-markdown" type="button" aria-haspopup="dialog" aria-describedby="change-summary" disabled>按指标分享 <span>Markdown / 表格</span></button>
+        </div>
+      </div>
+      <p id="change-summary" role="status" aria-atomic="true"></p>
+      <div id="warnings" role="alert" hidden></div>
+      <div id="tables"></div>
+    </section>
+  </main>
+  <dialog id="session-picker" aria-labelledby="picker-title" aria-describedby="picker-hint">
+    <div class="heading">
+      <h2 id="picker-title"></h2>
+      <button id="picker-cancel" type="button" autofocus>取消</button>
+    </div>
+    <p id="picker-hint" class="hint">按设置中的最低置信度生成摘要。选定后仅保留匿名统计。</p>
+    <p id="picker-status" role="status"></p>
+    <div id="picker-list"></div>
+  </dialog>
+  <script type="module" src="compare.js"></script>
+  <script type="module" src="session-picker.js"></script>
+  <script type="module" src="../shared/report-transfer.js"></script>
+</body>
+</html>

@@ -7,14 +7,12 @@
 //     如果不加限制，插件就会替攻击者发出这个请求。
 //
 // 三种请求：
-//   loaded     页面自己已经加载过的脚本（重新拉一次拿内容）：
-//              只要求路径像 .js（防止重拉 JSONP 这类"以脚本形式加载的接口"）
-//   chunk      从代码里推断出的、页面尚未加载的 JS：
-//              路径必须是 .js/.mjs，且与页面或引用它的脚本同站点，或命中白名单
-//   sourcemap  .map 文件：路径必须以 .map 结尾，站点要求同 chunk
-// 另外：公网页面推断出的 URL 不允许指向内网/本机（防止借插件探测内网）。
+//   loaded     浏览器已加载的 .js/.mjs。
+//   chunk      推断出的 .js/.mjs，跨源目标需要白名单授权。
+//   sourcemap  .map 文件，目标作用域要求与 chunk 相同。
+// 所有类型都遵守黑名单及内网字面地址限制。
 
-import { isSameSite, isPrivateHost, safeURL } from './domain.js';
+import { isPrivateHost, safeURL } from './domain.js';
 import { hostMatchesList } from './scope.js';
 
 /** URL 路径是否为 JS 文件。兼容 combo 地址：https://g.alicdn.com/??a.js,b.js */
@@ -36,20 +34,25 @@ export function looksLikeMapUrl(u) {
  *   url          要请求的地址
  *   kind         'loaded' | 'chunk' | 'sourcemap'
  *   pageUrl      所属页面
- *   referrerUrl  引用它的脚本（chunk/sourcemap 时）
+ *   frameUrl     收集到资源的 frame URL
  *   whitelist    白名单模式列表
- * 返回 { ok, reason, credentials }，credentials 为 'include'（与页面同站点）或 'omit'。
+ * 目标与页面及来源 frame 都同源时，credentials 为 'include'。
  */
-export function checkFetch({ url, kind, pageUrl, referrerUrl, whitelist = [] }) {
+export function checkFetch({ url, kind, pageUrl, frameUrl = pageUrl, whitelist = [], blacklist = [] }) {
   const target = safeURL(url);
   if (!target) return { ok: false, reason: '无效 URL' };
   if (target.protocol !== 'http:' && target.protocol !== 'https:') return { ok: false, reason: `不支持的协议 ${target.protocol}` };
   if (target.username || target.password) return { ok: false, reason: 'URL 含账号密码' };
   const page = safeURL(pageUrl);
-  const ref = safeURL(referrerUrl || '');
+  const frame = safeURL(frameUrl);
   const host = target.hostname;
-  const sameSiteAsPage = !!page && isSameSite(host, page.hostname);
-  const credentials = sameSiteAsPage ? 'include' : 'omit';
+  const sameOrigin = target.origin === page?.origin;
+  const credentials = sameOrigin && target.origin === frame?.origin ? 'include' : 'omit';
+  const whitelisted = hostMatchesList(host, whitelist);
+  if (hostMatchesList(host, blacklist)) return { ok: false, reason: '目标在黑名单中' };
+  if (isPrivateHost(host) && (!page || !isPrivateHost(page.hostname) || !frame || !isPrivateHost(frame.hostname)) && !whitelisted) {
+    return { ok: false, reason: '内网地址需要显式授权' };
+  }
 
   if (kind === 'loaded') {
     if (!looksLikeJsUrl(target)) return { ok: false, reason: '路径不是 .js（可能是 JSONP 等接口），按边界规则不重新请求' };
@@ -64,13 +67,8 @@ export function checkFetch({ url, kind, pageUrl, referrerUrl, whitelist = [] }) 
     return { ok: false, reason: `未知请求类型 ${kind}` };
   }
 
-  const sameSiteAsRef = !!ref && isSameSite(host, ref.hostname);
-  const whitelisted = hostMatchesList(host, whitelist);
-  if (!sameSiteAsPage && !sameSiteAsRef && !whitelisted) {
-    return { ok: false, reason: '目标与页面/引用脚本不同站点，且不在白名单' };
+  if ((!sameOrigin || target.origin !== frame?.origin) && !whitelisted) {
+    return { ok: false, reason: '跨源主动拉取需要显式授权' };
   }
-  if (isPrivateHost(host) && page && !isPrivateHost(page.hostname) && !whitelisted) {
-    return { ok: false, reason: '公网页面推断出的内网地址，不请求' };
-  }
-  return { ok: true, reason: sameSiteAsPage ? '同站点' : sameSiteAsRef ? '与引用脚本同站点' : '白名单', credentials };
+  return { ok: true, reason: sameOrigin ? '同源' : '白名单', credentials };
 }

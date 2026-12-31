@@ -1,0 +1,61 @@
+header nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+header nav a {
+  flex: 1;
+  padding: 7px 11px;
+  border-radius: 6px;
+  color: var(--fg-2);
+  text-decoration: none;
+  text-align: center;
+  white-space: nowrap;
+}
+header nav a:hover { color: var(--accent); background: var(--bg-2); }
+header nav a[aria-current] {
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+#try-example {
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+}
+#source.drop-area:has(+ [hidden]) #try-example { margin-top: 4px; }
+#try-example:hover { text-decoration: underline; }
+#example-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+  padding: 10px 16px;
+  color: var(--fg);
+  background: var(--accent-bg);
+  border-radius: 9px;
+}
+#example-tip { flex: 1 1 220px; }
+#example-single { display: none; }
+#save-pair #transfer-note { margin: 0; }
+#timeline:not(:has(.timeline-links a:not([hidden]))) #transfer-note { display: none; }
+@media screen {
+  #example-note:not([hidden]) ~ div :is(#btn-pick, #btn-append, #btn-clear, #hint, #pair,
+    #pair ~ .hint, .source button, #collection-hint, .download, #source:has(#file) #feedback, #next span) { display: none; }
+  #example-note:not([hidden]) ~ div #btn-print { grid-column: 1 / -1; }
+  #example-note:not([hidden]) ~ div #next:has(#btn-trends[hidden]) { display: none; }
+  #example-note:not([hidden]) ~ div #result:has(#btn-trends[hidden]) #example-single { display: inline; }
+}
+@media screen and (max-width: 600px) {
+  header nav { flex-basis: 100%; }
+  header nav a { padding: 7px 3px; }
+}
+@media print {
+  header nav, #example-note { display: none; }
+  #example-note:not([hidden]) ~ div #print-batch article::before { content: "示例数据"; }
+}
