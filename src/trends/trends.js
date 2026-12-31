@@ -201,7 +201,10 @@ function render() {
   const actions = input.disabled ? '打印和对比' : '下载、打印和对比';
   let rangeNote = filtered
     ? `共 ${summaries.length} 份摘要，${actions}仅包含第 ${rangeStart.value} 至 ${rangeEnd.value} 份。` : '';
-  if (filtered && hideTime.checked && !input.disabled) rangeNote += 'CSV 从 1 开始编号。';
+  if (filtered && hideTime.checked) {
+    rangeNote += input.disabled ? '对比从 1 开始编号，打印保留原序号。'
+      : 'CSV、JSON 和对比从 1 开始编号，打印保留原序号。';
+  }
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
   $('timeline').hidden = !summaries.length;
   $('source-title').textContent = hideTime.checked ? '按序号查看统计变化' : '按时间查看统计变化';
@@ -348,7 +351,8 @@ hideTime.addEventListener('change', () => {
   render();
 });
 $('btn-undo').addEventListener('click', undoRemoval);
-page.addEventListener('keydown', (event) => {
+document.addEventListener('keydown', (event) => {
+  if (!page.isConnected) return;
   if (event.key === 'Enter' && event.repeat && event.target.closest('#points button, #btn-undo')) {
     event.preventDefault();
     return;

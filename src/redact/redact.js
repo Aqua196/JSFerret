@@ -9,6 +9,7 @@ import { bindFileInput, bindFilePicker, cancelFilePicker } from '../shared/file-
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { exportTrendsCSV, LOSS_LABELS } from '../shared/report-csv.js';
 import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
+import { createOrganizer } from './organize.js';
 
 const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
@@ -17,10 +18,12 @@ const preview = $('summary');
 const printAll = $('print-all');
 const hideTime = $('hide-time');
 const restore = $('btn-restore');
+const organizer = createOrganizer($('organize'), applyOrganization);
 let worker = null;
 let reader = null;
 let summaries = [];
 let previous = null;
+let beforeEdit = null;
 let resultScope = new AbortController();
 
 function table(title, labels, counts, total = false) {
@@ -100,16 +103,20 @@ function renderPreview(selectedIndex) {
   const singleLabel = summaries.length > 1 ? '下载本份' : '下载摘要';
   $('btn-download').textContent = singleLabel + (hidden ? '无时间 JSON' : ' JSON');
   $('btn-collection').textContent = hidden ? '下载全部无时间 JSON' : '下载合集 JSON';
+  const order = hidden ? '按当前顺序转交。' : '接收页按原导出时间排序。';
+  $('next-order').textContent = (summaries.length > 1 ? order : '') + '离开本页会清空预览。';
   renderSummary();
   renderPrintBatch();
 }
 
-function showResults(results, selectedIndex) {
+function showResults(results, selectedIndex, undo = null) {
   previous = null;
   restore.hidden = true;
   restore.textContent = '';
   summaries = results;
+  showUndo(undo);
   const batch = summaries.length > 1;
+  if (!batch) printAll.checked = false;
   $('preview').hidden = !batch;
   $('btn-trends').hidden = !batch;
   $('btn-pick').textContent = '更换报告';
@@ -126,6 +133,55 @@ function showResults(results, selectedIndex) {
   renderPreview(selectedIndex);
   $('result').hidden = false;
 }
+
+function showUndo(edit) {
+  beforeEdit = edit;
+  $('organized').hidden = !edit;
+  $('organized-status').textContent = edit ? `已整理，保留 ${summaries.length} / ${edit.summaries.length} 份摘要。` : '';
+}
+
+function applyOrganization(indices) {
+  cancelTransfer();
+  const undo = { summaries, index: preview.selectedIndex };
+  const selected = indices.map((index) => summaries[index]);
+  const position = Math.max(0, indices.indexOf(undo.index));
+  showResults(selected, position, undo);
+  $('error').textContent = '';
+  $('feedback').textContent = '';
+  (selected.length > 1 ? preview : $('btn-undo-organize')).focus();
+}
+
+function undoOrganization() {
+  if (!beforeEdit || $('organize').open) return;
+  cancelFilePicker();
+  cancelTransfer();
+  const { summaries, index } = beforeEdit;
+  printAll.checked = false;
+  showResults(summaries, index);
+  $('error').textContent = '';
+  $('feedback').textContent = `已撤销整理，恢复 ${summaries.length} 份摘要。`;
+  preview.focus();
+}
+
+$('btn-organize').addEventListener('click', () => {
+  cancelFilePicker();
+  cancelTransfer();
+  organizer.open(summaries, preview.selectedIndex, hideTime.checked);
+});
+$('btn-undo-organize').addEventListener('click', undoOrganization);
+// WebKit 点击下载后可能将焦点交回 body。
+document.addEventListener('keydown', (event) => {
+  if (!page.isConnected) return;
+  // 应用后若只剩一份，焦点会落到撤销按钮。按住回车时避免连续触发两个动作。
+  if (event.repeat && event.key === 'Enter' && event.target.closest('button, a')) {
+    event.preventDefault();
+    return;
+  }
+  if (!beforeEdit || $('organize').open || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+      !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return;
+  event.preventDefault();
+  undoOrganization();
+});
 
 function stopWorker() {
   reader?.abort();
@@ -145,6 +201,8 @@ export function clear() {
 }
 
 function resetPreview() {
+  organizer.close();
+  showUndo(null);
   cancelFilePicker();
   stopWorker();
   cancelTransfer();
@@ -161,6 +219,7 @@ function resetPreview() {
   $('btn-collection').disabled = true;
   $('btn-collection').textContent = '下载合集 JSON';
   $('btn-trends').hidden = true;
+  $('next-order').textContent = '';
   input.value = '';
   $('append-files').value = '';
   $('btn-append').hidden = true;
@@ -190,8 +249,15 @@ function fail(message) {
   if (previous) {
     restore.textContent = `恢复上次的 ${previous.summaries.length} 份摘要`;
     restore.hidden = false;
-    if (document.activeElement === document.body) restore.focus();
+    focusAfterImport(restore);
   }
+}
+
+// WebKit 可能仍将焦点留在已隐藏的追加按钮上。不要抢走用户移到其他控件的焦点。
+function focusAfterImport(control) {
+  if (document.activeElement !== document.body && document.activeElement !== $('btn-append')) return;
+  control.focus({ preventScroll: true });
+  control.scrollIntoView({ block: 'nearest' });
 }
 
 // 独立 HTML 将同一份 Worker 代码内嵌为数据，浏览器扩展从自己的模块加载。
@@ -209,8 +275,8 @@ function createWorker() {
 function readReports(selected, append = false) {
   // 隐藏文件名，只保留本轮需要的 Blob。校验完数量与单份大小后再读正文。
   const files = selected.length <= MAX_SUMMARIES ? Array.from(selected, (file) => file.slice()) : [];
-  // 恢复仅保留最后一次通过整批校验的匿名摘要和预览位置。清空或离页也销毁这份备份。
-  const fallback = summaries.length ? { summaries, index: preview.selectedIndex } : previous;
+  // 恢复保留最后一批通过校验的匿名统计、预览位置及单步撤销，清空或离页时一并销毁。
+  const fallback = summaries.length ? { summaries, index: preview.selectedIndex, undo: beforeEdit } : previous;
   const results = append ? summaries.slice() : [];
   const start = results.length;
   resetPreview();
@@ -274,7 +340,7 @@ function readReports(selected, append = false) {
     showResults(results, start);
     const note = converted ? `已脱敏 ${converted} 份完整报告。` : '';
     $('feedback').textContent = note + (results.length > 1 ? `共 ${results.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。');
-    if (append && document.activeElement === document.body) preview.focus();
+    if (append) focusAfterImport(preview);
   };
   task.onerror = task.onmessageerror = (event) => {
     event.preventDefault();
@@ -287,9 +353,9 @@ bindFileInput(input, $('btn-pick'), readReports);
 bindFilePicker($('append-files'), $('btn-append'), (files) => readReports(files, true));
 restore.addEventListener('click', () => {
   if (!previous || worker) return;
-  const { summaries, index } = previous;
+  const { summaries, index, undo } = previous;
   $('error').textContent = '';
-  showResults(summaries, index);
+  showResults(summaries, index, undo);
   $('feedback').textContent = `已恢复上次的 ${summaries.length} 份摘要。`;
   (summaries.length > 1 ? preview : $('btn-csv')).focus();
 });

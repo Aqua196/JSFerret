@@ -22,6 +22,7 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
   const cleared = () => page.evaluate(() => document.querySelector('#result').hidden &&
     !document.querySelector('#tables tr') && !document.querySelector('#meta').textContent &&
     !document.querySelector('#print-batch article') && !document.querySelector('#print-all').checked &&
+    !document.querySelector('#organize[open], #organize-list li') && document.querySelector('#organized').hidden &&
     document.querySelector('#btn-download').disabled && document.querySelector('#btn-print').disabled &&
     document.querySelector('#btn-csv').disabled && document.querySelector('#btn-trends').hidden &&
     document.querySelector('#btn-csv').textContent === '下载 CSV' &&
@@ -139,6 +140,20 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await load(full);
     check('报告预览：处理满 30 份仍可下载与替换，隐藏追加入口', await page.isHidden('#btn-append') &&
       await page.isEnabled('#btn-collection') && await page.isEnabled('#btn-pick'));
+    await page.setViewportSize({ width: 320, height: 242 });
+    await page.press('#btn-organize', 'Enter');
+    await page.locator('#organize-list select').last().selectOption('2');
+    check('整理摘要：短窗中可将相同的第 30 份移动到第 2 份，焦点完整可见',
+      await page.locator('#organize-list li:nth-child(2) select:focus').evaluate((field) => {
+        const rect = field.getBoundingClientRect();
+        const list = field.closest('ol').getBoundingClientRect();
+        return field.closest('li').dataset.index === '29' && rect.top >= Math.max(0, list.top) &&
+          rect.bottom <= Math.min(innerHeight, list.bottom);
+      }));
+    await page.press('#organize-apply', 'Enter');
+    check('整理摘要：30 份相同统计在移动后仍独立保留', await page.locator('#summary option').count() === 30 &&
+      await page.isVisible('#btn-undo-organize') && await page.isHidden('#btn-append'));
+    await page.setViewportSize({ width: 980, height: 920 });
     await page.setInputFiles('#file', [file(full), file(saved.text)]);
     await page.waitForSelector('#error:not(:empty)');
     check('报告预览：按合集展开后的总份数检查上限，整批取消',
@@ -198,6 +213,26 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     const rows = await readFile(await csv.path(), 'utf8');
     check('报告预览：批量 CSV 与命令行共用统计口径并按导入顺序保留两份报告',
       csv.suggestedFilename() === 'jsferret-summaries.csv' && rows === exportTrendsCSV(batch) && safe(rows));
+    await page.check('#hide-time');
+    await page.press('#btn-organize', 'Enter');
+    await page.press('#organize-reverse', 'Enter');
+    await page.press('#organize-apply', 'Enter');
+    const reversed = await openTool('compare');
+    try {
+      await reversed.waitForSelector('#comparison');
+      check('整理摘要：倒序并省略时间后原预览跟随位置，对比使用新顺序且不含时间',
+        await transient(reversed) && await reversed.isDisabled('#hide-time') &&
+        await reversed.textContent('[data-metric="counts.api"] .delta') === '-1' &&
+        await page.inputValue('#summary') === '0' && (await page.innerText('#next-order')).includes('按当前顺序') &&
+        !await page.locator('time, [datetime]').count());
+    } finally {
+      await reversed.close();
+    }
+    await page.press('#btn-undo-organize', 'Enter');
+    await page.uncheck('#hide-time');
+    check('整理摘要：撤销后原预览位置和顺序恢复，时间排序规则可见',
+      await page.inputValue('#summary') === '1' && (await page.innerText('#next-order')).includes('按原导出时间') &&
+      await page.isHidden('#organized'));
     const trends = await openTool('trends');
     try {
       await trends.locator('#points tr').nth(1).waitFor();

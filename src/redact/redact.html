@@ -43,17 +43,43 @@
         <button id="btn-collection" type="button" class="primary" hidden>下载合集 JSON</button>
       </div>
       <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
+      <div id="organized" hidden>
+        <span id="organized-status" role="status"></span>
+        <button id="btn-undo-organize" type="button" aria-keyshortcuts="Control+Z Meta+Z" title="撤销整理（Ctrl+Z 或 ⌘Z）">撤销整理</button>
+      </div>
       <div id="preview" hidden>
         <label for="summary">当前预览</label>
         <select id="summary" aria-controls="meta warning tables"></select>
+        <button id="btn-organize" type="button" aria-haspopup="dialog" aria-controls="organize">整理摘要</button>
         <label class="print-all"><input id="print-all" type="checkbox" autocomplete="off">合并打印全部摘要</label>
       </div>
       <p id="meta"></p>
       <p id="warning" hidden></p>
       <div id="tables"></div>
-      <p class="hint" id="next"><span>将匿名摘要送到新标签页</span><a id="btn-compare" href="../compare/compare.html">摘要对比</a><a id="btn-trends" href="../trends/trends.html" hidden>摘要趋势</a><span>离开本页会清空预览。</span></p>
+      <p class="hint" id="next">
+        <span>将匿名摘要送到新标签页</span>
+        <a id="btn-compare" href="../compare/compare.html" aria-describedby="next-order">摘要对比</a>
+        <a id="btn-trends" href="../trends/trends.html" aria-describedby="next-order" hidden>摘要趋势</a>
+        <span id="next-order"></span>
+      </p>
     </section>
     <div id="print-batch"></div>
+    <dialog id="organize" aria-labelledby="organize-title" aria-describedby="organize-help">
+      <h2 id="organize-title">整理摘要</h2>
+      <p id="organize-help" class="hint">勾选要保留的摘要，调整右侧序号。应用后，预览、下载和打印都使用这份清单。</p>
+      <div class="heading organize-actions">
+        <label><input id="organize-all" type="checkbox" aria-controls="organize-list" autofocus>全选</label>
+        <button id="organize-original" type="button">恢复原序</button>
+        <button id="organize-time" type="button">按时间升序</button>
+        <button id="organize-reverse" type="button">倒序</button>
+      </div>
+      <ol id="organize-list" aria-label="保留的摘要与排列顺序"></ol>
+      <div class="heading organize-footer">
+        <span id="organize-status" role="status" aria-atomic="true"></span>
+        <button id="organize-cancel" type="button">取消</button>
+        <button id="organize-apply" type="button" class="primary" disabled>应用</button>
+      </div>
+    </dialog>
   </main>
   <script type="module" src="redact.js"></script>
   <script type="module" src="../shared/report-transfer.js"></script>

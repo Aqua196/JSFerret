@@ -163,6 +163,90 @@ async function choose(page, selector) {
   return picker;
 }
 
+async function checkOrganizer(page, collection) {
+  await page.click('[data-view=redact]');
+  await checkNavigation(page, 'redact');
+  await page.setViewportSize({ width: 320, height: 480 });
+  await drop(page, '#source', second, collection, JSON.stringify(legacy));
+  await page.waitForSelector('#result');
+  await page.selectOption('#summary', '3');
+  await page.check('#print-all');
+  const open = () => page.press('#btn-organize', 'Enter');
+  const rows = page.locator('#organize-list li');
+  const order = () => rows.evaluateAll((items) => items.map((item) => Number(item.dataset.index)));
+  await open();
+  assert.ok(await page.isVisible('#organize-all:focus'));
+  assert.ok(await page.isDisabled('#organize-apply'));
+  await page.press('#organize-time', 'Enter');
+  assert.deepEqual(await order(), [1, 2, 3, 0]);
+  await page.press('#organize-original', 'Enter');
+  assert.deepEqual(await order(), [0, 1, 2, 3]);
+  await page.press('#organize-reverse', 'Enter');
+  assert.deepEqual(await order(), [3, 2, 1, 0]);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#organize', { state: 'hidden' });
+  assert.equal(await rows.count(), 0);
+  assert.equal(await page.inputValue('#summary'), '3');
+  assert.ok(await page.isHidden('#organized'));
+  await open();
+  await rows.first().locator('input').uncheck();
+  assert.ok(await page.locator('#organize-all').evaluate((box) => box.indeterminate));
+  await rows.last().locator('select').selectOption('1');
+  assert.deepEqual(await order(), [0, 3, 1, 2]);
+  assert.ok(await rows.nth(1).locator('select:focus').isVisible());
+  assert.ok(await page.locator('#organize').evaluate((element) => element.scrollWidth <= element.clientWidth));
+  await page.emulateMedia({ media: 'print' });
+  assert.equal(await page.locator('table:visible, dialog:visible').count(), 0);
+  await page.emulateMedia({ media: 'screen' });
+  await page.press('#organize-apply', 'Enter');
+  assert.equal(await page.inputValue('#summary'), '0');
+  assert.equal(await page.locator('#print-batch article').count(), 3);
+  assert.deepEqual(parseSummaryFile(await getCollection(page)).map((item) => [item.version, item.counts.api]),
+    [[0, 1], [1, 0], [1, 1]]);
+  await page.keyboard.press('Control+z');
+  assert.equal(await page.inputValue('#summary'), '3');
+  assert.equal(await page.locator('#summary option').count(), 4);
+  assert.ok(!await page.isChecked('#print-all'));
+
+  await page.check('#hide-time');
+  await open();
+  assert.ok(await page.isHidden('#organize-time'));
+  assert.doesNotMatch(await page.locator('main').ariaSnapshot(), /2026[-/]|UTC|private-report-marker/);
+  assert.equal(await page.locator('time, [datetime]').count(), 0);
+  await page.press('#organize-all', 'Space');
+  assert.ok(await page.isDisabled('#organize-apply'));
+  await rows.nth(2).locator('input').check();
+  await page.focus('#organize-apply');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.ok(await page.isHidden('#preview'));
+  assert.ok(await page.isHidden('#btn-collection'));
+  assert.ok(await page.isVisible('#btn-undo-organize:focus'));
+  assert.equal((await getSequence(page, '#btn-download')).items[0].counts.api, 1);
+  const picker = await choose(page, '#btn-append');
+  await picker.setFiles(input('{}'));
+  await page.waitForSelector('#btn-restore:focus');
+  assert.ok(await page.isHidden('#organized'));
+  assert.ok(await page.locator('#btn-restore').evaluate((button) => button.getBoundingClientRect().bottom <= innerHeight));
+  await page.press('#btn-restore', 'Enter');
+  assert.ok(await page.isVisible('#btn-undo-organize'));
+  await page.press('#btn-undo-organize', 'Enter');
+  assert.ok(await page.isChecked('#hide-time'));
+  assert.equal(await page.inputValue('#summary'), '3');
+  await open();
+  await page.goBack();
+  await checkNavigation(page, 'compare');
+  await page.goForward();
+  await checkNavigation(page, 'redact');
+  assert.equal(await rows.count(), 0);
+  assert.ok(await page.isHidden('#result'));
+  assert.ok(await page.isHidden('#organize'));
+  await page.goBack();
+  await checkNavigation(page, 'compare');
+  await page.setViewportSize({ width: 320, height: 280 });
+}
+
 async function checkPickers(page, collection) {
   for (const [view, button, result, next] of [
     ['redact', '#btn-pick', '#result', 'compare'],
@@ -533,6 +617,7 @@ test('单文件离线工具', async (t) => {
       await page.waitForSelector('#comparison', { state: 'attached' });
       assert.equal(await page.locator('option, #tables tr').count(), 0);
       await checkPickers(page, collection);
+      await checkOrganizer(page, collection);
       await checkExample(page, collection);
       await checkSequence(page, saved);
       const legacyURL = pathToFileURL(output).href + '?view=compare';

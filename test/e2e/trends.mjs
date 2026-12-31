@@ -83,7 +83,7 @@ async function checkHiddenTime(page, importFiles, check, shots) {
   check('隐藏时间：可按数字选择起点，表格、图表和控件采用原序号',
     await ordinals() === '第 2 份,第 3 份,第 4 份' && await noTime() &&
     await page.getByRole('img', { name: /按摘要序号排列，第 2 至 4 份/ }).isVisible() &&
-    (await page.innerText('#range-note')).includes('CSV 从 1 开始编号'));
+    (await page.innerText('#range-note')).includes('CSV、JSON 和对比从 1 开始编号，打印保留原序号'));
   const csv = (await downloadText(page, '#btn-csv')).trim().split('\r\n');
   const metric = (await downloadText(page, '#btn-metric-csv')).trim().split('\r\n');
   check('隐藏时间：两种 CSV 均从区间序号 1 起，保留计数与相邻差值', csv.length === 4 && metric.length === 4 &&
