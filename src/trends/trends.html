@@ -23,8 +23,8 @@
         <button id="btn-pick" type="button" class="primary" aria-describedby="hint">导入摘要</button>
         <button id="btn-clear" type="button" disabled>清空</button>
         <div class="heading" id="exports" role="group" aria-label="导出所选范围" hidden>
-          <button id="btn-html" type="button" aria-describedby="metric-title" disabled>当前指标 HTML<span>（无时间）</span></button>
-          <button id="btn-metric-csv" type="button" aria-describedby="metric-title" disabled>当前指标 CSV<span>（无时间）</span></button>
+          <button id="btn-html" type="button" aria-describedby="metric-title delta-title" disabled>当前指标 HTML<span>（无时间）</span></button>
+          <button id="btn-metric-csv" type="button" aria-describedby="metric-title delta-title" disabled>当前指标 CSV<span>（无时间）</span></button>
           <button id="btn-csv" type="button" disabled>全指标 CSV<span id="csv-time">（含 UTC 时间）</span></button>
           <button id="btn-collection" type="button" disabled>下载合集 JSON</button>
           <button id="btn-markdown" type="button" aria-haspopup="dialog" aria-describedby="metric-counts" disabled>预览 Markdown<span>（指标概览）</span></button>
@@ -44,7 +44,13 @@
       <div class="heading">
         <h2 id="timeline-title"></h2>
         <label for="metric">查看指标</label>
-        <select id="metric" aria-controls="overview warnings trend-chart results"></select>
+        <select id="metric" autocomplete="off" aria-controls="overview warnings trend-chart results"></select>
+        <label id="baseline-control">差值基准
+          <select id="baseline" autocomplete="off" aria-controls="range-note point-detail warnings results">
+            <option value="previous">上一份</option>
+            <option value="first">区间首份</option>
+          </select>
+        </label>
         <a id="btn-compare" href="../compare/compare.html" title="在新标签页对比当前区间内的首尾摘要，可改选其他摘要" hidden>对比首尾</a>
         <button type="button" id="btn-range" aria-expanded="false" aria-controls="range-panel" hidden>范围与筛选</button>
       </div>
@@ -77,9 +83,10 @@
       </details>
       <div id="overview" role="status" aria-atomic="true" tabindex="-1"></div>
       <div id="warnings" role="note" hidden></div>
+      <p id="reference" hidden></p>
       <div id="trend-inspector" hidden>
         <div id="trend-plot">
-          <canvas id="trend-chart" role="img" aria-details="results" width="0" hidden></canvas>
+          <canvas id="trend-chart" role="img" aria-details="results" aria-describedby="reference" width="0" hidden></canvas>
           <span id="point-guide" aria-hidden="true" hidden><span></span></span>
         </div>
         <div id="point-reader">
@@ -89,7 +96,7 @@
           <div id="point-detail" role="status" aria-atomic="true"></div>
         </div>
       </div>
-      <canvas id="trend-print-chart" role="img" aria-details="results" width="0" hidden></canvas>
+      <canvas id="trend-print-chart" role="img" aria-details="results" aria-describedby="reference" width="0" hidden></canvas>
       <table id="results" aria-labelledby="timeline-title">
         <thead>
           <tr>
@@ -97,7 +104,7 @@
             <th scope="col">最低置信度</th>
             <th scope="col">报告状态</th>
             <th scope="col" id="metric-title"></th>
-            <th scope="col">较上一份</th>
+            <th scope="col" id="delta-title">较上一份</th>
             <th scope="col" class="action">操作</th>
           </tr>
         </thead>

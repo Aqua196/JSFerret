@@ -34,7 +34,7 @@ function drawLabels(ctx, points, bottom) {
   }
 }
 
-function draw(canvas, series, peak, { width, height }, scale) {
+function draw(canvas, series, peak, { width, height }, scale, reference) {
   if (!width || !height) return [];
   canvas.width = Math.round(width * scale);
   canvas.height = Math.round(height * scale);
@@ -59,6 +59,17 @@ function draw(canvas, series, peak, { width, height }, scale) {
     ctx.moveTo(left, y(tick));
     ctx.lineTo(right, y(tick));
     ctx.stroke();
+  }
+
+  if (reference !== null) {
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = style.color;
+    ctx.beginPath();
+    ctx.moveTo(left, y(reference));
+    ctx.lineTo(right, y(reference));
+    ctx.stroke();
+    ctx.restore();
   }
 
   const start = series[0].position;
@@ -121,6 +132,7 @@ export function createTrendChart(timeline) {
   let series = [];
   let points = [];
   let peak = 0;
+  let reference = null;
   // 每份摘要的计数对象独立。混入无时间序列时只会替换外层对象，仍可认出原来的选点。
   let selectedCounts = null;
   let choiceRevision = 0;
@@ -157,7 +169,7 @@ export function createTrendChart(timeline) {
     const delta = row.querySelector('.delta').textContent;
     detail.replaceChildren(
       h('strong', {}, $('metric-title').textContent + ' ' + (value === '—' ? '未知' : value)),
-      h('span', {}, index ? '较上一份 ' + (delta === '—' ? '未知' : delta) : '区间首份'),
+      h('span', {}, index ? $('delta-title').textContent + ' ' + (delta === '—' ? '未知' : delta) : '区间首份'),
     );
     if (time) detail.append(h('span', { class: 'point-time' }, time.textContent));
   }
@@ -194,7 +206,7 @@ export function createTrendChart(timeline) {
 
   function redraw() {
     if (!series.length) return;
-    points = draw(canvas, series, peak, canvas.getBoundingClientRect(), devicePixelRatio);
+    points = draw(canvas, series, peak, canvas.getBoundingClientRect(), devicePixelRatio, reference);
     markPoint();
   }
   new ResizeObserver(redraw).observe(canvas);
@@ -213,6 +225,9 @@ export function createTrendChart(timeline) {
     if (retained < 0) selectedCounts = null;
     chooser.replaceChildren();
     detail.replaceChildren();
+    reference = $('baseline').value === 'first' && trend.points.length >= 2 ? trend.points[0].value : null;
+    $('reference').hidden = reference === null;
+    $('reference').textContent = reference === null ? '' : '首份基准 ' + reference;
     points = [];
     markPoint();
     if (trend.points.length < 2 || !trend.knownCount) {
@@ -248,7 +263,7 @@ export function createTrendChart(timeline) {
     if (byOrdinal && !canvas.clientWidth) canvas.width = 0;
     redraw();
     // 首次打印时浏览器可能尚未触发重排。按 A4 留边后的宽度预绘，独立于屏幕宽度、主题与缩放。
-    if (!paper.hidden) draw(paper, series, peak, { width: 700, height: peak ? 150 : 46 }, 3);
+    if (!paper.hidden) draw(paper, series, peak, { width: 700, height: peak ? 150 : 46 }, 3, reference);
   }
 
   return { render, rememberPoint };

@@ -62,8 +62,23 @@ async function checkFilters(page, check, shots) {
     await page.isHidden('#range-note') && await page.isVisible('#print-range') &&
     /共 8 份摘要.*第 2 至 8 份.*最低置信度为低、完整.*4 份.*表中相邻两份/.test(await page.innerText('#print-range')));
   await page.emulateMedia({ media: null });
+  await page.selectOption('#point-index', '7');
+  await page.selectOption('#baseline', 'first');
+  check('首份基准：使用筛选后首份并保留选点和原始编号',
+    await page.textContent('#reference') === '首份基准 75' && await page.inputValue('#point-index') === '7' &&
+    (await rows.locator('.delta').allTextContents()).join() === '—,-16,+7,+19' &&
+    (await page.innerText('#point-detail')).includes('较首份 +7'));
+  await page.emulateMedia({ media: 'print' });
+  check('首份基准：打印显示区间基准值和相应差值，隐藏选项',
+    await page.isVisible('#reference') && await page.isHidden('#baseline') && await page.innerText('#delta-title') === '较首份' &&
+    (await page.innerText('#print-range')).includes('表中首份摘要为基准'));
+  await page.emulateMedia({ media: null });
   await page.selectOption('#range-start', '1');
   await page.check('#hide-time');
+  check('首份基准：更换起点后重算各行，隐藏时间时沿用新基准',
+    await page.textContent('#reference') === '首份基准 20' &&
+    (await rows.locator('.delta').allTextContents()).join() === '—,+55,+39,+62,+74');
+  await page.selectOption('#baseline', 'previous');
   await page.selectOption('#point-index', '5');
   await page.press('#point-index', 'ArrowLeft');
   check('摘要筛选：键盘查看跨过筛掉的项，保留原序号，隐藏时间',
@@ -449,6 +464,11 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await overview()).join() === '0,—,0,0,3 份,1 份' && (await deltas()).join() === '—,—,0,0' &&
       !(await page.innerText('#warnings')).includes('最低置信度不同') &&
       await page.getByRole('img', { name: /丢弃文件.*3 个已知值.*最高 0/ }).isVisible());
+    await page.selectOption('#baseline', 'first');
+    check('首份基准：首份指标未知时省略参考线，所有差值均为未知',
+      await page.isHidden('#reference') && !await page.textContent('#reference') &&
+      (await page.innerText('#warnings')).includes('首份缺少此指标') && (await deltas()).join() === '—,—,—,—');
+    await page.selectOption('#baseline', 'previous');
     check('摘要趋势：概览跟随选区重算，起点缺失时保留已知值和未知差值',
       (await expandMetrics.innerText()).includes('4 项变化 · 3 项有缺失') && await dropped.count() === 0 &&
       await metrics.getByRole('button', { name: /截断文件.*最大 1.*首尾差未知/ }).isVisible());

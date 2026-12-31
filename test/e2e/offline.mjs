@@ -796,6 +796,17 @@ test('单文件离线工具', async (t) => {
       await page.click('#metric-list [value="files.total"]');
       assert.equal(await page.inputValue('#metric'), 'files.total');
       await page.selectOption('#metric', 'counts.total');
+      await page.selectOption('#baseline', 'first');
+      assert.equal(await page.textContent('#reference'), '首份基准 0');
+      assert.deepEqual(await page.locator('#points .delta').allTextContents(), ['—', '+1', '0']);
+      assert.match(await page.innerText('#point-detail'), /较首份 0/);
+      const firstBased = await downloadCsv(page, 'trend-metric', '#btn-metric-csv');
+      assert.equal(firstBased[0], '区间序号,最低置信度,报告状态,发现总数,较首份');
+      assert.deepEqual(firstBased.slice(1).map((row) => row.split(',').at(-1)), ['', '1', '0']);
+      const firstHtml = await downloadHtml(page, 'trend-metric');
+      assert.match(firstHtml.source, /较首份<\/span>0/);
+      assert.doesNotMatch(firstHtml.source, /较上一份/);
+      await page.selectOption('#baseline', 'previous');
       await page.click('#btn-range');
       await page.selectOption('#range-start', '2');
       assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0']);

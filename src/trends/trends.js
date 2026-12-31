@@ -8,7 +8,7 @@ import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { exportTrendMetricCSV, exportTrendsCSV } from '../shared/report-csv.js';
 import { exportTrendMetricHTML } from '../shared/report-html.js';
 import { overviewPreview } from '../shared/report-markdown.js';
-import { LOSS_LABELS, reportStatus, signedChange, trendMetricLabel } from '../shared/report-metrics.js';
+import { LOSS_LABELS, reportStatus, signedChange, trendDeltaLabel, trendMetricLabel } from '../shared/report-metrics.js';
 import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { createTrendChart } from './chart.js';
@@ -18,6 +18,7 @@ const $ = (id) => page.querySelector('#' + id);
 const input = $('files');
 const hideTime = $('hide-time');
 const metric = $('metric');
+const baseline = $('baseline');
 const metricOverview = $('metric-overview');
 const metricList = $('metric-list');
 const pick = $('btn-pick');
@@ -124,7 +125,7 @@ function row({ summary, value, delta }, index, peak) {
       value !== null && h('meter', { min: 0, max: peak || 1, value, 'aria-hidden': 'true' }),
       h('span', { class: 'value' }, value ?? '—'),
     )),
-    h('td', { class: 'delta' }, signedChange(delta)),
+    h('td', { class: 'delta', 'data-label': $('delta-title').textContent }, signedChange(delta)),
     h('td', { class: 'action' }, h('button', {
       type: 'button', 'aria-label': `移除${ordinal}摘要` + (time ? '，' + time : ''),
       onclick(event) {
@@ -197,6 +198,7 @@ function controls(selected = selectedSummaries()) {
   $('btn-undo').disabled = !!pending || !removed;
   const disabled = !!pending || selected.length < 2;
   $('btn-compare').hidden = disabled;
+  $('baseline-control').hidden = selected.length < 2;
   $('exports').hidden = selected.length < 2;
   $('btn-csv').disabled = disabled;
   $('btn-html').disabled = disabled;
@@ -230,8 +232,15 @@ function renderRange(count) {
   if (filters.length) {
     const scope = restricted ? bounds : `全部 ${summaries.length} 份`;
     rangeNote = `${scope}中，符合“${filters.join('、')}”的有 ${count} 份。`;
-    printNote = (restricted ? total + '，' : '') + rangeNote + '“较上一份”按表中相邻两份计算。';
-    rangeNote += count >= 2 ? `${actions}只包含筛选结果，差值按显示顺序计算。` : '请调整筛选条件，至少需要 2 份才能查看趋势。';
+    printNote = (restricted ? total + '，' : '') + rangeNote;
+    rangeNote += count >= 2 ? `${actions}只包含筛选结果。` : '请调整筛选条件，至少需要 2 份才能查看趋势。';
+  }
+  if (count >= 2 && baseline.value === 'first') {
+    if (filtered) rangeNote += '差值以当前结果的首份为基准。';
+    printNote += '差值以表中首份摘要为基准。';
+  } else if (count >= 2 && filters.length) {
+    rangeNote += '差值按显示顺序计算。';
+    printNote += '“较上一份”按表中相邻两份计算。';
   }
   if (filtered && count >= 2 && hideTime.checked) {
     rangeNote += input.disabled ? '对比从 1 开始编号，打印保留原序号。'
@@ -263,13 +272,17 @@ function renderMetric(selected) {
   }
   const label = metric.selectedOptions[0].textContent;
   $('metric-title').textContent = label;
-  const trend = summaryTrend(selected, metric.value);
+  $('delta-title').textContent = trendDeltaLabel(baseline.value);
+  const trend = summaryTrend(selected, metric.value, { baseline: baseline.value });
   $('overview').replaceChildren(...overview(trend, label));
   const warnings = [];
   if (trend.thresholdMismatch) warnings.push('最低置信度不同，发现数量的变化可能来自筛选条件。');
   if (trend.incompleteCount) warnings.push(`有 ${trend.incompleteCount} 份摘要的结果不完整。`);
   if (trend.unknownCompletenessCount) warnings.push(`有 ${trend.unknownCompletenessCount} 份旧版摘要的完整性未知。`);
   if (trend.missingCount) warnings.push('旧版摘要缺少此指标。最小值和最大值只统计已知计数，缺失计数及相关差值用「—」表示。');
+  if (baseline.value === 'first' && selected.length >= 2 && trend.points[0].value === null) {
+    warnings.push('区间首份缺少此指标，所有“较首份”差值均未知。');
+  }
   $('warnings').hidden = !warnings.length;
   $('warnings').textContent = warnings.join(' ');
   // 统一数字栏宽度，避免不同位数挤压条形图、改变计数比例。
@@ -291,6 +304,7 @@ export function clear() {
   input.value = '';
   hideTime.checked = false;
   metric.selectedIndex = 0;
+  baseline.value = 'previous';
   $('error').textContent = '';
   $('feedback').textContent = '';
   resetRange();
@@ -382,7 +396,10 @@ function applyImport(result) {
   }
   const added = result.summaries.length - summaries.length;
   const filtered = rangeRestricted();
-  if (!summaries.length) metric.selectedIndex = 0;
+  if (!summaries.length) {
+    metric.selectedIndex = 0;
+    baseline.value = 'previous';
+  }
   removed = null;
   summaries = result.summaries;
   $('error').textContent = '';
@@ -408,6 +425,11 @@ document.addEventListener('keydown', (event) => {
   undoRemoval();
 });
 metric.addEventListener('change', () => renderMetric(selectedSummaries()));
+baseline.addEventListener('change', () => {
+  const selected = selectedSummaries();
+  renderRange(selected.length);
+  renderMetric(selected);
+});
 metricList.addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
@@ -459,10 +481,12 @@ $('btn-csv').addEventListener('click', () => {
   download('jsferret-trends.csv', 'text/csv', (selected) => exportTrendsCSV(selected, { hideTime: hideTime.checked }));
 });
 $('btn-metric-csv').addEventListener('click', () => {
-  download('jsferret-trend-metric.csv', 'text/csv', (selected) => exportTrendMetricCSV(selected, metric.value));
+  download('jsferret-trend-metric.csv', 'text/csv', (selected) =>
+    exportTrendMetricCSV(selected, metric.value, { baseline: baseline.value }));
 });
 $('btn-html').addEventListener('click', () => {
-  download('jsferret-trend-metric.html', 'text/html', (selected) => exportTrendMetricHTML(selected, metric.value));
+  download('jsferret-trend-metric.html', 'text/html', (selected) =>
+    exportTrendMetricHTML(selected, metric.value, { baseline: baseline.value }));
 });
 $('btn-print').addEventListener('click', () => {
   if (!$('btn-print').disabled) window.print();
