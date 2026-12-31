@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { exportSummary } from '../../src/core/export.js';
 import { MAX_SUMMARIES, parseSummary } from '../../src/core/summary.js';
 import {
-  exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown,
+  comparisonPreview, exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown,
+  markdownText, overviewPreview, selectPreviewRows, summaryPreview,
 } from '../../src/shared/report-markdown.js';
 import { REPORT_METRICS } from '../../src/shared/report-metrics.js';
 
@@ -45,6 +46,29 @@ test('单份 Markdown 全部 21 项按固定顺序输出，未知计数与零分
   assert.match(result, /丢弃文件 \| —/);
   assert.match(result, /发现总数 \| 0/);
   assert.equal(result, exportSummaryMarkdown({ ...old, exportedAt: null }));
+});
+
+test('分享选择限制在原预览内，保留阈值和状态，缺失说明只依据所选指标', () => {
+  const summary = summaryPreview(old);
+  const comparison = comparisonPreview(old, peak, { changesOnly: true });
+  const overview = overviewPreview([first, peak, old, first]);
+  for (const report of [summary, comparison, overview]) {
+    const original = markdownText(report);
+    assert.equal(selectPreviewRows(report, () => false), null);
+    const one = selectPreviewRows(report, ([heading]) => heading === '发现总数');
+    const text = markdownText(one);
+    checkTable(text, report.headings.length, 1);
+    assert.match(text, /仅列出所选的 1 项指标/);
+    assert.match(text, /最低置信度.*低/);
+    assert.match(text, /完整性未知 · 旧版/);
+    assert.doesNotMatch(text, /丢弃文件|文件总数|「—」|仅统计已知/);
+    const loss = selectPreviewRows(report, ([heading]) => heading === '丢弃文件');
+    assert.match(markdownText(loss), /丢弃文件/);
+    assert.match(markdownText(loss), report === overview ? /仅统计已知/ : /「—」/);
+    assert.equal(markdownText(selectPreviewRows(report, () => true)), original);
+  }
+  assert.equal(selectPreviewRows(comparison, ([heading]) => heading === '文件总数'), null);
+  assert.match(markdownText(selectPreviewRows(comparison, (_, i) => !i)), /最低置信度不同/);
 });
 
 test('对比 Markdown 保留有符号差值和缺失，过滤后没有相同计数', () => {

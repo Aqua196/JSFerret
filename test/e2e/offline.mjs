@@ -223,6 +223,50 @@ async function downloadHtml(page, name) {
   return { download, source };
 }
 
+async function checkMetricSelection(page, dialog, table, original) {
+  const chooseMetrics = dialog.getByRole('button', { name: '选择指标' });
+  const preview = dialog.locator('textarea');
+  const all = dialog.getByRole('checkbox', { name: '全选', exact: true });
+  const checks = dialog.locator('#markdown-metrics input');
+  const apply = dialog.getByRole('button', { name: '应用' });
+  await chooseMetrics.press('Enter');
+  assert.equal(await checks.count(), table.length - 2);
+  assert.ok(await all.evaluate((input) => input.checked && document.activeElement === input));
+  await all.press('Space');
+  assert.ok(await apply.isDisabled());
+  await checks.first().press('Space');
+  assert.ok(await all.evaluate((input) => input.indeterminate));
+  await page.emulateMedia({ media: 'print' });
+  assert.ok(await page.isHidden('body'));
+  await page.emulateMedia({ media: null });
+  await page.waitForSelector('#markdown-metrics input:focus');
+  await page.keyboard.press('Escape');
+  await preview.waitFor({ state: 'visible' });
+  assert.equal(await preview.inputValue(), original);
+  assert.ok(await chooseMetrics.evaluate((button) => document.activeElement === button));
+  await chooseMetrics.press('Enter');
+  assert.ok(await all.isChecked());
+  await all.press('Space');
+  await checks.first().press('Space');
+  await apply.press('Enter');
+  const selected = await preview.inputValue();
+  assert.match(selected, /仅列出所选的 1 项指标/);
+  assert.deepEqual(selected.split('\n').filter((line) => line.startsWith('|')), table.slice(0, 3));
+  await page.emulateMedia({ media: 'print' });
+  assert.equal(await dialog.locator('tbody tr:visible').count(), 1);
+  assert.ok(await page.isHidden('main'));
+  await page.emulateMedia({ media: null });
+  await dialog.getByRole('button', { name: '复制 Markdown' }).press('Enter');
+  assert.deepEqual(await page.evaluate(() => window.copied.splice(0)), [selected]);
+  const file = await downloadFile(page, () => dialog.getByRole('button', { name: '下载 .md' }).press('Enter'));
+  assert.equal(await readFile(await file.path(), 'utf8'), selected);
+  await chooseMetrics.press('Enter');
+  assert.ok(await all.evaluate((input) => input.indeterminate));
+  await all.press('Space');
+  await apply.press('Enter');
+  assert.equal(await preview.inputValue(), original);
+}
+
 async function checkMarkdown(page, name, expected) {
   // 只用受控的剪贴板替身，预览和下载都不能写入剪贴板。
   await page.evaluate(() => {
@@ -253,7 +297,7 @@ async function checkMarkdown(page, name, expected) {
   assert.ok(await article.isVisible());
   assert.equal(await article.locator('tbody tr:visible').count(), rows.length);
   await page.emulateMedia({ media: null });
-  await dialog.getByRole('button', { name: '查看排版' }).press('Enter');
+  await checkMetricSelection(page, dialog, table, expected);
   assert.ok(await preview.isHidden());
   const save = dialog.getByRole('button', { name: '下载 .md' });
   const download = await downloadFile(page, () => save.press('Enter'));

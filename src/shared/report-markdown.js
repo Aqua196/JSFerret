@@ -6,6 +6,7 @@ import { REPORT_METRICS, reportStatus, signedChange, trendMetricLabel } from './
 const metricIds = REPORT_METRICS.map(({ group, key }) => group + '.' + key);
 const mismatch = '最低置信度不同，筛选范围可能影响计数。';
 const unknown = '「—」表示计数或差值未知。';
+const knownRange = '最小值和最大值仅统计已知计数。';
 
 // 所有列仅来自固定标题或经校验的数值。首列左对齐，后面的数值列右对齐。
 function table(headings, rows) {
@@ -18,12 +19,28 @@ function describe(item) {
   return '最低置信度为' + CONFIDENCE_TEXT[item.minConfidence] + ' · ' + reportStatus(item);
 }
 
+// 从已校验的当前视图中挑选行。复用原有顺序，避免不同筛选条件下补回未显示的指标。
+export function selectPreviewRows(report, include) {
+  const rows = report.rows.filter(include);
+  if (!rows.length) return null;
+  if (rows.length === report.rows.length) return report;
+  return { ...report, rows, notes: [...report.notes, `仅列出所选的 ${rows.length} 项指标。`] };
+}
+
+// 缺失值说明也只依据本次要分享的行。概览最后一列统计中间可能缺失的份数。
+export function previewNotes({ notes, rows, overview }) {
+  const result = [...notes];
+  if (overview && rows.some((row) => row.at(-1) > 0)) result.push(knownRange);
+  if (rows.some((row) => row.includes(null) || row.includes('—'))) result.push(unknown);
+  return result;
+}
+
 // 页面与下载共用同一份显示数据。Markdown 源文只从固定格式生成，预览不需要解析外部标记。
 export function markdownText(report) {
   if (!report) return null;
-  const { title, details, notes, headings, rows } = report;
+  const { title, details, headings, rows } = report;
   const metadata = details.length === 1 ? details[0] : details.map((line) => '- ' + line).join('\n');
-  const lines = ['## ' + title, metadata, ...notes];
+  const lines = ['## ' + title, metadata, ...previewNotes(report)];
   if (rows.length) lines.push(table(headings, rows));
   return lines.join('\n\n') + '\n';
 }
@@ -36,7 +53,7 @@ export function summaryPreview(summary) {
   return {
     title: 'JSFerret 匿名统计摘要',
     details: [describe(item)],
-    notes: item.truncatedFiles === null ? [unknown] : [],
+    notes: [],
     headings: ['指标', '数量'],
     rows: REPORT_METRICS.map(({ heading, group, key }) => [heading, values[group][key]]),
   };
@@ -49,7 +66,6 @@ export function comparisonPreview(a, b, { changesOnly = false } = {}) {
   const diff = compareSummaries(left, right);
   const notes = [];
   if (diff.thresholdMismatch) notes.push(mismatch);
-  if (diff.losses.truncatedFiles.delta === null) notes.push(unknown);
   const rows = [];
   for (const { heading, group, key } of REPORT_METRICS) {
     const item = diff[group][key];
@@ -83,12 +99,12 @@ export function overviewPreview(summaries) {
   const rows = trendOverview(items, metricIds);
   if (rows.length) {
     notes.push('列出区间内有波动或缺失的指标，包括首尾持平的波动。');
-    if (rows.some((row) => row.missingCount)) notes.push('最小值和最大值仅统计已知计数。' + unknown);
   } else {
     notes.push('区间内的 ' + metricIds.length + ' 项指标均保持不变。');
   }
   return {
     title: 'JSFerret 指标概览 · ' + items.length + ' 份摘要',
+    overview: true,
     details: [
       '最低置信度 · ' + distribution(thresholds),
       '报告状态 · ' + distribution(items.map(reportStatus)),

@@ -1,12 +1,26 @@
 import { downloadText, h } from './dom.js';
-import { markdownText } from './report-markdown.js';
+import { markdownText, previewNotes, selectPreviewRows } from './report-markdown.js';
+
+const privacyNote = '仅含匿名统计，已省略导出时间。';
+
+// 打印会隐藏操作区。部分浏览器切回屏幕时将焦点留在 body 上。
+function retainPrintFocus(dialog) {
+  let lastFocused;
+  const media = matchMedia('print');
+  dialog.addEventListener('focusin', (event) => { lastFocused = event.target; });
+  function restore() {
+    if (!media.matches && dialog.open && document.activeElement === document.body) lastFocused?.focus();
+  }
+  media.addEventListener('change', restore);
+  dialog.addEventListener('close', () => media.removeEventListener('change', restore), { once: true });
+}
 
 function renderPreview(report) {
   const article = h('article', { id: 'markdown-content', tabindex: 0, autofocus: true, 'aria-label': '分享预览' });
   if (!report) return article;
-  const { title, details, notes, headings, rows } = report;
+  const { title, details, headings, rows } = report;
   article.append(h('h3', {}, title), ...details.map((line) => h('p', {}, line)),
-    ...notes.map((note) => h('p', { class: 'hint' }, note)));
+    ...previewNotes(report).map((note) => h('p', { class: 'hint' }, note)));
   if (!rows.length) return article;
   const wide = rows.some((row) => row.slice(1).some((value) => String(value).length > 7));
   const tableClass = wide ? 'wide' : headings.length > 2 && 'multiple';
@@ -17,6 +31,40 @@ function renderPreview(report) {
   article.append(h('table', { 'aria-label': title, class: tableClass },
     h('thead', {}, header), h('tbody', {}, body)));
   return article;
+}
+
+function chooseMetrics(report, current, finish) {
+  const included = new Set(current.rows);
+  const all = h('input', { type: 'checkbox', 'aria-controls': 'markdown-metrics' });
+  const checks = report.rows.map((row) => h('input', { type: 'checkbox', checked: included.has(row) }));
+  const list = h('div', { id: 'markdown-metrics', role: 'group', 'aria-label': '可分享的指标' },
+    checks.map((check, index) => h('label', {}, check, report.rows[index][0])));
+  const status = h('span', { role: 'status', 'aria-atomic': 'true' });
+  const apply = h('button', { type: 'button', class: 'primary' }, '应用');
+  const cancel = h('button', { type: 'button', onclick: () => finish() }, '取消');
+  const picker = h('div', { id: 'markdown-pick' },
+    h('div', { class: 'heading' }, h('label', {}, all, '全选'), status), list,
+    h('div', { class: 'heading' }, cancel, apply));
+
+  function update() {
+    const count = checks.filter((check) => check.checked).length;
+    all.checked = count === checks.length;
+    all.indeterminate = count > 0 && !all.checked;
+    apply.disabled = !count;
+    status.textContent = count ? `已选 ${count} / ${checks.length} 项` : '请至少选择一项';
+  }
+
+  all.addEventListener('change', () => {
+    for (const check of checks) check.checked = all.checked;
+    update();
+  });
+  list.addEventListener('change', update);
+  apply.addEventListener('click', () => {
+    const view = selectPreviewRows(report, (_, index) => checks[index].checked);
+    if (view) finish(view);
+  });
+  update();
+  return picker;
 }
 
 /** 每次打开都从当前选择生成一份快照。关闭后丢弃正文和复制状态。 */
@@ -37,38 +85,76 @@ export function bindMarkdown(button, { title, filename, render }) {
   button.addEventListener('click', () => {
     if (button.disabled || active) return;
     const report = render();
-    const text = markdownText(report);
-    const article = renderPreview(report);
+    let current = report;
+    let text = markdownText(current);
+    let article = renderPreview(current);
+    let sourceVisible = false;
     const preview = h('textarea', {
       readonly: true, hidden: true, autocomplete: 'off', spellcheck: 'false',
       'aria-label': 'Markdown 源文', value: text || '',
     });
     const status = h('p', { id: 'markdown-note', role: 'status', 'aria-atomic': 'true' },
-      text ? '仅含匿名统计，已省略导出时间。' : '生成失败，请重新导入摘要。');
+      text ? privacyNote : '生成失败，请重新导入摘要。');
     const copy = h('button', { type: 'button', class: 'primary', disabled: !text }, '复制 Markdown');
     const save = h('button', { type: 'button', disabled: !text }, '下载 .md');
     const toggle = h('button', { type: 'button', disabled: !text }, '查看原文');
+    const choose = h('button', { type: 'button', hidden: !report || report.rows.length < 2 }, '选择指标');
     const heading = h('div', { class: 'heading' },
       h('h2', { id: 'markdown-title' }, title + ' · Markdown'),
-      h('button', { type: 'button', onclick: close }, '关闭'));
+      choose, h('button', { type: 'button', onclick: close }, '关闭'));
+    const actions = h('div', { class: 'heading markdown-actions' }, toggle, save, copy);
     const dialog = h('dialog', {
       id: 'markdown-preview', 'aria-labelledby': 'markdown-title', 'aria-describedby': 'markdown-note',
-    }, heading, article, preview, status, h('div', { class: 'heading markdown-actions' }, toggle, save, copy));
+    }, heading, article, preview, status, actions);
 
     function showSource(source) {
+      sourceVisible = source;
       article.hidden = source;
       preview.hidden = !source;
       toggle.textContent = source ? '查看排版' : '查看原文';
       (source ? preview : article).focus();
     }
 
-    toggle.addEventListener('click', () => showSource(preview.hidden));
+    function finishSelection(result) {
+      dialog.querySelector('#markdown-pick').remove();
+      actions.hidden = false;
+      choose.hidden = false;
+      status.textContent = privacyNote;
+      if (result) {
+        current = result;
+        text = markdownText(current);
+        preview.value = text;
+        preview.setSelectionRange(0, 0);
+        preview.scrollTop = 0;
+        const next = renderPreview(current);
+        article.replaceWith(next);
+        article = next;
+        showSource(false);
+        return;
+      }
+      article.hidden = sourceVisible;
+      preview.hidden = !sourceVisible;
+      choose.focus();
+    }
+
+    choose.addEventListener('click', () => {
+      const picker = chooseMetrics(report, current, finishSelection);
+      article.hidden = true;
+      preview.hidden = true;
+      choose.hidden = true;
+      actions.hidden = true;
+      status.textContent = '只分享勾选的指标，保留报告状态和最低置信度。';
+      status.before(picker);
+      picker.querySelector('input').focus();
+    });
+    toggle.addEventListener('click', () => showSource(!sourceVisible));
     copy.addEventListener('click', async () => {
       if (copy.hasAttribute('aria-disabled')) return;
       copy.setAttribute('aria-disabled', 'true');
+      choose.disabled = true;
       status.textContent = '正在复制…';
       try {
-        await navigator.clipboard.writeText(preview.value);
+        await navigator.clipboard.writeText(text);
         if (dialog.open) status.textContent = '已复制 Markdown。';
       } catch {
         if (!dialog.open) return;
@@ -77,11 +163,12 @@ export function bindMarkdown(button, { title, filename, render }) {
         status.textContent = '已选中全文，请按 Ctrl+C 或 ⌘C 复制。';
       } finally {
         copy.removeAttribute('aria-disabled');
+        choose.disabled = false;
       }
     });
     save.addEventListener('click', () => {
       try {
-        downloadText(filename, preview.value, 'text/markdown');
+        downloadText(filename, text, 'text/markdown');
         status.textContent = '已开始下载 ' + filename + '。';
       } catch {
         status.textContent = '下载失败，可复制后在本地保存。';
@@ -89,7 +176,8 @@ export function bindMarkdown(button, { title, filename, render }) {
     });
     dialog.addEventListener('cancel', (event) => {
       event.preventDefault();
-      close();
+      if (dialog.querySelector('#markdown-pick')) finishSelection();
+      else close();
     });
     // 阻止预览中的撤销快捷键改变背后的摘要选择。
     dialog.addEventListener('keydown', (event) => {
@@ -98,6 +186,7 @@ export function bindMarkdown(button, { title, filename, render }) {
     active = dialog;
     document.body.append(dialog);
     preview.setSelectionRange(0, 0);
+    retainPrintFocus(dialog);
     dialog.showModal();
   });
   return close;
