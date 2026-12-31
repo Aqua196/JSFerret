@@ -1,4 +1,6 @@
-import { compareSummaries, hasUndatedSummary, inspectSummaryFile, MAX_SUMMARIES, summaryCompleteness } from './summary.js';
+import {
+  hasUndatedSummary, inspectSummaryFile, MAX_SUMMARIES, metricDelta, summaryCompleteness, summaryMetrics,
+} from './summary.js';
 
 export const MAX_TREND_SUMMARIES = MAX_SUMMARIES;
 
@@ -42,18 +44,18 @@ function intervalStats(values) {
     minimum: known.length ? Math.min(...known) : null,
     peak: known.length ? Math.max(...known) : null,
     // 首末差值固定以第一份和最后一份为准，端点缺失时不能替换成最近的已知值。
-    change: values.length > 1 && first !== null && latest !== null ? latest - first : null,
+    change: values.length > 1 ? metricDelta(first, latest) : null,
   };
 }
 
 /** 各指标共享一组计数。即使首末相同，只要中途有起伏也要列入概览。 */
 export function trendOverview(summaries, metrics) {
   if (summaries.length < 2) return [];
-  const counts = summaries.map((item) => compareSummaries(item, item));
+  const counts = summaries.map(summaryMetrics);
   const rows = [];
   for (const metric of metrics) {
     const [group, key] = metric.split('.');
-    const stats = intervalStats(counts.map((record) => record[group][key].b));
+    const stats = intervalStats(counts.map((record) => record[group][key]));
     const changed = stats.minimum !== stats.peak;
     if (changed || stats.missingCount) rows.push({ metric, changed, ...stats });
   }
@@ -63,15 +65,14 @@ export function trendOverview(summaries, metrics) {
 /** 沿用摘要对比中的计数口径。遇到未知值时保留空缺，避免跨过该份计算相邻差值。 */
 export function summaryTrend(summaries, metric) {
   const [group, key] = metric.split('.');
-  const points = summaries.map((summary, index) => {
-    const previous = summaries[index - 1] || summary;
-    const { b, delta } = compareSummaries(previous, summary)[group][key];
-    return { summary, value: b, delta: index ? delta : null };
-  });
+  const values = summaries.map((summary) => summaryMetrics(summary)[group][key]);
+  const points = summaries.map((summary, index) => ({
+    summary, value: values[index], delta: index ? metricDelta(values[index - 1], values[index]) : null,
+  }));
   const states = summaries.map(summaryCompleteness);
   return {
     points,
-    ...intervalStats(points.map((point) => point.value)),
+    ...intervalStats(values),
     thresholdMismatch: summaries.some((item) => item.minConfidence !== summaries[0].minConfidence),
     incompleteCount: states.filter((state) => state === 'incomplete').length,
     unknownCompletenessCount: states.filter((state) => state === 'unknown').length,

@@ -1,6 +1,6 @@
 import { h } from '../shared/dom.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
-import { reportStatus } from '../shared/report-csv.js';
+import { reportStatus } from '../shared/report-metrics.js';
 import { formatReportTime } from '../shared/report-time.js';
 
 function sum(group) {

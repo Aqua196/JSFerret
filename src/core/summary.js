@@ -162,30 +162,36 @@ export function exportSummaryFile(summaries, { hideTime = false } = {}) {
   return exportGroup('sequence', items);
 }
 
-function difference(a, b) {
-  return { a, b, delta: a === null || b === null ? null : b - a };
+/** 已校验的摘要按四组取值。截断是独立计数，不能重复计入文件总数。 */
+export function summaryMetrics(summary) {
+  return {
+    counts: { ...summary.counts, total: total(summary.counts) },
+    files: { ...summary.files, total: total(summary.files) },
+    confidence: summary.confidence,
+    losses: Object.fromEntries(LOSSES.map((key) => [key, summary[key]])),
+  };
+}
+
+export function metricDelta(a, b) {
+  return a === null || b === null ? null : b - a;
 }
 
 function differences(a, b, fields) {
-  return Object.fromEntries(fields.map((key) => [key, difference(a[key], b[key])]));
+  return Object.fromEntries(fields.map((key) => [key, { a: a[key], b: b[key], delta: metricDelta(a[key], b[key]) }]));
 }
 
 /** 以用户选择的 A 为基准，不按导出时间重新排序。 */
 export function compareSummaries(a, b) {
   const states = [summaryCompleteness(a), summaryCompleteness(b)];
+  const left = summaryMetrics(a);
+  const right = summaryMetrics(b);
   return {
     thresholdMismatch: a.minConfidence !== b.minConfidence,
     incomplete: states.includes('incomplete'),
     unknownCompleteness: states.includes('unknown'),
-    counts: {
-      total: difference(total(a.counts), total(b.counts)),
-      ...differences(a.counts, b.counts, CATEGORIES),
-    },
-    files: {
-      total: difference(total(a.files), total(b.files)),
-      ...differences(a.files, b.files, SUMMARY_FILE_STATUSES),
-    },
-    confidence: differences(a.confidence, b.confidence, LEVELS.slice().reverse()),
-    losses: differences(a, b, LOSSES),
+    counts: differences(left.counts, right.counts, ['total', ...CATEGORIES]),
+    files: differences(left.files, right.files, ['total', ...SUMMARY_FILE_STATUSES]),
+    confidence: differences(left.confidence, right.confidence, LEVELS.slice().reverse()),
+    losses: differences(left.losses, right.losses, LOSSES),
   };
 }

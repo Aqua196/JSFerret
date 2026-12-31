@@ -1,14 +1,14 @@
 import { MAX_REPORT_BYTES, STRUCTURE_LIMIT_MESSAGE } from '../core/anonymize.js';
 import { exportFileName } from '../core/export.js';
-import { CATEGORY_LABELS } from '../core/findings.js';
 import {
-  exportSummaryFile, hasUndatedSummary, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness,
+  exportSummaryFile, hasUndatedSummary, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness, summaryMetrics,
 } from '../core/summary.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
-import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
-import { exportTrendsCSV, LOSS_LABELS } from '../shared/report-csv.js';
+import { CONFIDENCE_TEXT } from '../shared/format.js';
+import { exportTrendsCSV } from '../shared/report-csv.js';
 import { exportReportHTML } from '../shared/report-html.js';
+import { REPORT_GROUPS } from '../shared/report-metrics.js';
 import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { createOrganizer } from './organize.js';
 
@@ -27,13 +27,10 @@ let previous = null;
 let beforeEdit = null;
 let resultScope = new AbortController();
 
-function table(title, labels, counts, total = false) {
+function table(title, labels, counts) {
   const rows = Object.entries(labels).map(([key, label]) =>
-    h('tr', {}, h('th', { scope: 'row' }, label), h('td', {}, counts[key] ?? '—')));
-  if (total) {
-    const sum = Object.values(counts).reduce((a, b) => a + b, 0);
-    rows.unshift(h('tr', { class: 'total' }, h('th', { scope: 'row' }, '合计'), h('td', {}, sum)));
-  }
+    h('tr', { class: key === 'total' && 'total' },
+      h('th', { scope: 'row' }, key === 'total' ? '合计' : label), h('td', {}, counts[key] ?? '—')));
   return h('table', { 'aria-label': title },
     h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, title), h('th', { scope: 'col' }, '数量'))),
     h('tbody', {}, rows),
@@ -61,12 +58,8 @@ function summaryContent(summary) {
     if (completeness === 'incomplete') warning = '原报告结果不完整，处理中、截断或丢弃的内容可能影响计数。';
     if (summary.truncatedFiles === null) warning += '旧版摘要未记录只读、精简和截断状态，截断数量以「—」表示。';
   }
-  const tables = [
-    table('发现类别', CATEGORY_LABELS, summary.counts, true),
-    table('文件状态', FILE_STATUS_TEXT, summary.files, true),
-    table('置信度', CONFIDENCE_TEXT, summary.confidence),
-    table('截断与丢弃', LOSS_LABELS, summary),
-  ];
+  const values = summaryMetrics(summary);
+  const tables = REPORT_GROUPS.map(([group, title, labels]) => table(title, labels, values[group]));
   return { meta, warning, tables };
 }
 

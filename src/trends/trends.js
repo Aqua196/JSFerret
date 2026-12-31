@@ -4,7 +4,8 @@ import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, tren
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
-import { exportTrendMetricCSV, exportTrendsCSV, LOSS_LABELS, reportStatus, trendMetricLabel } from '../shared/report-csv.js';
+import { exportTrendMetricCSV, exportTrendsCSV, trendMetricLabel } from '../shared/report-csv.js';
+import { LOSS_LABELS, reportStatus } from '../shared/report-metrics.js';
 import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { createTrendChart } from './chart.js';

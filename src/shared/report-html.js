@@ -1,6 +1,6 @@
-import { compareSummaries, exportSummaryFile, parseSummaryFile, summaryCompleteness } from '../core/summary.js';
+import { exportSummaryFile, parseSummaryFile, summaryCompleteness, summaryMetrics } from '../core/summary.js';
 import { CONFIDENCE_TEXT } from './format.js';
-import { REPORT_GROUPS, reportStatus } from './report-csv.js';
+import { REPORT_GROUPS, reportStatus } from './report-metrics.js';
 
 // 分享件仅使用本地内联样式和页内锚点，阅读、跳转和打印均无需脚本。
 const styles = `
@@ -117,8 +117,8 @@ function overview(entries) {
   const note = mixed ? '<p class="note">最低置信度不同，比较计数时请留意各份的筛选范围。</p>' : '';
   const rows = entries.map(({ summary, number, values }) => `<tr>
       <th scope="row"><a href="#report-${number}" aria-label="查看第 ${number} 份">${number}</a></th>
-      <td><span aria-hidden="true">发现</span>${values.counts.total.a}</td>
-      <td><span aria-hidden="true">文件</span>${values.files.total.a}</td>
+      <td><span aria-hidden="true">发现</span>${values.counts.total}</td>
+      <td><span aria-hidden="true">文件</span>${values.files.total}</td>
       <td><span aria-hidden="true">最低置信度</span>${CONFIDENCE_TEXT[summary.minConfidence]}</td>
       <td class="status"><span aria-hidden="true">状态</span>${reportStatus(summary)}</td>
     </tr>`);
@@ -134,7 +134,7 @@ function overview(entries) {
 function metricsTable(values, group, title, labels) {
   const rows = Object.entries(labels).map(([key, label]) => {
     const name = key === 'total' ? '合计' : label;
-    const count = values[group][key].a ?? '—';
+    const count = values[group][key] ?? '—';
     const attributes = key === 'total' ? ' class="total"' : '';
     return `<tr${attributes}><th scope="row">${name}</th><td>${count}</td></tr>`;
   });
@@ -163,7 +163,7 @@ export function exportReportHTML(summaries) {
   const text = exportSummaryFile(summaries, { hideTime: true });
   if (!text) return null;
   const entries = parseSummaryFile(text).map((summary, index) => ({
-    summary, number: index + 1, values: compareSummaries(summary, summary),
+    summary, number: index + 1, values: summaryMetrics(summary),
   }));
   return `<!doctype html>
 <html lang="zh-CN">

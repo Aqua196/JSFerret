@@ -1,18 +1,10 @@
-import { CATEGORY_LABELS } from '../core/findings.js';
-import { compareSummaries, hasUndatedSummary, SUMMARY_FILE_STATUSES, summaryCompleteness } from '../core/summary.js';
+import { compareSummaries, hasUndatedSummary, summaryMetrics } from '../core/summary.js';
 import { summaryTrend } from '../core/trends.js';
-import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from './format.js';
+import { CONFIDENCE_TEXT } from './format.js';
+import { REPORT_GROUPS, reportStatus } from './report-metrics.js';
 
-export const LOSS_LABELS = { truncatedFiles: '截断文件', droppedFiles: '丢弃文件', droppedFindings: '丢弃发现' };
 const timestampLabel = '导出时间（UTC）';
 const metadataLabels = ['最低置信度', '报告状态'];
-const fileLabels = Object.fromEntries(SUMMARY_FILE_STATUSES.map((key) => [key, FILE_STATUS_TEXT[key]]));
-export const REPORT_GROUPS = [
-  ['counts', '发现类别', { total: '发现总数', ...CATEGORY_LABELS }],
-  ['files', '文件状态', { total: '文件总数', ...fileLabels }],
-  ['confidence', '置信度', CONFIDENCE_TEXT],
-  ['losses', '截断与丢弃', LOSS_LABELS],
-];
 const metrics = REPORT_GROUPS.flatMap(([group, title, labels]) => Object.entries(labels).map(([key, label]) => {
   let heading = label;
   if (group === 'confidence') heading = label + '置信度发现';
@@ -20,21 +12,11 @@ const metrics = REPORT_GROUPS.flatMap(([group, title, labels]) => Object.entries
   return { group, key, title, label: key === 'total' ? '合计' : label, heading };
 }));
 
-const completenessLabels = { complete: '完整', incomplete: '不完整', unknown: '完整性未知' };
-
 export function trendMetricLabel(id) {
   const metric = metrics.find(({ group, key }) => id === group + '.' + key);
   if (!metric) throw new RangeError('未知趋势指标');
   if (metric.group === 'files' && metric.key !== 'total') return '文件 · ' + metric.label;
   return metric.heading;
-}
-
-export function reportStatus(summary) {
-  const flags = [completenessLabels[summaryCompleteness(summary)]];
-  if (summary.frozen) flags.push('只读');
-  if (summary.slim) flags.push('已精简');
-  if (summary.truncatedFiles === null) flags.push('旧版');
-  return flags.join(' · ');
 }
 
 function timestamp(value) {
@@ -85,9 +67,9 @@ export function exportTrendsCSV(summaries, { hideTime = false } = {}) {
   return csv([
     [numbered ? '区间序号' : timestampLabel, ...metadataLabels, ...metrics.map((metric) => metric.heading)],
     ...summaries.map((summary, index) => {
-      const values = compareSummaries(summary, summary);
+      const values = summaryMetrics(summary);
       const identifier = numbered ? index + 1 : timestamp(summary.exportedAt);
-      return [identifier, ...metadata(summary), ...metrics.map(({ group, key }) => number(values[group][key].a))];
+      return [identifier, ...metadata(summary), ...metrics.map(({ group, key }) => number(values[group][key]))];
     }),
   ]);
 }

@@ -1,13 +1,13 @@
 import {
   compareSummaries, exportSummaryFile, hasUndatedSummary, inspectSummaryFile, MAX_SUMMARIES,
 } from '../core/summary.js';
-import { CATEGORY_LABELS } from '../core/findings.js';
-import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
+import { CONFIDENCE_TEXT } from '../shared/format.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
-import { exportComparisonCSV, LOSS_LABELS, reportStatus } from '../shared/report-csv.js';
+import { exportComparisonCSV } from '../shared/report-csv.js';
+import { REPORT_GROUPS, reportStatus } from '../shared/report-metrics.js';
 
 const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
@@ -25,12 +25,6 @@ const importErrors = {
   limit: `包含超过 ${MAX_SUMMARIES} 份摘要，请选择较小的合集或序列。`,
   collection: '包含多份摘要，请在下方 A 或 B 单独导入合集或序列。',
 };
-const groups = [
-  ['发现类别', 'counts', CATEGORY_LABELS],
-  ['文件状态', 'files', FILE_STATUS_TEXT],
-  ['置信度', 'confidence', CONFIDENCE_TEXT],
-  ['截断与丢弃', 'losses', LOSS_LABELS],
-];
 
 function sortIfDated(items) {
   if (hasUndatedSummary(items)) return;
@@ -87,7 +81,7 @@ function table(title, group, values, labels) {
 }
 
 function renderTables(diff) {
-  const metrics = groups.flatMap(([, group]) => Object.values(diff[group]));
+  const metrics = REPORT_GROUPS.flatMap(([group]) => Object.values(diff[group]));
   const same = metrics.filter(({ delta }) => delta === 0).length;
   const unknown = metrics.filter(({ delta }) => delta === null).length;
   const changed = metrics.length - same - unknown;
@@ -103,7 +97,7 @@ function renderTables(diff) {
   $('change-summary').textContent = text + '。';
 
   const tables = [];
-  for (const [title, group, labels] of groups) {
+  for (const [group, title, labels] of REPORT_GROUPS) {
     // 旧版摘要的未知差值是 null，筛选时只隐藏明确为零的差值。
     const rows = Object.entries(diff[group]).filter(([, item]) => !changesOnly.checked || item.delta !== 0);
     if (rows.length) tables.push(table(title, group, rows, labels));
