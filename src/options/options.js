@@ -11,13 +11,17 @@ import { CATEGORY_LABELS } from '../core/findings.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
 import { setupBackup } from './backup.js';
 import { fieldTitle, setupChanges } from './changes.js';
+import { NETWORK_LIMITS, planMerge, showMerge } from './merge.js';
 import { setupNavigation } from './navigation.js';
 
 const form = document.getElementById('form');
 const reloadButton = document.getElementById('btn-reload');
+const mergeButton = document.getElementById('btn-merge');
+const mergeDialog = document.getElementById('merge');
 const resetButton = document.getElementById('btn-reset');
 const undoButton = document.getElementById('btn-undo-reset');
 const saveButton = document.getElementById('btn-save');
+const saveStatus = document.getElementById('save-status');
 const preview = document.getElementById('scope-preview');
 const previewResult = document.getElementById('scope-preview-result');
 const resetBackup = setupBackup(form, markDirty);
@@ -25,7 +29,10 @@ const refreshChanges = setupChanges(form, restoreChange);
 const alignInitialSection = setupNavigation(form);
 const BOOL_FIELDS = ['localOnly', 'analyzeInline', 'analyzeExternal', 'fetchChunks', 'parseSourcemap', 'guessSourcemap', 'sourcemapNodeModules', 'accumulateAcrossPages'];
 const NUM_FIELDS = ['maxLoadedScripts', 'maxActiveFetches', 'requestIntervalMs', 'maxFileSizeMB', 'maxSourcemapSizeMB', 'chunkDepth'];
-const NETWORK_LIMITS = ['maxLoadedScripts', 'maxActiveFetches', 'requestIntervalMs', 'maxFileSizeMB'];
+const PATTERN_FIELDS = ['whitelist', 'blacklist'];
+const patternSources = {};
+const CONFLICT_MESSAGE = '其他页面已更新设置。可合并草稿，重新载入会替换草稿。';
+const STALE_MERGE_MESSAGE = '其他页面再次更新设置。已保留草稿，请重新合并。';
 
 let disabledRules = new Set();
 let baseline = null;
@@ -62,21 +69,33 @@ function patternLine(value) {
   return value.replace(/[\r\n]+/g, '↵');
 }
 
-function fill(s) {
+// 转成和 draftValues 相同的表单值，合并时无需先把其他页面的设置写入输入框。
+function draftFromSettings(settings) {
+  const draft = { ...settings };
+  for (const name of PATTERN_FIELDS) {
+    draft[name] = settings[name].length ? settings[name].map(patternLine) : [''];
+  }
+  for (const name of [...NUM_FIELDS, 'retentionMinutes']) draft[name] = String(settings[name]);
+  draft.customRules = settings.customRules.replace(/\r\n?/g, '\n');
+  draft.disabledRules = [...new Set(settings.disabledRules)].sort();
+  return draft;
+}
+
+function fill(draft, keep = new Set()) {
   resetBackup();
-  form.elements.enabled.checked = s.enabled;
-  for (const k of BOOL_FIELDS) form.elements[k].checked = !!s[k];
-  for (const k of NUM_FIELDS) form.elements[k].value = s[k];
-  for (const r of form.elements.scopeMode) r.checked = r.value === s.scopeMode;
-  form.elements.whitelist.value = s.whitelist.map(patternLine).join('\n');
-  form.elements.blacklist.value = s.blacklist.map(patternLine).join('\n');
-  form.elements.minConfidence.value = s.minConfidence;
-  form.elements.retentionMinutes.value = s.retentionMinutes;
-  form.elements.customRules.value = s.customRules;
-  disabledRules = new Set(s.disabledRules);
-  for (const input of form.querySelectorAll('[data-rule-id]')) {
-    input.checked = !disabledRules.has(input.dataset.ruleId);
-    input.closest('tr').classList.toggle('off', !input.checked);
+  for (const [name, value] of Object.entries(draft)) {
+    // 未输入完整的数字只能留在原控件中，给 value 再次赋空字符串也会丢失原文。
+    if (keep.has(name) || name === 'disabledRules') continue;
+    const field = form.elements[name];
+    if (typeof value === 'boolean') field.checked = value;
+    else field.value = Array.isArray(value) ? value.join('\n') : value;
+  }
+  if (!keep.has('disabledRules')) {
+    disabledRules = new Set(draft.disabledRules);
+    for (const input of form.querySelectorAll('[data-rule-id]')) {
+      input.checked = !disabledRules.has(input.dataset.ruleId);
+      input.closest('tr').classList.toggle('off', !input.checked);
+    }
   }
   syncDependent();
   clearErrors();
@@ -105,9 +124,12 @@ function draftValues() {
 // 即使用户编辑了相邻行，也只解析新输入的行，避免扩大授权范围。
 function readPatterns(name) {
   const text = form.elements[name].value;
+  // 合并后保留的名单可能来自更早的版本，继续沿用它的原始行边界。
   const saved = baseline[name];
   if (text === saved.map(patternLine).join('\n')) return { patterns: saved, invalid: [] };
-  const original = new Map(saved.map((value) => [patternLine(value), value]));
+  const source = patternSources[name];
+  const rows = source === saved ? saved : [...source, ...saved];
+  const original = new Map(rows.map((value) => [patternLine(value), value]));
   const patterns = new Set();
   const invalid = [];
   for (const line of text.split('\n')) {
@@ -258,9 +280,8 @@ function syncDependent() {
 }
 
 function setStatus(text, cls = '') {
-  const el = document.getElementById('save-status');
-  if (el.textContent !== text) el.textContent = text;
-  el.className = cls;
+  if (saveStatus.textContent !== text) saveStatus.textContent = text;
+  saveStatus.className = cls;
 }
 
 function renderRules(builtinRules) {
@@ -315,6 +336,8 @@ function syncActions() {
   document.getElementById('btn-backup-import').disabled = saveButton.disabled;
   reloadButton.hidden = !conflict && (busy || !!baseline);
   reloadButton.disabled = busy;
+  mergeButton.hidden = !conflict;
+  mergeButton.disabled = busy;
 }
 
 function warnOnLeave(event) {
@@ -333,7 +356,7 @@ function markDirty() {
   const count = refreshChanges(savedDraft, draftValues());
   setDirty(!!beforeReset || count > 0);
   if (conflict) {
-    setStatus(dirty ? '其他页面已更新设置。草稿已保留，重新载入会替换草稿。' : '其他页面已更新设置，请重新载入。', 'failed');
+    setStatus(CONFLICT_MESSAGE, 'failed');
   } else if (beforeReset && !count) {
     setStatus('当前值与已保存的内容一致。仍可撤销重置。', 'dirty');
   } else if (dirty) {
@@ -362,30 +385,34 @@ function restoreChange({ name, id, field }) {
     const invalid = affected.map((key) => form.elements[key]).find((input) => !input.disabled && !input.validity.valid);
     if (invalid) return `请先修正或还原「${fieldTitle(invalid)}」，避免同时清除该项输入。`;
   }
+  if (PATTERN_FIELDS.includes(name)) patternSources[name] = baseline[name];
   if (field.type === 'checkbox') field.checked = value;
   else form.elements[name].value = Array.isArray(value) ? value.join('\n') : value;
   // 沿用手动编辑的联动、校验、预览和备份失效逻辑。
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function showConflict() {
-  const reviewingBackup = document.activeElement.closest('#backup-preview, #btn-backup-import');
+function showConflict(message = CONFLICT_MESSAGE) {
+  const losingFocus = document.activeElement.closest('#backup-preview, #btn-backup-import, #btn-save, #btn-reset');
   resetBackup();
   conflict = true;
-  setStatus('其他页面已更新设置。草稿已保留，重新载入会替换草稿。', 'failed');
+  setStatus(message, 'failed');
   syncActions();
-  if (reviewingBackup) document.getElementById('save-status').focus();
+  if (losingFocus) saveStatus.focus();
 }
 
-function useSettings(settings, message) {
+function useSettings(settings, message, keep = new Set()) {
   baseline = settings;
   conflict = false;
   beforeReset = null;
-  setDirty(false);
-  fill(settings);
-  savedDraft = draftValues();
-  refreshChanges(savedDraft, savedDraft);
-  setStatus(message, 'ok');
+  for (const name of PATTERN_FIELDS) {
+    if (!keep.has(name)) patternSources[name] = settings[name];
+  }
+  savedDraft = draftFromSettings(settings);
+  fill({ ...savedDraft, disabledRules: settings.disabledRules }, keep);
+  markDirty();
+  if (dirty) setStatus('已合并草稿。请核对修改，点击保存生效。', 'dirty');
+  else setStatus(message, 'ok');
   syncActions();
 }
 
@@ -395,23 +422,57 @@ function settingsChanged(next) {
     pendingChange = next;
     return;
   }
+  const reviewing = mergeDialog.open;
+  if (reviewing) mergeDialog.close();
+  const atConflict = reviewing || document.activeElement === mergeButton || document.activeElement === reloadButton;
   if (sameSettings(next, baseline)) {
     if (conflict) {
       conflict = false;
       syncActions();
       setStatus(dirty ? '其他页面已还原设置，当前草稿可继续保存。' : '当前设置已同步。', dirty ? 'dirty' : 'ok');
+      if (atConflict) saveStatus.focus();
     }
     return;
   }
-  if (dirty) return showConflict();
+  if (dirty) {
+    showConflict(reviewing ? STALE_MERGE_MESSAGE : CONFLICT_MESSAGE);
+    if (reviewing) mergeButton.focus();
+    return;
+  }
   const reviewingBackup = document.activeElement.closest('#backup-preview');
   useSettings(next, '已同步其他页面保存的设置。');
   if (reviewingBackup) document.getElementById('btn-backup-import').focus();
+  else if (atConflict) saveStatus.focus();
 }
 
-async function updateSettings(draft) {
+function mergeDraft(latest, decision) {
+  if (sameSettings(latest, baseline)) {
+    conflict = false;
+    markDirty();
+    return;
+  }
+  if (decision.expected && !sameSettings(decision.expected, latest)) {
+    setStatus(STALE_MERGE_MESSAGE, 'failed');
+    return;
+  }
+  let keep = decision.keep;
+  if (!keep) {
+    const local = draftValues();
+    const saved = draftFromSettings(latest);
+    const plan = planMerge(savedDraft, local, saved);
+    if (plan.conflicts.length || beforeReset) {
+      setStatus(CONFLICT_MESSAGE, 'failed');
+      return { ...plan, local, saved, expected: latest, reset: !!beforeReset };
+    }
+    keep = plan.keep;
+  }
+  useSettings(latest, '草稿与最新设置一致。', keep);
+}
+
+async function updateSettings({ draft, merge } = {}) {
   if (busy) return;
   const focused = document.activeElement;
+  let review;
   resetBackup();
   busy = true;
   syncActions();
@@ -420,6 +481,12 @@ async function updateSettings(draft) {
     if (draft) {
       const saved = await saveSettings(draft, { expected: baseline });
       useSettings(saved, saved.enabled ? '已保存。刷新页面或重新扫描可启用新功能。' : '已保存。插件已停用。');
+    } else if (merge) {
+      const latest = await loadSettings();
+      if (!pendingChange || sameSettings(latest, pendingChange)) {
+        pendingChange = null;
+        review = mergeDraft(latest, merge);
+      }
     } else {
       const settings = await loadSettings();
       useSettings(settings, focused === reloadButton ? '已载入最新设置。' : '');
@@ -427,6 +494,7 @@ async function updateSettings(draft) {
   } catch (error) {
     if (error.name === 'SettingsConflictError') showConflict();
     else if (draft) setStatus('保存失败。已保留修改，请检查扩展存储后重试。', 'failed');
+    else if (merge) setStatus('读取设置失败。已保留草稿，请重试合并。', 'failed');
     else setStatus('读取设置失败，请重新载入。', 'failed');
   } finally {
     busy = false;
@@ -435,7 +503,10 @@ async function updateSettings(draft) {
       settingsChanged(pendingChange);
       pendingChange = null;
     }
-    if (focused === reloadButton && reloadButton.hidden) form.elements.enabled.focus();
+    if (merge || (draft && conflict)) {
+      (conflict ? mergeButton : saveStatus).focus();
+      if (review) showMerge(form, review, (keep) => updateSettings({ merge: { expected: review.expected, keep } }));
+    } else if (focused === reloadButton && reloadButton.hidden) form.elements.enabled.focus();
     else if (document.activeElement === document.body) focused.focus({ preventScroll: true });
   }
 }
@@ -461,8 +532,11 @@ form.addEventListener('submit', (e) => {
   e.preventDefault();
   if (saveButton.disabled) return;
   const { settings, errors } = read();
-  if (validate(errors)) updateSettings(settings);
+  if (validate(errors)) updateSettings({ draft: settings });
 });
+
+mergeButton.addEventListener('click', () => updateSettings({ merge: {} }));
+document.getElementById('btn-merge-cancel').addEventListener('click', () => mergeDialog.close());
 
 reloadButton.addEventListener('click', () => {
   if (dirty && !confirm('重新载入会覆盖本页尚未保存的修改。确定继续？')) return;
@@ -479,13 +553,13 @@ resetButton.addEventListener('click', () => {
   }
   if (!confirm('将当前草稿恢复为默认设置？白名单、黑名单和自定义规则会清空。保存前可撤销。')) return;
   const draft = draftValues();
-  fill(normalizeSettings({ ...DEFAULT_SETTINGS }));
+  fill(draftFromSettings(DEFAULT_SETTINGS));
   const defaults = draftValues();
   if (sameSettings(draft, defaults)) {
     setStatus(dirty ? '草稿已经是默认设置，点击保存生效。' : '当前已是默认设置。', dirty ? 'dirty' : 'ok');
     return;
   }
-  beforeReset = { draft, defaults };
+  beforeReset = { draft, defaults, patternSources: { ...patternSources } };
   markDirty();
   setStatus('已恢复默认值。保存前可撤销重置。', 'dirty');
   syncActions();
@@ -496,6 +570,7 @@ undoButton.addEventListener('click', () => {
   if (!beforeReset || busy) return;
   if (!sameSettings(draftValues(), beforeReset.defaults) &&
       !confirm('撤销重置将替换重置后的修改，恢复重置前的草稿。确定继续？')) return;
+  Object.assign(patternSources, beforeReset.patternSources);
   fill(beforeReset.draft);
   beforeReset = null;
   markDirty();

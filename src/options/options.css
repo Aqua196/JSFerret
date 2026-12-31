@@ -185,6 +185,8 @@ input:disabled { cursor: default; }
   box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06);
 }
 .save-bar button { min-height: 32px; }
+.save-bar:has(#btn-merge:not([hidden])) { flex-wrap: wrap; }
+.save-bar:has(#btn-merge:not([hidden])) #save-status { min-width: min(220px, 100%); }
 #btn-changes { color: var(--accent); border-color: var(--accent); }
 #btn-save { min-width: 76px; }
 #save-status { flex: 1; color: var(--fg-2); font-size: 12px; }
@@ -193,7 +195,7 @@ input:disabled { cursor: default; }
 #save-status.failed { color: var(--high); }
 #toast { bottom: calc(var(--save-height) + 12px); }
 
-#changes {
+dialog {
   width: min(536px, calc(100% - 24px));
   max-height: calc(100% - 32px);
   padding: 16px;
@@ -202,15 +204,15 @@ input:disabled { cursor: default; }
   background: var(--bg);
   color: var(--fg);
 }
-#changes[open] { display: flex; flex-direction: column; }
-#changes::backdrop { background: rgb(8 17 31 / 45%); backdrop-filter: blur(5px); }
+dialog[open] { display: flex; flex-direction: column; }
+dialog::backdrop { background: rgb(8 17 31 / 45%); backdrop-filter: blur(5px); }
 #changes header { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
-#changes h2 { margin: 0; font-size: 16px; }
-#changes button { min-height: 32px; }
-#changes p { margin: 6px 0 0; }
-#changes-help, #change-status { color: var(--fg-2); }
+dialog h2 { margin: 0; font-size: 16px; }
+dialog button { min-height: 32px; }
+dialog p { margin: 6px 0 0; }
+#changes-help, #change-status, #merge-help { color: var(--fg-2); }
 #change-status:empty { margin: 0; }
-#change-list {
+#change-list, #merge-list {
   list-style: none;
   min-height: 76px;
   overflow: auto;
@@ -228,6 +230,27 @@ input:disabled { cursor: default; }
 #change-list .locate { color: var(--accent); }
 label[tabindex="-1"]:focus { outline: 2px solid var(--accent); outline-offset: 3px; }
 
+#merge fieldset { border: none; min-width: 0; padding: 0 4px 12px; margin: 10px 0 0; }
+#merge legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
+#merge fieldset div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#merge label {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+#merge input { margin: 3px 0 0; flex: none; }
+#merge label:has(:checked) { background: var(--accent-bg); border-color: var(--accent); }
+#merge label:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+#merge .row-buttons { justify-content: flex-end; margin-top: 14px; }
+#merge small { margin-top: 3px; }
+
+@media (max-width: 760px) {
+  .save-bar:has(#btn-merge:not([hidden])) :is(#btn-reset, #btn-save) { display: none; }
+}
 @media (max-width: 640px) {
   .page-head { padding: 16px 12px 0; }
   #section-nav, form { padding-inline: 10px; }
@@ -243,23 +266,24 @@ label[tabindex="-1"]:focus { outline: 2px solid var(--accent); outline-offset: 3
   .save-bar button { padding-inline: 7px; }
   #backup-preview th, #backup-preview td { padding-inline: 4px; }
   #backup-preview label { gap: 5px; }
-  #changes { padding: 12px; }
+  dialog { padding: 12px; }
   #change-list li { gap: 6px; }
   #change-list button { padding-inline: 7px; }
   #save-status { flex: 1 1 100%; }
   #save-status:empty { display: none; }
 }
 @media (max-width: 380px) {
-  .save-bar:has(#btn-reload:not([hidden])) { display: grid; grid-template-columns: 1fr 1fr; }
-  #save-status { grid-column: 1 / -1; }
+  .save-bar:has(#btn-merge:not([hidden])) button { flex-grow: 1; }
+  .save-bar:has(#btn-merge:not([hidden])):has(#btn-undo-reset:not([hidden])) button { flex-basis: 45%; }
+  #merge fieldset div { grid-template-columns: 1fr; }
 }
 @media screen and (max-height: 360px) {
   html { scroll-padding: 12px 0; }
   #section-nav, .save-bar { position: static; }
   form { padding-bottom: 0; }
   #toast { bottom: 12px; }
-  #changes[open] { display: block; overscroll-behavior: contain; }
-  #change-list { overflow: visible; }
+  dialog[open] { display: block; overscroll-behavior: contain; }
+  #change-list, #merge-list { overflow: visible; }
 }
 @media (forced-colors: active) {
   #section-links [aria-current] { text-decoration: underline; }
@@ -277,9 +301,9 @@ label[tabindex="-1"]:focus { outline: 2px solid var(--accent); outline-offset: 3
   :focus-visible { outline: 0; }
   section h2 .chip { background: white; color: var(--fg); }
   #local-only-warning { background: white; color: var(--fg); border-color: var(--border); }
-  #changes[open], #link-sessions, #section-nav, .save-bar, #toast, .preview, .two-col,
+  dialog[open], #link-sessions, #section-nav, .save-bar, #toast, .preview, .two-col,
   #pattern-help, .error, section:has(#rules), section:has(#backup) { display: none; }
-  #changes::backdrop { display: none; }
+  dialog::backdrop { display: none; }
   form, .page-head { padding: 0; }
   section { break-inside: avoid; padding: 8px; border-radius: 0; margin: 8px 0; }
   .switch-row, .radios label { padding-block: 3px; }

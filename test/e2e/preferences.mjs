@@ -165,6 +165,114 @@ async function checkBackupSelection(opts, check, file) {
   check('备份选择：恢复原偏好后清除草稿提示', await opts.isHidden('#btn-changes') && await preview.isHidden());
 }
 
+async function checkDraftMerge(opts, other, check, original) {
+  const viewport = opts.viewportSize();
+  const number = opts.locator('[name="maxSourcemapSizeMB"]');
+  const retention = opts.locator('[name="retentionMinutes"]');
+  const merge = opts.locator('#btn-merge');
+  const dialog = opts.locator('#merge');
+  const saved = () => other.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+  const changeElsewhere = async (patch) => {
+    const settings = { ...await saved(), ...patch };
+    await other.evaluate((settings) => chrome.storage.local.set({ settings }), settings);
+  };
+  const chooseDraft = (name) => dialog.getByRole('group', { name }).getByRole('radio', { name: /本页草稿/ }).check();
+  const apply = async () => {
+    await opts.click('#btn-merge-apply');
+    await merge.waitFor({ state: 'hidden' });
+  };
+  try {
+    const confidence = original.minConfidence === 'high' ? 'medium' : 'high';
+    const initialLimit = Number(await number.inputValue());
+    await number.fill('');
+    await number.pressSequentially('1e');
+    await other.selectOption('[name="minConfidence"]', confidence);
+    await other.click('#btn-save');
+    await merge.waitFor();
+    await merge.press('Enter');
+    await merge.waitFor({ state: 'hidden' });
+    await number.press('2');
+    check('合并草稿：不同项自动合并，未输完的数字可继续输入，等待单独保存',
+      await number.inputValue() === '1e2' && await opts.inputValue('[name="minConfidence"]') === confidence &&
+      (await saved()).maxSourcemapSizeMB === initialLimit && await opts.isEnabled('#btn-save'));
+    await retention.selectOption('60');
+    await changeElsewhere({ retentionMinutes: 15, maxSourcemapSizeMB: 42 });
+    await merge.waitFor();
+    await merge.press('Enter');
+    await dialog.waitFor();
+    check('合并草稿：同项分歧逐项确认，默认采用其他页面已保存值',
+      await dialog.locator('fieldset').count() === 2 && await dialog.locator('input[value="saved"]:checked').count() === 2 &&
+      (await dialog.ariaSnapshot()).includes('已保存 15 分钟'));
+    await opts.keyboard.press('Escape');
+    check('合并草稿：Esc 保留草稿和冲突，并归还焦点', await opts.locator('#btn-merge:focus').count() === 1 &&
+      await opts.isDisabled('#btn-save') && await number.inputValue() === '1e2' && await retention.inputValue() === '60');
+    await merge.click();
+    await chooseDraft('会话自动清理');
+    await changeElsewhere({ retentionMinutes: 240 });
+    await dialog.waitFor({ state: 'hidden' });
+    check('合并草稿：再次更新让旧选择失效，继续保留原始输入', await opts.locator('#btn-merge:focus').count() === 1 &&
+      await opts.isDisabled('#btn-save') && await number.inputValue() === '1e2' && await retention.inputValue() === '60');
+    await merge.click();
+    await chooseDraft('会话自动清理');
+    await apply();
+    check('合并草稿：逐项采用两边的值，最新存储在保存前保持原样',
+      await number.inputValue() === '42' && await retention.inputValue() === '60' && (await saved()).retentionMinutes === 240 &&
+      await opts.locator('#save-status:focus').count() === 1);
+    await opts.click('#btn-changes');
+    await opts.getByRole('button', { name: '还原会话自动清理' }).click();
+    check('合并草稿：逐项还原使用新版基线', await retention.inputValue() === '240' && await opts.isHidden('#btn-changes'));
+
+    const legacy = [...original.whitelist, 'first.invalid,second.invalid', 'third.invalid\nfourth.invalid'];
+    await changeElsewhere({ whitelist: legacy });
+    await opts.waitForFunction(() => document.querySelector('[name="whitelist"]').value.includes('first.invalid'));
+    const list = opts.locator('[name="whitelist"]');
+    const depth = opts.locator('[name="chunkDepth"]');
+    await list.fill((await list.inputValue()) + '\nprivate-local.invalid');
+    await opts.fill('#custom-rules', 'private-local-rule');
+    await depth.fill('');
+    await depth.pressSequentially('1e');
+    await changeElsewhere({ whitelist: [...original.whitelist, 'private-remote.invalid'], blacklist: [...original.blacklist, 'private-block.invalid'],
+      disabledRules: ['private-remote-rule'], fetchChunks: false });
+    await opts.setViewportSize({ width: 320, height: 640 });
+    await merge.click();
+    await dialog.waitFor();
+    const contents = await dialog.evaluate((element) => element.outerHTML) + await dialog.ariaSnapshot();
+    check('合并草稿：冲突组隐藏名单和规则原文，窄屏按钮和选项可见',
+      await dialog.locator('fieldset').count() === 3 && !/private-|first\.invalid/.test(contents) &&
+      await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+    await chooseDraft('运行范围');
+    await chooseDraft('分包选项');
+    await apply();
+    check('合并草稿：名单、规则及联动开关按组选择，未输入完整的数字仍可编辑',
+      await opts.inputValue('[name="blacklist"]') === original.blacklist.join('\n') && await opts.inputValue('#custom-rules') === original.customRules &&
+      await depth.evaluate((field) => !field.disabled && field.validity.badInput));
+    await depth.fill(String(original.chunkDepth));
+    await opts.click('#btn-save');
+    await opts.waitForSelector('#save-status.ok');
+    const merged = await saved();
+    check('合并草稿：保存后沿用旧数组边界并保留选中的规则版本',
+      JSON.stringify(merged.whitelist) === JSON.stringify([...legacy, 'private-local.invalid']) &&
+      JSON.stringify(merged.disabledRules) === JSON.stringify(['private-remote-rule']));
+
+    opts.once('dialog', (dialog) => dialog.accept());
+    await opts.click('#btn-reset');
+    await changeElsewhere({ retentionMinutes: 15 });
+    await merge.click();
+    await opts.waitForSelector('#merge-reset');
+    await opts.click('#btn-merge-cancel');
+    check('合并草稿：取消合并保留撤销重置入口', await opts.isVisible('#btn-undo-reset'));
+    await merge.click();
+    await apply();
+    check('合并草稿：确认合并后旧的重置记录失效', await opts.isHidden('#btn-undo-reset') && await retention.inputValue() === '15');
+    await changeElsewhere(original);
+    opts.once('dialog', (dialog) => dialog.accept());
+    await opts.click('#btn-reload');
+    await opts.waitForSelector('#save-status.ok');
+  } finally {
+    await opts.setViewportSize(viewport);
+  }
+}
+
 async function checkDraftProtection(opts, check, original, file) {
   const other = await opts.context().newPage();
   const guarded = () => opts.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
@@ -242,6 +350,7 @@ async function checkDraftProtection(opts, check, original, file) {
     await saveElsewhere(original.minConfidence);
     await opts.waitForFunction((value) => document.querySelector('[name="minConfidence"]').value === value, original.minConfidence);
     check('设置同步：未编辑的页面跟随另一页保存的值', await opts.isHidden('#btn-reload') && !await guarded());
+    await checkDraftMerge(opts, other, check, original);
   } finally {
     await other.close();
     await opts.evaluate((settings) => chrome.storage.local.set({ settings }), original);

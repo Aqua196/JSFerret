@@ -193,6 +193,7 @@
   <footer class="save-bar">
     <span id="save-status" role="status" tabindex="-1" aria-atomic="true">正在读取设置…</span>
     <button type="button" id="btn-changes" aria-haspopup="dialog" aria-controls="changes" hidden>查看修改</button>
+    <button type="button" id="btn-merge" class="primary" aria-controls="merge" hidden>合并草稿</button>
     <button type="button" id="btn-reload" hidden>重新载入</button>
     <button type="button" id="btn-undo-reset" hidden>撤销重置</button>
     <button type="button" id="btn-reset" disabled>恢复默认</button>
@@ -205,9 +206,22 @@
       <button type="button" id="btn-close-changes" autofocus>关闭</button>
     </header>
     <p id="changes-help">载入值 → 当前草稿。还原只影响本页，点击保存后生效。</p>
-    <p id="changes-conflict" class="error" role="alert" hidden>其他页面已更新设置。这里仍与本页载入时的值比较，请关闭后重新载入。</p>
+    <p id="changes-conflict" class="error" role="alert" hidden>其他页面已更新设置。这里仍与本页载入时的值比较，请关闭后合并草稿或重新载入。</p>
     <ul id="change-list" aria-labelledby="changes-title"></ul>
     <p id="change-status" role="status" aria-atomic="true"></p>
+  </dialog>
+
+  <dialog id="merge" aria-labelledby="merge-title" aria-describedby="merge-description">
+    <h2 id="merge-title" tabindex="-1" autofocus>合并草稿</h2>
+    <div id="merge-description">
+      <p id="merge-help"></p>
+      <p id="merge-reset" class="error" hidden>合并后将无法撤销重置。</p>
+    </div>
+    <div id="merge-list"></div>
+    <div class="row-buttons">
+      <button type="button" id="btn-merge-cancel">取消</button>
+      <button type="button" id="btn-merge-apply" class="primary">应用到草稿</button>
+    </div>
   </dialog>
 
   <script type="module" src="options.js"></script>

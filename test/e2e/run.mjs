@@ -293,9 +293,6 @@ try {
   await opts.waitForSelector('#save-status.ok');
   const saved = await sw.evaluate(async () => (await chrome.storage.local.get('settings')).settings.whitelist);
   check('设置页：保存生效', JSON.stringify(saved) === JSON.stringify(['localhost', '*.jsferret-demo.com']), JSON.stringify(saved));
-  await checkPreferences({ opts, check });
-  await opts.reload();
-  await opts.waitForSelector('#rule-table table');
 
   // —— 非白名单站点：127.0.0.1 ——
   site.log.length = 0;
@@ -362,6 +359,15 @@ try {
   await second.close();
   await waitUntil(async () => !(await snapshot(secondId)), '关闭标签页后清理快照');
   await sessions.close();
+
+  // 合并测试会临时关闭关联选项，按撤权策略会清除含相关文件的会话。
+  // 在清空之后执行，避免改变会话管理用例的输入。
+  await opts.bringToFront();
+  await checkPreferences({ opts, check });
+  await opts.reload();
+  await opts.waitForSelector('#rule-table table');
+  const afterPreferences = await snapshot(tabId);
+  check('设置合并与还原后，已清空的会话继续暂停', afterPreferences?.paused && !afterPreferences.files.length && !afterPreferences.findings.length);
 
   // —— 重新扫描 ——
   const before = snap.findings.length;
