@@ -7,25 +7,30 @@
 // node tools/anonymize.mjs --compare --hide-time --output comparison.csv --collection a.json b.json
 // node tools/anonymize.mjs --html --output report.html < report.json
 // node tools/anonymize.mjs --html --output reports.html --collection a.json b.json
+// node tools/anonymize.mjs --compare-html --changes-only --output diff.html < pair.json
+// node tools/anonymize.mjs --html --metric files.total --output trend.html < summaries.json
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fsyncSync, linkSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { MAX_REPORT_BYTES, readReportFile, STRUCTURE_LIMIT_MESSAGE } from '../src/core/anonymize.js';
 import { exportSummaryFile, MAX_SUMMARIES } from '../src/core/summary.js';
-import { exportComparisonCSV, exportTrendsCSV } from '../src/shared/report-csv.js';
-import { exportReportHTML } from '../src/shared/report-html.js';
+import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV } from '../src/shared/report-csv.js';
+import { exportComparisonHTML, exportReportHTML, exportTrendMetricHTML } from '../src/shared/report-html.js';
+import { REPORT_METRICS, trendMetricLabel } from '../src/shared/report-metrics.js';
 
 const tooLarge = '报告超过 16 MiB。';
 const regularFile = '请选择本地常规文件。';
 const remotePath = /^([/\\]{2}|[a-z][a-z\d+.-]*:\/\/)/i;
 const tooMany = `展开后摘要总数超过 ${MAX_SUMMARIES} 份，请减少输入。`;
-const formats = ['--csv', '--compare', '--html'];
-const outputFlags = [...formats, '--hide-time'];
+const formats = ['--csv', '--compare', '--html', '--compare-html'];
+const outputFlags = [...formats, '--hide-time', '--changes-only', '--metric', '--output'];
+const metricIds = REPORT_METRICS.map(({ group, key }) => group + '.' + key);
 const usage = `用法
   node tools/anonymize.mjs --help
-  node tools/anonymize.mjs [--csv | --compare | --html] [--hide-time] [--output FILE] < report.json
-  node tools/anonymize.mjs [--csv | --compare | --html] [--hide-time] [--output FILE] --collection first.json second.json ...
+  node tools/anonymize.mjs --list-metrics
+  node tools/anonymize.mjs [--csv | --compare | --html | --compare-html] [输出选项] < report.json
+  node tools/anonymize.mjs [--csv | --compare | --html | --compare-html] [输出选项] --collection first.json second.json ...
 
 可输入完整报告、匿名摘要、合集或无时间序列。用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
 完整报告每份最多 16 MiB，其余文件每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
@@ -34,6 +39,10 @@ const usage = `用法
   --csv          按输入顺序输出全部指标的 CSV，每份摘要一行。
   --compare      展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
   --html         按输入顺序将 1 至 ${MAX_SUMMARIES} 份摘要导出为可离线阅读的静态 HTML，始终省略时间。
+  --compare-html 将 2 份摘要按输入顺序导出为对比 HTML，始终省略时间。
+  --changes-only 搭配 --compare 或 --compare-html，只保留有变化或未知的指标，以及两份报告的元数据。
+  --metric ID    搭配 --csv 或 --html，按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的单项趋势，始终省略时间。
+                 例如 --html --metric files.total。单独运行 --list-metrics 可查看全部指标名。
   --hide-time    省略导出时间。JSON 保存为无时间序列（sequence），--csv 首列改为从 1 开始的序号。
   --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。目录需支持硬链接。
                  省略此选项时写入标准输出。用 > 重定向可能在校验前清空已有文件，保存时建议用 --output。
@@ -107,33 +116,69 @@ function writeStandardOutput(text) {
   }
 }
 
+function parseOptions(args) {
+  const flags = new Map();
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (!outputFlags.includes(flag) || flags.has(flag)) return { error: usage };
+    const needsValue = flag === '--output' || flag === '--metric';
+    const value = needsValue ? args[++i] : true;
+    if (needsValue && (!value || value.startsWith('-'))) return { error: usage };
+    flags.set(flag, value);
+  }
+  const outputPath = flags.get('--output');
+  if (outputPath) {
+    const name = basename(outputPath);
+    if (remotePath.test(outputPath) || !name || name === '.' || name === '..' || !outputPath.endsWith(name)) {
+      return { error: '请选择本地输出文件。' };
+    }
+  }
+  const selectedFormats = formats.filter((flag) => flags.has(flag));
+  if (selectedFormats.length > 1) return { error: usage };
+  const [format] = selectedFormats;
+  const changesOnly = flags.has('--changes-only');
+  const metric = flags.get('--metric');
+  if (changesOnly && format !== '--compare' && format !== '--compare-html') {
+    return { error: '--changes-only 请搭配 --compare 或 --compare-html 使用。' };
+  }
+  if (metric && format !== '--csv' && format !== '--html') return { error: '--metric 请搭配 --csv 或 --html 使用。' };
+  if (metric && !metricIds.includes(metric)) return { error: '未知指标，请用 --list-metrics 查看可用的指标名。' };
+  return { format, changesOnly, metric, hideTime: flags.has('--hide-time'), outputPath };
+}
+
+function serialize(summaries, { format, changesOnly, metric, hideTime }) {
+  if (metric) {
+    if (summaries.length < 2) return { error: '--metric 至少需要 2 份摘要。' };
+    const render = format === '--csv' ? exportTrendMetricCSV : exportTrendMetricHTML;
+    return { output: render(summaries, metric) };
+  }
+  if (format === '--compare' || format === '--compare-html') {
+    if (summaries.length !== 2) return { error: `${format} 需要恰好 2 份摘要，展开后共 ${summaries.length} 份。` };
+    const compare = format === '--compare' ? exportComparisonCSV : exportComparisonHTML;
+    return { output: compare(summaries[0], summaries[1], { hideTime, changesOnly }) };
+  }
+  if (format === '--html') return { output: exportReportHTML(summaries) };
+  if (format === '--csv') return { output: exportTrendsCSV(summaries, { hideTime }) };
+  const json = exportSummaryFile(summaries, { hideTime });
+  return { output: json && json + '\n' };
+}
+
 async function run() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--help') return writeStandardOutput(usage + '\n');
+  if (args.length === 1 && args[0] === '--list-metrics') {
+    const labels = metricIds.map((id) => id + '\t' + trendMetricLabel(id));
+    return writeStandardOutput(labels.join('\n') + '\n');
+  }
   const collection = args.indexOf('--collection');
-  const options = collection < 0 ? args : args.slice(0, collection);
   const paths = collection < 0 ? null : args.slice(collection + 1);
   if (paths?.includes('--collection')) return '--collection 只能使用一次。同名文件请写为 ./--collection。';
-  if (paths?.includes('--help')) return '--help 请单独使用。同名文件请写为 ./--help。';
-  const misplaced = paths?.find((path) => path === '--output' || outputFlags.includes(path));
+  const standalone = paths?.find((path) => path === '--help' || path === '--list-metrics');
+  if (standalone) return `${standalone} 请单独使用。同名文件请写为 ./${standalone}。`;
+  const misplaced = paths?.find((path) => outputFlags.includes(path));
   if (misplaced) return `请将输出选项 ${misplaced} 放在 --collection 之前。输入文件与选项同名时，请在文件名前加 ./。`;
-  const outputIndex = options.indexOf('--output');
-  let outputPath;
-  if (outputIndex !== -1) {
-    outputPath = options[outputIndex + 1];
-    if (!outputPath || outputPath.startsWith('-')) return usage;
-    const name = basename(outputPath);
-    if (remotePath.test(outputPath) || !name || name === '.' || name === '..' || !outputPath.endsWith(name)) {
-      return '请选择本地输出文件。';
-    }
-    options.splice(outputIndex, 2);
-  }
-  if (new Set(options).size !== options.length) return usage;
-  if (options.some((flag) => !outputFlags.includes(flag))) return usage;
-  const selectedFormats = options.filter((flag) => formats.includes(flag));
-  if (selectedFormats.length > 1) return usage;
-  const [format] = selectedFormats;
-  const hideTime = options.includes('--hide-time');
+  const options = parseOptions(collection < 0 ? args : args.slice(0, collection));
+  if (options.error) return options.error;
 
   const summaries = [];
   if (!paths) {
@@ -152,23 +197,11 @@ async function run() {
   }
 
   // 所有输入都通过校验才写入。CSV 自带 UTF-8 BOM 和末行 CRLF。
-  let output;
-  if (format === '--html') {
-    output = exportReportHTML(summaries);
-    if (!output) return '无法生成匿名统计 HTML。';
-  } else if (format === '--compare') {
-    if (summaries.length !== 2) return `--compare 需要恰好 2 份摘要，展开后共 ${summaries.length} 份。`;
-    output = exportComparisonCSV(summaries[0], summaries[1], { hideTime });
-  } else if (format === '--csv') {
-    output = exportTrendsCSV(summaries, { hideTime });
-  } else {
-    const json = exportSummaryFile(summaries, { hideTime });
-    if (!json) return '无法生成匿名统计摘要。';
-    output = json + '\n';
-  }
-  if (!outputPath) return writeStandardOutput(output);
+  const { output, error } = serialize(summaries, options);
+  if (!output) return error || '无法生成匿名统计摘要。';
+  if (!options.outputPath) return writeStandardOutput(output);
   try {
-    saveNewFile(outputPath, output);
+    saveNewFile(options.outputPath, output);
   } catch (error) {
     if (error.code === 'EEXIST') return '输出文件已存在，请选择新的文件名。';
     return '无法写入匿名统计摘要。请确认目标目录可写并支持硬链接。';

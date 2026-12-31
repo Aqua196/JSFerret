@@ -31,7 +31,7 @@ function csv(rows) {
   return '\uFEFF' + rows.map((row) => row.join(',')).join('\r\n') + '\r\n';
 }
 
-export function exportComparisonCSV(a, b, { hideTime = false } = {}) {
+export function exportComparisonCSV(a, b, { hideTime = false, changesOnly = false } = {}) {
   const left = metadata(a);
   const right = metadata(b);
   const diff = compareSummaries(a, b);
@@ -39,13 +39,12 @@ export function exportComparisonCSV(a, b, { hideTime = false } = {}) {
   if (!hideTime && !hasUndatedSummary([a, b])) {
     rows.push(['摘要', timestampLabel, timestamp(a.exportedAt), timestamp(b.exportedAt), '']);
   }
-  rows.push(
-    ...metadataLabels.map((label, i) => ['摘要', label, left[i], right[i], '']),
-    ...REPORT_METRICS.map(({ group, key, title, label }) => {
-      const item = diff[group][key];
-      return [title, label, number(item.a), number(item.b), number(item.delta)];
-    }),
-  );
+  rows.push(...metadataLabels.map((label, i) => ['摘要', label, left[i], right[i], '']));
+  for (const { group, key, title, label } of REPORT_METRICS) {
+    const item = diff[group][key];
+    if (changesOnly && item.delta === 0) continue;
+    rows.push([title, label, number(item.a), number(item.b), number(item.delta)]);
+  }
   return csv(rows);
 }
 

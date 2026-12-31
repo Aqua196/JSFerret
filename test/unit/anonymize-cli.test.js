@@ -15,8 +15,9 @@ import { exportJSON } from '../../src/core/export.js';
 import {
   exportSummaryCollection, exportSummaryFile, MAX_SUMMARIES, parseSummaryFile, SUMMARY_MAX_BYTES,
 } from '../../src/core/summary.js';
-import { exportComparisonCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
-import { exportReportHTML } from '../../src/shared/report-html.js';
+import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
+import { exportComparisonHTML, exportReportHTML, exportTrendMetricHTML } from '../../src/shared/report-html.js';
+import { REPORT_METRICS, trendMetricLabel } from '../../src/shared/report-metrics.js';
 
 const cli = fileURLToPath(new URL('../../tools/anonymize.mjs', import.meta.url));
 const marker = 'private-cli-marker';
@@ -106,6 +107,7 @@ test('无法读取标准输入或写入标准输出时安全失败', (t) => {
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }, ['--csv']), /写入/);
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }, ['--html']), /写入/);
   checkFailure(run({ stdio: ['pipe', readOnly, 'pipe'] }, ['--help']), /无法写入标准输出/);
+  checkFailure(run({ stdio: ['pipe', readOnly, 'pipe'] }, ['--list-metrics']), /无法写入标准输出/);
 });
 
 function fixture(t) {
@@ -138,6 +140,8 @@ test('--output 写入的 JSON、CSV 和 HTML 与标准输出逐字节一致，�
     [['--csv'], ['--hide-time', ...batch], '趋势.csv'],
     [['--compare', '--hide-time'], batch, '对比.csv'],
     [['--html'], batch, '离线统计.html'],
+    [['--metric', 'files.total'], ['--html', ...batch], '单项趋势.html'],
+    [['--compare-html'], ['--changes-only', ...batch], '变化.html'],
   ];
   for (const [before, after, filename] of cases) {
     const expected = run({ input: current }, [...before, ...after]);
@@ -310,7 +314,7 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
 
 test('批量命令在读取前指出放错位置的选项，错误信息省略文件路径', (t) => {
   const { directory, valid, other } = fixture(t);
-  for (const flag of ['--csv', '--compare', '--html', '--hide-time', '--output']) {
+  for (const flag of ['--csv', '--compare', '--html', '--compare-html', '--metric', '--changes-only', '--hide-time', '--output']) {
     const result = run({}, ['--collection', other, valid, flag, other]);
     checkFailure(result, /输出选项.*放在 --collection 之前.*同名/);
     assert.ok(result.stderr.includes(flag));
@@ -318,6 +322,7 @@ test('批量命令在读取前指出放错位置的选项，错误信息省略�
   checkFailure(run({}, ['--output', other, '--collection', valid, '--hide-time', valid]), /--hide-time.*--collection 之前/);
   checkFailure(run({}, ['--collection', other, valid, '--collection']), /--collection 只能使用一次.*\.\/--collection/);
   checkFailure(run({}, ['--collection', other, valid, '--help']), /--help 请单独使用.*\.\/--help/);
+  checkFailure(run({}, ['--collection', other, valid, '--list-metrics']), /--list-metrics 请单独使用.*\.\/--list-metrics/);
   assert.deepEqual(readdirSync(directory), [basename(valid)]);
 });
 
@@ -492,6 +497,67 @@ test('无时间序列遵守原始字节数和展开上限，非法成员导致�
   file.summaries = [item, { ...item, exportedAt: null }];
   writeFileSync(other, JSON.stringify(file));
   checkFailure(run({}, ['--csv', '--collection', valid, other]), /第 2 份报告.*无时间序列/);
+});
+
+test('单项趋势使用完整指标清单，HTML 和 CSV 只含所选计数、状态与相邻差值', (t) => {
+  const { valid, other } = fixture(t);
+  const list = run({ input: marker }, ['--list-metrics']);
+  assert.equal(list.status, 0);
+  assert.equal(list.stderr, '');
+  const ids = REPORT_METRICS.map(({ group, key }) => group + '.' + key);
+  assert.equal(new Set(ids).size, 21);
+  assert.deepEqual(list.stdout.trim().split('\n'), ids.map((id) => id + '\t' + trendMetricLabel(id)));
+  const entries = [anonymizeReport(old), anonymizeReport(current)];
+  writeFileSync(other, old);
+  for (const [flag, render] of [['--csv', exportTrendMetricCSV], ['--html', exportTrendMetricHTML]]) {
+    const metric = 'losses.droppedFiles';
+    const args = [flag, '--metric', metric];
+    const output = run({}, [...args, '--collection', other, valid]);
+    assert.equal(output.status, 0);
+    assert.equal(output.stderr, '');
+    assert.equal(output.stdout, render(entries, metric));
+    assert.doesNotMatch(output.stdout, /2026-|03:04|UTC|private-cli|文件总数|置信度发现/);
+    const sequence = exportSummaryFile(entries, { hideTime: true });
+    assert.equal(run({ input: sequence }, [...args, '--hide-time']).stdout, output.stdout);
+  }
+});
+
+test('对比筛选保留未知值，差值方向按输入顺序，保留阈值与完整性', () => {
+  const a = anonymizeReport(current);
+  const b = anonymizeReport(old);
+  b.counts.api = b.confidence.high = 4;
+  const input = exportSummaryCollection([b, a]);
+  const html = run({ input }, ['--compare-html', '--changes-only']);
+  assert.equal(html.status, 0);
+  assert.equal(html.stdout, exportComparisonHTML(b, a, { changesOnly: true }));
+  assert.doesNotMatch(html.stdout, /2026-|UTC|private-cli|文件状态/);
+  assert.match(html.stdout, /完整性未知/);
+  assert.equal(run({ input }, ['--compare-html']).stdout, exportComparisonHTML(b, a));
+  const csv = run({ input }, ['--changes-only', '--compare', '--hide-time']);
+  assert.equal(csv.status, 0);
+  assert.match(csv.stdout, /发现类别,合计,4,1,-3\r\n/);
+  assert.match(csv.stdout, /截断与丢弃,截断文件,,0,\r\n/);
+  assert.doesNotMatch(csv.stdout, /文件状态|时间|private-cli/);
+  const same = run({ input: exportSummaryCollection([a, a]) }, ['--compare', '--changes-only']);
+  assert.equal(same.stdout.trim().split('\r\n').length, 4);
+  assert.match(same.stdout, /摘要,导出时间（UTC）/);
+});
+
+test('导出选项冲突、指标错误或摘要不足时不产生目标文件，不回显指标参数', (t) => {
+  const { directory, valid, other } = fixture(t);
+  for (const [args, reason] of [
+    [['--html', '--metric', marker], /未知指标.*--list-metrics/],
+    [['--csv', '--metric', 'files.total'], /至少需要 2 份/],
+    [['--compare-html'], /恰好 2 份/],
+    [['--metric', 'files.total'], /搭配 --csv 或 --html/],
+    [['--compare', '--metric', 'files.total'], /搭配 --csv 或 --html/],
+    [['--csv', '--changes-only'], /搭配 --compare 或 --compare-html/],
+    [['--html', '--metric'], /用法/],
+    [['--html', '--metric', 'files.total', '--metric', 'files.ok'], /用法/],
+    [['--compare-html', '--html'], /用法/],
+    [['--list-metrics'], /用法/],
+  ]) checkFailure(run({ input: current }, ['--output', other, ...args]), reason);
+  assert.deepEqual(readdirSync(directory), [basename(valid)]);
 });
 
 test('对比、趋势和 HTML 输出互斥，输出选项不可重复', () => {
