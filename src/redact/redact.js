@@ -71,7 +71,10 @@ function renderSummary() {
   const summary = summaries[preview.selectedIndex];
   if (!summary) return;
   const { meta, warning, tables } = summaryContent(summary);
-  if (hideTime.checked) meta.unshift(h('span', {}, `第 ${preview.selectedIndex + 1} / ${summaries.length} 份`));
+  if (hideTime.checked || summaries.length > 1) {
+    const position = `第 ${preview.selectedIndex + 1} / ${summaries.length} 份`;
+    meta.unshift(h('span', { class: !hideTime.checked && 'print-position' }, position));
+  }
   $('meta').replaceChildren(...meta);
   $('warning').textContent = warning;
   $('warning').hidden = !warning;

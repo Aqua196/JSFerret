@@ -220,11 +220,14 @@ function renderRange(count) {
   $('btn-range-clear').disabled = !filtered;
   rangeButton.classList.toggle('filtered', filtered);
   const actions = input.disabled ? '打印和对比' : '下载、打印和对比';
+  const total = `共 ${summaries.length} 份摘要`;
   const bounds = `第 ${rangeStart.value} 至 ${rangeEnd.value} 份`;
-  let rangeNote = restricted ? `共 ${summaries.length} 份摘要，${actions}仅包含${bounds}。` : '';
+  let rangeNote = restricted ? `${total}，${actions}仅包含${bounds}。` : '';
+  let printNote = restricted ? `${total}，取${bounds}。` : '';
   if (filters.length) {
     const scope = restricted ? bounds : `全部 ${summaries.length} 份`;
     rangeNote = `${scope}中，符合“${filters.join('、')}”的有 ${count} 份。`;
+    printNote = (restricted ? total + '，' : '') + rangeNote + '“较上一份”按表中相邻两份计算。';
     rangeNote += count >= 2 ? `${actions}只包含筛选结果，差值按显示顺序计算。` : '请调整筛选条件，至少需要 2 份才能查看趋势。';
   }
   if (filtered && count >= 2 && hideTime.checked) {
@@ -232,6 +235,7 @@ function renderRange(count) {
       : 'HTML、CSV、JSON 和对比从 1 开始编号，打印保留原序号。';
   }
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
+  $('print-range').textContent = count >= 2 ? printNote : '';
 }
 
 function render() {

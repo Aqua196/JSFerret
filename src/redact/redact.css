@@ -63,6 +63,7 @@
 #organize-status { flex: 1; color: var(--fg-2); }
 
 @media screen {
+  #meta .print-position { display: none; }
   #preview:not([hidden]) ~ #meta .full-time { display: none; }
 }
 @media screen and (max-width: 640px), screen and (max-height: 420px) {

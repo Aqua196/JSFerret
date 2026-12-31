@@ -101,6 +101,14 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       active.join() === 'btn-append' && !await page.locator('.dragging').count() &&
       await page.inputValue('#summary') === '1' && await page.locator('#summary option').count() === 3 &&
       (await page.textContent('#feedback')).includes('已在末尾追加 2 份，共 3 份'));
+    await page.emulateMedia({ media: 'print' });
+    check('报告预览：同一导出时间的多份摘要单独打印时保留当前序号和时间',
+      await page.isHidden('#preview') && (await page.innerText('#meta')).includes('第 2 / 3 份') &&
+      await page.getAttribute('#meta time', 'datetime') === saved.summary.exportedAt &&
+      (await page.innerText('#meta time')).includes('UTC'));
+    await page.emulateMedia({ media: 'screen' });
+    check('报告预览：返回屏幕后只在选择器展示带时间摘要的序号',
+      await page.inputValue('#summary') === '1' && !(await page.innerText('#meta')).includes('第 2 / 3 份'));
     await page.press('#btn-organize', 'Enter');
     const blocked = await dropFile(page, '#btn-append', saved.text);
     check('报告预览：整理时拖入文件不会改变当前预览或打断对话框',

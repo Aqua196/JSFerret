@@ -56,7 +56,12 @@ async function checkFilters(page, check, shots) {
   await completeness.selectOption('complete');
   check('摘要筛选：范围、最低置信度和报告完整性取交集，按筛选后的相邻项计算差值',
     await values() === '75,59,82,94' && (await rows.locator('.delta').allTextContents()).join() === '—,-16,+23,+12' &&
-    await page.isHidden('#warnings') && (await page.innerText('#range-note')).includes('4 份'));
+    await page.isHidden('#warnings') && (await page.innerText('#range-note')).includes('4 份') && await page.isHidden('#print-range'));
+  await page.emulateMedia({ media: 'print' });
+  check('摘要筛选：打印列出整批数量、起止范围、两项条件及差值口径',
+    await page.isHidden('#range-note') && await page.isVisible('#print-range') &&
+    /共 8 份摘要.*第 2 至 8 份.*最低置信度为低、完整.*4 份.*表中相邻两份/.test(await page.innerText('#print-range')));
+  await page.emulateMedia({ media: null });
   await page.selectOption('#range-start', '1');
   await page.check('#hide-time');
   await page.selectOption('#point-index', '5');
@@ -78,6 +83,7 @@ async function checkFilters(page, check, shots) {
   await page.emulateMedia({ media: 'print' });
   check('摘要筛选：打印保留可见项及其原序号，省略筛选条件栏',
     await page.isHidden('#range-panel') && await page.isVisible('#trend-print-chart') && await rows.count() === 5 &&
+    /全部 8 份中.*最低置信度为低、完整.*5 份.*表中相邻两份/.test(await page.innerText('#print-range')) &&
     await rows.nth(1).locator('th').textContent() === '第 5 份');
   // 解除媒体模拟，后面的首次打印要由浏览器自行切换到打印样式。
   await page.emulateMedia({ media: null });
@@ -102,7 +108,8 @@ async function checkFilters(page, check, shots) {
   await page.uncheck('#hide-time');
   await page.press('#btn-range', 'Enter');
   check('摘要筛选：显示全部恢复原有八份记录', !await confidence.inputValue() && !await completeness.inputValue() &&
-    await page.locator('#points time').count() === 8 && await page.isDisabled('#btn-range-clear'));
+    await page.locator('#points time').count() === 8 && await page.isDisabled('#btn-range-clear') &&
+    !await page.textContent('#print-range'));
 }
 
 async function checkHiddenTime(page, importFiles, check, shots) {
@@ -483,6 +490,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：打印仅包含所选记录并隐藏范围控件',
       await page.locator('#points tr:visible').count() === 4 && (await values()).join() === '35,60,75,59' &&
       await paper.isVisible() && (await paper.getAttribute('aria-label')).includes('4 个已知值，最高 75') &&
+      await page.innerText('#print-range') === '共 8 份摘要，取第 3 至 6 份。' &&
       await page.isHidden('#range-note') && await page.isHidden('#btn-range'));
     await page.emulateMedia({ media: 'screen' });
     await page.press('#btn-range', 'Enter');

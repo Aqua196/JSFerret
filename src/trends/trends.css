@@ -149,6 +149,7 @@ meter::-moz-meter-bar { background: var(--accent); }
 #point-detail strong { color: var(--accent); }
 #point-detail .point-time { color: var(--fg-2); margin-left: auto; }
 @media screen {
+  #print-range { display: none; }
   #points tr[aria-current] { background: var(--accent-bg); box-shadow: inset 3px 0 var(--accent); }
 }
 @media (forced-colors: active) {
@@ -228,6 +229,7 @@ meter::-moz-meter-bar { background: var(--accent); }
   #metric-overview { display: none; }
   .action, label, select, #range-panel, #range-note, #undo-removal, #trend-inspector { display: none; }
   body { font-size: 9pt; }
+  #print-range { margin-top: 1mm; color: var(--fg-2); break-after: avoid; }
   #overview { margin-top: 2mm; break-inside: avoid; }
   .metric-name { display: block; }
   #overview dl { margin-top: 1mm; gap: 1mm 3mm; }
