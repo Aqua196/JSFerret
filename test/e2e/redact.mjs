@@ -3,6 +3,23 @@ import path from 'node:path';
 import { exportSummaryCollection, parseSummary, parseSummaryFile } from '../../src/core/summary.js';
 import { exportTrendsCSV } from '../../src/shared/report-csv.js';
 
+async function dropFile(page, target, text) {
+  return page.locator(target).evaluate((element, content) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([content], 'test.json', { type: 'application/json' }));
+    const drag = (node, type) => node.dispatchEvent(new DragEvent(type, {
+      dataTransfer: transfer, bubbles: true, cancelable: true,
+    }));
+    // 从外层替换区移到目标，只有最终落点应该高亮并处理文件。
+    drag(document.getElementById('source'), 'dragenter');
+    drag(element, 'dragenter');
+    drag(element, 'dragover');
+    const active = [...document.querySelectorAll('.dragging')].map((area) => area.id);
+    drag(element, 'drop');
+    return active;
+  }, text);
+}
+
 export async function checkRedaction({ context, popup, report, shots, check, protectedText }) {
   const [page] = await Promise.all([context.waitForEvent('page'), popup.click('#btn-sessions')]);
   const current = JSON.parse(report);
@@ -56,6 +73,12 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.press('#btn-pick', 'Enter')]);
     await chooser.setFiles(file(report));
     await page.waitForSelector('#result');
+    check('报告预览：键盘选择单份文件后直达摘要，保留追加和替换提示',
+      await page.isVisible('#result-title:focus') && await page.isHidden('#hint p') &&
+      /追加.*替换整批/.test(await page.innerText('#replace-note')));
+    await page.press('#replace-note', 'Enter');
+    check('报告预览：可用键盘展开文件要求', await page.isVisible('#hint p') &&
+      (await page.innerText('#hint p')).includes('16 MiB'));
     const saved = await save();
     check('报告脱敏：完整报告在本地转换，匿名下载保留原时间、阈值、发现和文件计数',
       saved.summary?.version === 1 && saved.summary.exportedAt === current.exportedAt &&
@@ -69,12 +92,30 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     const reopened = await save();
     check('报告预览：单份统计摘要可单独打开、打印和下载', reopened.text === saved.text &&
       await page.isEnabled('#btn-print') && await page.isHidden('#preview') && safe(await page.content()));
+    const active = await dropFile(page, '#btn-append', exportSummaryCollection([saved.summary, saved.summary]));
+    await page.waitForSelector('#summary option:nth-child(3)', { state: 'attached' });
+    check('报告预览：拖到追加按钮只追加一次，自动预览新增首份',
+      active.join() === 'btn-append' && !await page.locator('.dragging').count() &&
+      await page.inputValue('#summary') === '1' && await page.locator('#summary option').count() === 3 &&
+      (await page.textContent('#feedback')).includes('已在末尾追加 2 份，共 3 份'));
+    await page.press('#btn-organize', 'Enter');
+    const blocked = await dropFile(page, '#btn-append', saved.text);
+    check('报告预览：整理时拖入文件不会改变当前预览或打断对话框',
+      !blocked.length && await page.isVisible('#organize') && await page.locator('#summary option').count() === 3);
+    await page.keyboard.press('Escape');
+    await page.focus('#btn-pick');
+    const replacing = await dropFile(page, '#source', saved.text);
+    await page.waitForSelector('#result');
+    check('报告预览：拖到外层区域会替换整批并保留原焦点', replacing.join() === 'source' &&
+      await page.isVisible('#btn-pick:focus') &&
+      await page.locator('#summary option').count() === 1 && await page.isHidden('#preview'));
     const [more] = await Promise.all([page.waitForEvent('filechooser'), page.press('#btn-append', 'Enter')]);
     const later = { ...saved.summary, exportedAt: '2030-08-13T10:11:12.345Z' };
     await more.setFiles([file(JSON.stringify(later)), file(report)]);
     await page.waitForSelector('#summary option:nth-child(3)', { state: 'attached' });
     check('报告预览：追加混合输入后自动预览第一份新增摘要',
       await page.inputValue('#summary') === '1' && await page.getAttribute('#meta time', 'datetime') === later.exportedAt &&
+      await page.isVisible('#summary:focus') && (await page.textContent('#feedback')).includes('共 3 份') &&
       !await page.inputValue('#append-files') && !await page.isVisible('#btn-restore'));
     await page.check('#print-all');
     await page.press('#hide-time', 'Space');
@@ -138,7 +179,9 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     check('报告预览：摘要超过 32 KiB 时禁止下载', await cleared() && (await page.innerText('#error')).includes('32 KiB'));
     const full = exportSummaryCollection(Array(30).fill(saved.summary));
     await load(full);
+    const fullDrop = await dropFile(page, '#btn-append', saved.text);
     check('报告预览：处理满 30 份仍可下载与替换，隐藏追加入口', await page.isHidden('#btn-append') &&
+      !fullDrop.length && await page.locator('#summary option').count() === 30 &&
       await page.isEnabled('#btn-collection') && await page.isEnabled('#btn-pick'));
     await page.setViewportSize({ width: 320, height: 242 });
     await page.press('#btn-organize', 'Enter');
@@ -304,7 +347,8 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await page.emulateMedia({ media: 'screen' });
     await page.click('#btn-clear');
     check('报告脱敏：清空后移除旧内容并恢复键盘焦点',
-      await cleared() && await page.evaluate(() => document.activeElement.id === 'btn-pick'));
+      await cleared() && await page.isVisible('#hint p') && await page.isHidden('#replace-note') &&
+      await page.evaluate(() => document.activeElement.id === 'btn-pick'));
     // 保留旧读取的回调，分别在清空和更换文件后送达。新任务不能接收其内容或失败原因。
     await page.evaluate(() => {
       const Reader = window.FileReader;

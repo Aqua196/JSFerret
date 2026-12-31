@@ -6,7 +6,7 @@ import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { readSummaryFile } from '../shared/summary-input.js';
-import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
+import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { exportComparisonCSV, LOSS_LABELS, reportStatus } from '../shared/report-csv.js';
 
 const page = document.querySelector('main');
@@ -18,6 +18,7 @@ const hideTime = $('hide-time');
 const importErrors = {
   read: '读取失败，请重新选择文件。',
   encoding: '无法按 UTF-8 解码，请使用 UTF-8 编码的 JSON。',
+  duplicate: '含有重复的 JSON 字段，请检查文件。',
   size: '超过 32 KiB。完整报告请先用「报告脱敏」生成摘要。',
   invalid: '损坏或格式不符，请从 JSFerret 重新导出匿名摘要 JSON。',
   report: '是完整报告，请先用「报告脱敏」生成摘要。',
@@ -40,10 +41,11 @@ function summaryDetails({ summary, collection }) {
   const position = collection
     ? h('span', { class: 'position' }, `第 ${collection.indexOf(summary) + 1} / ${collection.length} 份 · `)
     : '';
-  return [
-    hideTime.checked ? position : h('time', { datetime: summary.exportedAt }, position, formatReportTime(summary.exportedAt)),
-    h('span', {}, `最低置信度为${CONFIDENCE_TEXT[summary.minConfidence]} · ${reportStatus(summary)}`),
-  ];
+  const status = h('span', {}, `最低置信度为${CONFIDENCE_TEXT[summary.minConfidence]} · ${reportStatus(summary)}`);
+  if (hideTime.checked) return [position, status];
+  const { dateTime, zone } = reportTimeParts(summary.exportedAt);
+  const local = h('span', { class: collection && 'position' }, dateTime + ' ');
+  return [h('time', { datetime: summary.exportedAt }, position, local, zone), status];
 }
 
 function renderSource(side) {
@@ -53,13 +55,12 @@ function renderSource(side) {
   const items = entry?.collection || [];
   select.hidden = !items.length;
   select.disabled = !!loading;
-  select.replaceChildren(...items.map((item, index) => {
-    const label = hideTime.checked ? `第 ${index + 1} / ${items.length} 份`
-      : `${index + 1}/${items.length} · ${formatReportTime(item.exportedAt)}`;
-    return h('option', { value: index }, label);
-  }));
+  select.replaceChildren(...summaryOptions(items, hideTime.checked));
   if (items.length) select.selectedIndex = items.indexOf(entry.summary);
   const label = side === 'a' ? '基准 A' : '对比 B';
+  const pick = $(`pick-${side}`);
+  pick.textContent = entry?.summary ? '更换 JSON' : '导入 JSON';
+  pick.setAttribute('aria-label', `${pick.textContent} 作为${label}`);
   $(`error-${side}`).textContent = entry?.error ? `${label} · ${entry.error}` : '';
   const meta = $(`meta-${side}`);
   if (entry?.summary && !loading) meta.replaceChildren(...summaryDetails(entry));
@@ -124,8 +125,8 @@ function renderSources() {
   $('save-pair').hidden = $('comparison').hidden;
   $('btn-collection').textContent = hidden ? '保存无时间序列 JSON' : '保存匿名合集 JSON';
   $('collection-hint').textContent = hidden
-    ? '仅保存当前两份摘要，省略导出时间。重新导入时保留 A、B 顺序。'
-    : '按 A、B 顺序保存当前两份摘要，保留原始导出时间。重新导入时按时间排序。';
+    ? '省略时间，再次导入保留 A、B 顺序。'
+    : '保存当前 A、B，再次导入按时间排序。';
 }
 
 function render(pairError = '') {
@@ -136,6 +137,9 @@ function render(pairError = '') {
   const b = entries.b?.summary;
   const loading = pendingPair || entries.a?.loading || entries.b?.loading;
   const ready = Boolean(a && b) && !loading;
+  if (ready && $('comparison').hidden) $('pair-guide').open = false;
+  $('pick-pair').textContent = a || b ? '更换两份摘要' : '同时导入两份摘要';
+  $('pair-hint').textContent = a || b ? '拖入两份替换 A、B' : '可拖入两个单份摘要 JSON';
   $('btn-swap').disabled = !ready;
   $('btn-csv').disabled = !ready;
   $('btn-print').disabled = !ready;
@@ -208,7 +212,13 @@ export function importSummaryText(text) {
   return readSummaries('a', () => inspectSummaryFile(text), '摘要无效，请重新导入。', { replaceFile: true });
 }
 
-async function readPair(files) {
+function focusComparison(button) {
+  if ($('comparison').hidden || document.activeElement !== button) return;
+  changesOnly.focus({ preventScroll: true });
+  changesOnly.scrollIntoView({ block: 'center' });
+}
+
+async function readPair(files, keyboard) {
   // 使两侧之前挂起的读取失效，只保留已经校验过的选择。
   pendingPair = null;
   for (const side of ['a', 'b']) {
@@ -237,15 +247,18 @@ async function readPair(files) {
   entries.b = { summary: pair[1] };
   changesOnly.checked = false;
   render();
+  if (keyboard) focusComparison($('pick-pair'));
 }
 
 bindFileInput($('file-pair'), $('pick-pair'), readPair);
 
 for (const side of ['a', 'b']) {
   const input = $(`file-${side}`);
-  bindFileInput(input, $(`pick-${side}`), (files) => {
-    readSummaries(side, () => files.length === 1 ? readSummaryFile(files[0]) : null,
+  const pick = $(`pick-${side}`);
+  bindFileInput(input, pick, async (files, keyboard) => {
+    const success = await readSummaries(side, () => files.length === 1 ? readSummaryFile(files[0]) : null,
       '每侧一次只能导入一个摘要、合集或序列文件。', { replaceFile: true });
+    if (success && keyboard) focusComparison(pick);
   });
   const select = $(`collection-${side}`);
   select.addEventListener('change', () => {
@@ -289,6 +302,7 @@ export function clear() {
   pendingPair = null;
   entries.a = null;
   entries.b = null;
+  $('pair-guide').open = true;
   hideTime.checked = false;
   render();
 }

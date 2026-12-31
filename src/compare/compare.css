@@ -8,7 +8,11 @@
   border: 1px dashed var(--fg-3);
   border-radius: 6px;
 }
-#pair-hint, #collection-hint { flex: 1 1 280px; margin: 0; }
+#pair-guide { flex: 1 1 116px; }
+#pair-guide[open] { flex-basis: 320px; }
+#pair-hint { padding-block: 4px; cursor: pointer; }
+#pair-hint:hover, #pair.dragging #pair-hint { color: var(--accent); }
+#collection-hint { flex: 1 1 240px; margin: 0; }
 #save-pair { margin-top: 12px; column-gap: 12px; }
 #pick-pair { color: var(--accent); background: var(--accent-bg); font-weight: 600; }
 #pick-pair:hover { border-color: var(--accent); }
@@ -16,17 +20,17 @@
 .source { background: var(--bg-2); padding: 12px; border-radius: 6px; }
 .source button { color: var(--accent); background: var(--bg); }
 .source button:hover { background: var(--accent-bg); }
+.source h3 { min-width: max-content; }
 .source time { display: block; font-size: 13px; color: var(--fg); }
 .source select { width: 100%; margin-top: 10px; text-overflow: ellipsis; }
 @media screen {
   .position { display: none; }
+  .source select:not([hidden]) + p { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+  .source select:not([hidden]) + p time { color: inherit; }
   .source:has([role="status"] span) { border-style: solid; }
   #tables:has(.wide) { grid-template-columns: minmax(0, 1fr); }
   #tables:has(.wide) th:first-child { width: 22%; }
   #tables td { white-space: nowrap; }
-}
-@media screen and (min-width: 880px), screen and (min-width: 460px) and (max-width: 740px) {
-  .source select:not([hidden]) + p time { display: none; }
 }
 #session-picker {
   width: min(480px, 100% - 24px);
@@ -92,9 +96,13 @@ th:first-child { width: 34%; }
   #tables:has(.wide) td::before { content: attr(data-label); color: var(--fg-2); font-weight: 400; }
   #tables:has(.wide) tbody tr { padding-bottom: 6px; }
 }
+@media screen and (max-width: 560px) {
+  #source-title { flex-basis: 80px; }
+}
 @media screen and (max-width: 400px) {
-  .source h3 { flex-basis: 100%; }
-  .source select { padding-inline: 4px; font-size: 12px; }
+  .source:has(.extension-only) h3 { flex-basis: 100%; }
+  .source { padding: 8px; }
+  .source select { padding-inline: 2px; font-size: 12px; letter-spacing: -0.15px; }
   #session-picker { padding: 12px; }
 }
 @media screen and (max-width: 310px) {

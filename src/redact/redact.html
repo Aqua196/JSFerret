@@ -22,11 +22,14 @@
         <input id="file" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
         <button id="btn-pick" type="button" class="primary" aria-describedby="hint">选择 JSON 文件</button>
         <input id="append-files" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
-        <button id="btn-append" type="button" aria-describedby="hint" hidden>追加文件</button>
+        <button id="btn-append" class="drop-area" type="button" aria-describedby="replace-note" hidden>追加文件</button>
         <button id="btn-restore" type="button" aria-describedby="error" hidden></button>
         <button id="btn-clear" type="button" disabled>清空</button>
       </div>
-      <p id="hint" class="hint">可一起拖入 JSFerret 完整报告（每份最多 16 MiB）、摘要、合集或无时间序列（每份最多 32 KiB），共 1 至 30 份摘要。<br>在本地移除站点和明细，保留置信度、状态、计数和可选的导出时间。<span id="replace-note" hidden>再次拖入会替换当前预览。</span></p>
+      <details id="hint" class="hint" open>
+        <summary id="replace-note" hidden></summary>
+        <p>可一起拖入 JSFerret 完整报告（每份最多 16 MiB）、摘要、合集或无时间序列（每份最多 32 KiB），共 1 至 30 份摘要。<br>在本地移除站点和明细，保留置信度、状态、计数和可选的导出时间。</p>
+      </details>
       <div class="time-privacy">
         <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
         <span id="time-hint">预览、打印、下载和转交均省略时间。无时间 JSON 可按原顺序重新导入。</span>
@@ -36,7 +39,7 @@
     </section>
     <section id="result" aria-labelledby="result-title" hidden>
       <div class="heading">
-        <h2 id="result-title">匿名统计摘要</h2>
+        <h2 id="result-title" tabindex="-1">匿名统计摘要</h2>
         <button id="btn-print" type="button" aria-describedby="print-hint" disabled>打印 / 保存 PDF</button>
         <button id="btn-csv" type="button" disabled>下载 CSV</button>
         <button id="btn-download" type="button" class="primary" disabled>下载摘要 JSON</button>
@@ -54,7 +57,7 @@
         <label class="print-all"><input id="print-all" type="checkbox" autocomplete="off">合并打印全部摘要</label>
       </div>
       <p id="meta"></p>
-      <p id="warning" hidden></p>
+      <p id="warning" role="status" hidden></p>
       <div id="tables"></div>
       <p class="hint" id="next">
         <span>将匿名摘要送到新标签页</span>
@@ -66,7 +69,7 @@
     <div id="print-batch"></div>
     <dialog id="organize" aria-labelledby="organize-title" aria-describedby="organize-help">
       <h2 id="organize-title">整理摘要</h2>
-      <p id="organize-help" class="hint">勾选要保留的摘要，调整右侧序号。应用后，预览、下载和打印都使用这份清单。</p>
+      <p id="organize-help" class="hint">按勾选和序号更新预览、下载和打印。</p>
       <div class="heading organize-actions">
         <label><input id="organize-all" type="checkbox" aria-controls="organize-list" autofocus>全选</label>
         <button id="organize-original" type="button">恢复原序</button>

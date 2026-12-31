@@ -1,3 +1,5 @@
+import { h } from './dom.js';
+
 function pad(value, length = 2) {
   return String(value).padStart(length, '0');
 }
@@ -21,9 +23,25 @@ function localParts(value) {
   };
 }
 
-export function formatReportTime(value) {
+// 选择器展示本地日期和时间，当前选项的偏移在旁边单独显示，打印时合并为完整时间。
+export function reportTimeParts(value) {
   const parts = localParts(value);
-  return parts ? `${parts.year}/${parts.day} ${parts.time} ${parts.zone}` : '—';
+  if (!parts) return { dateTime: '—', zone: '' };
+  return { dateTime: `${parts.year}/${parts.day} ${parts.time}`, zone: parts.zone };
+}
+
+export function formatReportTime(value) {
+  const { dateTime, zone } = reportTimeParts(value);
+  return zone ? `${dateTime} ${zone}` : dateTime;
+}
+
+export function summaryOptions(items, hidden) {
+  return items.map((item, index) => {
+    if (hidden) return h('option', { value: index }, `第 ${index + 1} / ${items.length} 份`);
+    const { dateTime, zone } = reportTimeParts(item.exportedAt);
+    const label = `${index + 1}/${items.length} ${dateTime}`;
+    return h('option', { value: index, 'aria-label': `${label} ${zone}` }, label);
+  });
 }
 
 // 同一批次含无时间摘要时，整批只使用序号。解除限制后仍由用户决定何时显示时间。

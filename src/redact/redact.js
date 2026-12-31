@@ -5,10 +5,10 @@ import {
   exportSummaryFile, hasUndatedSummary, MAX_SUMMARIES, parseSummaryFile, summaryCompleteness,
 } from '../core/summary.js';
 import { downloadText, h } from '../shared/dom.js';
-import { bindFileInput, bindFilePicker, cancelFilePicker } from '../shared/file-input.js';
+import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { exportTrendsCSV, LOSS_LABELS } from '../shared/report-csv.js';
-import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
+import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { createOrganizer } from './organize.js';
 
 const page = document.querySelector('main');
@@ -45,7 +45,9 @@ function summaryContent(summary) {
   if (summary.slim) flags.push('已精简');
   const meta = [h('span', {}, flags.join(' · '))];
   if (!hideTime.checked) {
-    meta.unshift(h('span', {}, '原导出时间 ', h('time', { datetime: summary.exportedAt }, formatReportTime(summary.exportedAt))));
+    const { dateTime, zone } = reportTimeParts(summary.exportedAt);
+    meta.unshift(h('span', {}, h('span', { class: 'full-time' }, '原导出时间 '),
+      h('time', { datetime: summary.exportedAt }, h('span', { class: 'full-time' }, dateTime + ' '), zone)));
   }
   const completeness = summaryCompleteness(summary);
   let warning = '';
@@ -97,8 +99,7 @@ function renderPrintBatch() {
 
 function renderPreview(selectedIndex) {
   const hidden = setTimePrivacy(hideTime, hasUndatedSummary(summaries));
-  preview.replaceChildren(...summaries.map((item, i) =>
-    h('option', { value: i }, hidden ? `第 ${i + 1} / ${summaries.length} 份` : `${i + 1} · ${formatReportTime(item.exportedAt)}`)));
+  preview.replaceChildren(...summaryOptions(summaries, hidden));
   preview.selectedIndex = selectedIndex;
   const singleLabel = summaries.length > 1 ? '下载本份' : '下载摘要';
   $('btn-download').textContent = singleLabel + (hidden ? '无时间 JSON' : ' JSON');
@@ -121,7 +122,12 @@ function showResults(results, selectedIndex, undo = null) {
   $('btn-trends').hidden = !batch;
   $('btn-pick').textContent = '更换报告';
   $('btn-pick').classList.remove('primary');
-  $('btn-append').hidden = summaries.length === MAX_SUMMARIES;
+  const full = summaries.length === MAX_SUMMARIES;
+  $('btn-append').hidden = full;
+  if ($('result').hidden) $('hint').open = false;
+  $('replace-note').textContent = full
+    ? `已满 ${MAX_SUMMARIES} 份，拖入文件会替换整批`
+    : '拖到“追加文件”可追加，其余位置替换整批';
   $('replace-note').hidden = false;
   $('btn-collection').hidden = !batch;
   $('btn-collection').disabled = !batch;
@@ -172,11 +178,6 @@ $('btn-undo-organize').addEventListener('click', undoOrganization);
 // WebKit 点击下载后可能将焦点交回 body。
 document.addEventListener('keydown', (event) => {
   if (!page.isConnected) return;
-  // 应用后若只剩一份，焦点会落到撤销按钮。按住回车时避免连续触发两个动作。
-  if (event.repeat && event.key === 'Enter' && event.target.closest('button, a')) {
-    event.preventDefault();
-    return;
-  }
   if (!beforeEdit || $('organize').open || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
       !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return;
   event.preventDefault();
@@ -223,7 +224,9 @@ function resetPreview() {
   input.value = '';
   $('append-files').value = '';
   $('btn-append').hidden = true;
+  $('hint').open = true;
   $('replace-note').hidden = true;
+  $('replace-note').textContent = '';
   $('result').hidden = true;
   $('tables').replaceChildren();
   $('meta').replaceChildren();
@@ -254,10 +257,10 @@ function fail(message) {
 }
 
 // WebKit 可能仍将焦点留在已隐藏的追加按钮上。不要抢走用户移到其他控件的焦点。
-function focusAfterImport(control) {
-  if (document.activeElement !== document.body && document.activeElement !== $('btn-append')) return;
+function focusAfterImport(control, trigger = $('btn-append')) {
+  if (document.activeElement !== document.body && document.activeElement !== trigger) return;
   control.focus({ preventScroll: true });
-  control.scrollIntoView({ block: 'nearest' });
+  control.scrollIntoView({ block: 'center' });
 }
 
 // 独立 HTML 将同一份 Worker 代码内嵌为数据，浏览器扩展从自己的模块加载。
@@ -272,7 +275,7 @@ function createWorker() {
   }
 }
 
-function readReports(selected, append = false) {
+function readReports(selected, { keyboard, append = false }) {
   // 隐藏文件名，只保留本轮需要的 Blob。校验完数量与单份大小后再读正文。
   const files = selected.length <= MAX_SUMMARIES ? Array.from(selected, (file) => file.slice()) : [];
   // 恢复保留最后一批通过校验的匿名统计、预览位置及单步撤销，清空或离页时一并销毁。
@@ -324,6 +327,7 @@ function readReports(selected, append = false) {
   task.onmessage = ({ data }) => {
     if (worker !== task) return;
     if (data?.error === 'processing') return fail(unavailable);
+    if (data?.error === 'duplicate') return fail(`第 ${index + 1} 份文件的 JSON 含有重复字段，请检查文件。`);
     if (data?.error === 'encoding') return fail(`第 ${index + 1} 份文件无法按 UTF-8 读取，请检查文件编码。`);
     if (data?.error === 'limit') return fail(`第 ${index + 1} 份文件包含超过 30 份摘要，请选择较小的合集。`);
     if (data?.error === 'structure') return fail(`第 ${index + 1} 份报告的 ${STRUCTURE_LIMIT_MESSAGE}`);
@@ -339,8 +343,12 @@ function readReports(selected, append = false) {
     stopWorker();
     showResults(results, start);
     const note = converted ? `已脱敏 ${converted} 份完整报告。` : '';
-    $('feedback').textContent = note + (results.length > 1 ? `共 ${results.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。');
-    if (append) focusAfterImport(preview);
+    let status = results.length > 1 ? `共 ${results.length} 份摘要，按导入顺序排列。` : '已载入匿名摘要。';
+    if (append) status = `已在末尾追加 ${results.length - start} 份，共 ${results.length} 份。`;
+    $('feedback').textContent = note + status;
+    if (append || keyboard) {
+      focusAfterImport(results.length > 1 ? preview : $('result-title'), append ? $('btn-append') : $('btn-pick'));
+    }
   };
   task.onerror = task.onmessageerror = (event) => {
     event.preventDefault();
@@ -349,8 +357,8 @@ function readReports(selected, append = false) {
   readNext();
 }
 
-bindFileInput(input, $('btn-pick'), readReports);
-bindFilePicker($('append-files'), $('btn-append'), (files) => readReports(files, true));
+bindFileInput(input, $('btn-pick'), (files, keyboard) => readReports(files, { keyboard }));
+bindFileInput($('append-files'), $('btn-append'), (files) => readReports(files, { append: true }));
 restore.addEventListener('click', () => {
   if (!previous || worker) return;
   const { summaries, index, undo } = previous;

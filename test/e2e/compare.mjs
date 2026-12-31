@@ -111,6 +111,7 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.click('#btn-clear');
   check('摘要对比：清空后移除内容并恢复键盘焦点', await page.isHidden('#comparison') &&
     await page.isDisabled('#btn-print') && !await page.locator('#tables tr').count() &&
+    await page.isVisible('#pair-guide[open]') &&
     await page.evaluate(() => document.activeElement.id === 'pick-a'));
 
   const first = { ...JSON.parse(original), exportedAt: '2026-01-01T12:00:00.000Z' };
@@ -118,8 +119,15 @@ export async function checkComparison({ context, popup, original, report, shots,
   const last = { ...middle, exportedAt: '2026-03-03T12:00:00.000Z' };
   const collection = exportSummaryCollection([last, first, middle]);
   const selected = (side) => page.getAttribute('#meta-' + side + ' time', 'datetime');
-  await page.setInputFiles('#file-a', file(collection));
+  const [fromA] = await Promise.all([page.waitForEvent('filechooser'), page.press('#pick-a', 'Enter')]);
+  await fromA.setFiles(file(collection));
   await page.waitForSelector('#collection-b');
+  check('摘要合集：键盘导入直达差值，替换范围常驻，排序规则可以展开',
+    await page.isVisible('#changes-only:focus') && await page.isHidden('#pair-guide p') &&
+    (await page.innerText('#pair-hint')).includes('替换 A、B'));
+  await page.press('#pair-hint', 'Enter');
+  check('摘要合集：使用键盘查看文件大小与排序规则',
+    await page.isVisible('#pair-guide[open]') && (await page.innerText('#pair-guide')).includes('32 KiB'));
   check('摘要合集：空白页导入一份合集后对比最早和最新两项，窄屏无溢出',
     await selected('a') === first.exportedAt && await selected('b') === last.exportedAt &&
     await page.locator('.source option').count() === 6 && Number(await value()) === delta &&
@@ -314,6 +322,7 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.waitForSelector('#comparison');
   check('同时导入：键盘多选按导出时间排序，文件名和输入控件已清空',
     chooser.isMultiple() && await selected('a') === first.exportedAt && await selected('b') === last.exportedAt &&
+    await page.isVisible('#changes-only:focus') &&
     Number(await value()) === delta && !await page.inputValue('#file-pair') && protectedText(await page.content()) &&
     !await page.locator('.source option').count() && !requests.length);
   await page.setInputFiles('#file-pair', [file(JSON.stringify({ ...last, exportedAt: first.exportedAt })), pair[1]]);
@@ -338,7 +347,9 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.waitForSelector('#comparison');
   const times = await page.locator('.source time').allTextContents();
   check('摘要对比：同一秒的两份导出可用毫秒和 UTC 偏移分辨',
-    times[0].includes('.100') && times[1].includes('.900') && times.every((t) => t.includes('UTC')));
+    times[0].includes('.100') && times[1].includes('.900') && times.every((t) => t.includes('UTC')) &&
+    (await page.locator('.source time').allInnerTexts()).every((t) => t.startsWith('UTC')) &&
+    (await page.getAttribute('#collection-b option:checked', 'aria-label')).includes('.900 UTC'));
   check('摘要对比：窄屏长整数单行完整显示，保持表格内和页面宽度',
     await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
       [...document.querySelectorAll('#tables td')].every((cell) => cell.scrollWidth <= cell.clientWidth &&

@@ -34,10 +34,13 @@
       <div id="pair" class="drop-area">
         <input id="file-pair" type="file" accept=".json,application/json" autocomplete="off" multiple hidden>
         <button id="pick-pair" type="button" aria-describedby="pair-hint error-pair">同时导入两份摘要</button>
-        <p class="hint" id="pair-hint">拖入两个各含一份摘要的 JSON 文件。较早导出的作为基准 A，时间相同或缺失时按文件顺序。</p>
+        <details id="pair-guide" class="hint" open>
+          <summary id="pair-hint">可拖入两个单份摘要 JSON</summary>
+          <p>每个文件最多 32 KiB。双选时，较早导出的作为基准 A，时间相同或缺失时按文件顺序。</p>
+          <p>下方两侧可分别导入摘要、合集或无时间序列。合集按时间升序，无时间序列按文件顺序。A 默认选首份，B 默认选末份。<span class="extension-only">选择会话时生成摘要。</span>离开时自动清空。</p>
+        </details>
       </div>
       <p id="error-pair" role="alert"></p>
-      <p class="hint">每个文件最多 32 KiB。两侧可分别导入摘要、合集或无时间序列。合集按时间从早到晚排列，无时间序列按文件顺序排列。A 默认选首份，B 默认选末份。<span class="extension-only">选择会话时生成摘要。</span>离开时自动清空。</p>
       <div class="sources">
         <div class="source drop-area">
           <div class="heading">
