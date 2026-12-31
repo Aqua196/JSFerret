@@ -145,8 +145,8 @@ input:disabled { cursor: default; }
 
 .row-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 
-#backup-status { margin: 10px 0 0; font-size: 12px; }
-#backup-status:empty { margin: 0; }
+#backup-status, #backup-export-status { margin: 10px 0 0; font-size: 12px; }
+#backup-status:empty, #backup-export-status:empty { margin: 0; }
 #backup-preview { margin-top: 8px; border-radius: 6px; }
 #backup-preview:focus-visible { outline-offset: 4px; }
 #backup-preview table {

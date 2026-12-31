@@ -53,7 +53,7 @@ function locate(field) {
   target.focus({ preventScroll: true });
 }
 
-export function setupChanges(form, restore) {
+export function setupChanges(form, restore, afterLastRestore) {
   const open = document.getElementById('btn-changes');
   const dialog = document.getElementById('changes');
   const title = document.getElementById('changes-title');
@@ -117,6 +117,7 @@ export function setupChanges(form, restore) {
     } else {
       dialog.close();
       document.getElementById('save-status').focus();
+      afterLastRestore();
     }
   }
 

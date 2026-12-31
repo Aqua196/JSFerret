@@ -135,6 +135,11 @@ async function checkBackupSelection(opts, check, file) {
   check('备份选择：选中部分时全选框为混合状态，回车不会提交设置',
     await selectAll.evaluate((element) => element.indeterminate) && await apply.isEnabled() &&
     (await opts.textContent('#backup-status')).includes('1 / 2') && await opts.textContent('#save-status') === status);
+  const [copy] = await Promise.all([opts.waitForEvent('download'), opts.press('#btn-backup-export', 'Enter')]);
+  check('备份选择：导出当前草稿保留正在预览的差异、勾选与计数',
+    (await readFile(await copy.path())).equals(file.buffer) && await preview.isVisible() && await apply.isEnabled() &&
+    await selectConfidence.isChecked() && await selectAll.evaluate((element) => element.indeterminate) &&
+    (await opts.innerText('#backup-status')).includes('1 / 2') && await opts.isVisible('#backup-export-status'));
   await load();
   check('备份选择：重新导入相同文件重置上次的选项', await selectAll.isChecked() &&
     await preview.locator('tbody input:checked').count() === 2);
@@ -155,9 +160,14 @@ async function checkBackupSelection(opts, check, file) {
   await load();
   await selectAll.press('Space');
   await preview.getByRole('checkbox', { name: '会话自动清理' }).press('Space');
+  await opts.press('#btn-backup-export', 'Enter');
+  check('备份选择：导出校验失败时保留已选偏好，可继续应用',
+    await opts.isVisible('#backup-export-status.error') && await number.evaluate((field) => field.validity.badInput) &&
+    await preview.isVisible() && await preview.locator('tbody input:checked').count() === 1 && await apply.isEnabled());
   await apply.press('Enter');
   check('备份选择：应用清理期限保留未选的未完成数字和离页提醒',
-    await retention.inputValue() === '15' && await number.evaluate((field) => field.validity.badInput) &&
+    await retention.inputValue() === '15' && !await opts.textContent('#backup-export-status') &&
+    await number.evaluate((field) => field.validity.badInput) &&
     await opts.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))));
 
   await input.setInputFiles(file);
@@ -350,6 +360,29 @@ async function checkDraftProtection(opts, check, original, file) {
     await saveElsewhere(original.minConfidence);
     await opts.waitForFunction((value) => document.querySelector('[name="minConfidence"]').value === value, original.minConfidence);
     check('设置同步：未编辑的页面跟随另一页保存的值', await opts.isHidden('#btn-reload') && !await guarded());
+    await retention.selectOption('60');
+    await number.fill('48');
+    await opts.click('#btn-changes');
+    await saveElsewhere(changed);
+    await opts.waitForSelector('#changes-conflict');
+    await opts.getByRole('button', { name: '还原会话自动清理' }).press('Enter');
+    check('设置冲突：部分还原保留剩余草稿及旧基线',
+      await guarded() && await opts.isVisible('#changes-conflict') && await number.inputValue() === '48' &&
+      await opts.inputValue('[name="minConfidence"]') === original.minConfidence);
+    await opts.locator('#change-list .restore').press('Enter');
+    await opts.waitForSelector('#btn-save:enabled');
+    check('设置冲突：最后一项还原后同步其他窗口最新值，聚焦同步提示',
+      await opts.inputValue('[name="minConfidence"]') === changed && await opts.isHidden('#btn-reload') && !await guarded() &&
+      await opts.isVisible('#save-status:focus') && (await opts.innerText('#save-status')).includes('同步最新设置'));
+    opts.once('dialog', (dialog) => dialog.accept());
+    await opts.click('#btn-reset');
+    await saveElsewhere(original.minConfidence);
+    await opts.waitForSelector('#btn-merge');
+    await opts.click('#btn-undo-reset');
+    await opts.waitForSelector('#btn-save:enabled');
+    check('设置冲突：撤销重置回到无修改状态时同步最新值',
+      !await guarded() && await opts.isHidden('#btn-merge') && await opts.isVisible('#save-status:focus') &&
+      await opts.inputValue('[name="minConfidence"]') === original.minConfidence);
     await checkDraftMerge(opts, other, check, original);
   } finally {
     await other.close();

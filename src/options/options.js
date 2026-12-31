@@ -25,7 +25,7 @@ const saveStatus = document.getElementById('save-status');
 const preview = document.getElementById('scope-preview');
 const previewResult = document.getElementById('scope-preview-result');
 const resetBackup = setupBackup(form, markDirty);
-const refreshChanges = setupChanges(form, restoreChange);
+const refreshChanges = setupChanges(form, restoreChange, syncAfterRestore);
 const alignInitialSection = setupNavigation(form);
 const BOOL_FIELDS = ['localOnly', 'analyzeInline', 'analyzeExternal', 'fetchChunks', 'parseSourcemap', 'guessSourcemap', 'sourcemapNodeModules', 'accumulateAcrossPages'];
 const NUM_FIELDS = ['maxLoadedScripts', 'maxActiveFetches', 'requestIntervalMs', 'maxFileSizeMB', 'maxSourcemapSizeMB', 'chunkDepth'];
@@ -392,6 +392,13 @@ function restoreChange({ name, id, field }) {
   field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+// 只在用户明确还原后同步。键入数字时可能短暂与原值相同，此时应保留正在编辑的输入框。
+function syncAfterRestore() {
+  if (conflict && !dirty && document.getElementById('backup-preview').hidden) {
+    updateSettings({ reloadMessage: '已还原本页修改并同步最新设置。' });
+  }
+}
+
 function showConflict(message = CONFLICT_MESSAGE) {
   const losingFocus = document.activeElement.closest('#backup-preview, #btn-backup-import, #btn-save, #btn-reset');
   resetBackup();
@@ -469,7 +476,7 @@ function mergeDraft(latest, decision) {
   useSettings(latest, '草稿与最新设置一致。', keep);
 }
 
-async function updateSettings({ draft, merge } = {}) {
+async function updateSettings({ draft, merge, reloadMessage = '' } = {}) {
   if (busy) return;
   const focused = document.activeElement;
   let review;
@@ -489,7 +496,7 @@ async function updateSettings({ draft, merge } = {}) {
       }
     } else {
       const settings = await loadSettings();
-      useSettings(settings, focused === reloadButton ? '已载入最新设置。' : '');
+      useSettings(settings, reloadMessage);
     }
   } catch (error) {
     if (error.name === 'SettingsConflictError') showConflict();
@@ -540,7 +547,7 @@ document.getElementById('btn-merge-cancel').addEventListener('click', () => merg
 
 reloadButton.addEventListener('click', () => {
   if (dirty && !confirm('重新载入会覆盖本页尚未保存的修改。确定继续？')) return;
-  updateSettings();
+  updateSettings({ reloadMessage: '已载入最新设置。' });
 });
 
 resetButton.addEventListener('click', () => {
@@ -576,7 +583,12 @@ undoButton.addEventListener('click', () => {
   markDirty();
   syncActions();
   if (!conflict) setStatus(dirty ? '已恢复重置前的草稿，点击保存生效。' : '已撤销重置。', dirty ? 'dirty' : 'ok');
-  (conflict ? reloadButton : resetButton).focus();
+  if (conflict && !dirty) {
+    saveStatus.focus();
+    syncAfterRestore();
+  } else {
+    (conflict ? reloadButton : resetButton).focus();
+  }
 });
 
 document.getElementById('btn-rule-example').addEventListener('click', () => {

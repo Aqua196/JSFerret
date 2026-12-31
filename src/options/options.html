@@ -160,6 +160,7 @@
         <button type="button" id="btn-backup-export" aria-describedby="backup-help">导出偏好</button>
         <button type="button" id="btn-backup-import" aria-describedby="backup-help" aria-controls="backup-preview">导入偏好</button>
       </div>
+      <p id="backup-export-status" role="status" aria-atomic="true"></p>
       <p id="backup-status" role="status" aria-atomic="true"></p>
       <div id="backup-preview" tabindex="-1" role="region" aria-labelledby="backup-status" hidden>
         <table aria-label="偏好差异">
@@ -206,7 +207,7 @@
       <button type="button" id="btn-close-changes" autofocus>关闭</button>
     </header>
     <p id="changes-help">载入值 → 当前草稿。还原只影响本页，点击保存后生效。</p>
-    <p id="changes-conflict" class="error" role="alert" hidden>其他页面已更新设置。这里仍与本页载入时的值比较，请关闭后合并草稿或重新载入。</p>
+    <p id="changes-conflict" class="error" role="alert" hidden>其他页面已更新设置。这里仍与本页载入时的值比较。还原后若没有待保存的修改或重置，将自动同步最新设置。</p>
     <ul id="change-list" aria-labelledby="changes-title"></ul>
     <p id="change-status" role="status" aria-atomic="true"></p>
   </dialog>

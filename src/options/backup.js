@@ -32,8 +32,14 @@ export function setupBackup(form, markDirty) {
   const preview = document.getElementById('backup-preview');
   const rows = preview.querySelector('tbody');
   const status = document.getElementById('backup-status');
+  const exportStatus = document.getElementById('backup-export-status');
   let pending = [];
   let revision = 0;
+
+  function showExportStatus(message, error = false) {
+    exportStatus.textContent = message;
+    exportStatus.className = error ? 'error' : '';
+  }
 
   // 切换文件、编辑偏好或重新填表时，丢弃已显示的差异以及尚未返回的读取结果。
   function reset(message = '', error = false) {
@@ -44,6 +50,7 @@ export function setupBackup(form, markDirty) {
     applyButton.disabled = true;
     preview.hidden = true;
     rows.replaceChildren();
+    showExportStatus('');
     status.textContent = message;
     status.className = error ? 'error' : '';
   }
@@ -98,15 +105,15 @@ export function setupBackup(form, markDirty) {
     try {
       text = exportPreferences(draft);
     } catch {
-      reset('请先修正缺失或超出范围的偏好值。', true);
+      showExportStatus('请先修正缺失或超出范围的偏好值。', true);
       form.querySelector('input[type="number"]:invalid')?.reportValidity();
       return;
     }
     try {
       downloadText('jsferret-preferences.json', text, 'application/json');
-      reset('已请求下载当前草稿的偏好备份。');
+      showExportStatus('已请求下载当前草稿的偏好备份。');
     } catch {
-      reset('无法下载备份，请检查浏览器下载设置后重试。', true);
+      showExportStatus('无法下载备份，请检查浏览器下载设置后重试。', true);
     }
   });
 
