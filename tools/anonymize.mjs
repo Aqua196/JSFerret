@@ -34,7 +34,9 @@ const usage = `用法
 
 可输入完整报告、匿名摘要、合集或无时间序列。用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
 完整报告每份最多 16 MiB，其余文件每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
-默认输出匿名 JSON。含无时间序列时，整批 JSON 和 CSV 都自动省略时间，否则保留原导出时间。
+默认输出匿名 JSON，保留原导出时间。输入含无时间序列时，整批 JSON 和 CSV 都自动省略时间。
+命令行始终按输入顺序处理。对比页和趋势页导入带时间的合集时会按时间升序排列。
+要在页面保留输入顺序，请用 --hide-time 生成无时间序列 JSON 再导入。
 输出选项请放在 --collection 之前。输入文件与选项同名或输出文件名以短横线开头时，请在文件名前加 ./。
   --csv          按输入顺序输出全部指标的 CSV，每份摘要一行。
   --compare      展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
@@ -44,7 +46,7 @@ const usage = `用法
   --metric ID    搭配 --csv 或 --html，按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的单项趋势，始终省略时间。
                  例如 --html --metric files.total。单独运行 --list-metrics 可查看全部指标名。
   --hide-time    省略导出时间。JSON 保存为无时间序列（sequence），--csv 首列改为从 1 开始的序号。
-  --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。目录需支持硬链接。
+  --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。请选择支持硬链接的现有目录。
                  省略此选项时写入标准输出。用 > 重定向可能在校验前清空已有文件，保存时建议用 --output。
 成功时退出状态为 0。出错时退出状态为 1，错误信息写入标准错误流。`;
 
@@ -204,6 +206,9 @@ async function run() {
     saveNewFile(options.outputPath, output);
   } catch (error) {
     if (error.code === 'EEXIST') return '输出文件已存在，请选择新的文件名。';
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+      return '无法写入结果。请确认输出文件的上级路径指向已有文件夹。';
+    }
     return '无法写入匿名统计摘要。请确认目标目录可写并支持硬链接。';
   }
 }

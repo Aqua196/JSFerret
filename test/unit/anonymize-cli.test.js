@@ -205,7 +205,10 @@ test('--output 参数、输入或输出目录有误时不创建结果', (t) => {
   checkFailure(run({}, ['--output', other, '--collection', valid, other]), /第 2 份报告/);
   checkFailure(run({ input: current }, ['--output', 'https://' + marker + '.test/']), /本地输出/);
   checkFailure(run({ input: current }, ['--output', other + '/']), /本地输出/);
-  checkFailure(run({ input: current }, ['--output', join(other, 'out.json')]), /无法写入/);
+  for (const parent of [other, valid]) {
+    const result = run({ input: current }, ['--output', join(parent, 'out.json')]);
+    checkFailure(result, /^无法写入结果。请确认输出文件的上级路径指向已有文件夹。\n$/);
+  }
   assert.deepEqual(readdirSync(directory), [basename(valid)]);
 });
 
@@ -299,6 +302,8 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.equal(help.status, 0);
   assert.equal(help.stderr, '');
   assert.match(help.stdout, /--collection/);
+  assert.match(help.stdout, /命令行.*输入顺序.*对比页和趋势页.*带时间.*按时间升序/);
+  assert.match(help.stdout, /页面保留输入顺序.*--hide-time.*无时间序列 JSON/);
   assert.match(help.stdout, /--compare.*2 份.*B−A/);
   assert.match(help.stdout, /--csv \| --compare \| --html/);
   assert.match(help.stdout, /--html.*1 至 30 份.*离线.*始终省略时间/);
@@ -445,11 +450,12 @@ test('--hide-time 生成可导入的无时间 JSON，单份和合集均可通过
   assert.doesNotMatch(single.stdout, /exportedAt|2026|private-cli-marker/);
   assert.deepEqual(parseSummaryFile(single.stdout), [{ ...summary, exportedAt: null }]);
   assert.equal(run({ input: single.stdout }).stdout, single.stdout);
-  writeFileSync(other, old);
+  const later = JSON.stringify({ ...JSON.parse(old), exportedAt: '2026-02-01T03:04:05.000Z' });
+  writeFileSync(other, later);
   const pair = run({}, ['--hide-time', '--collection', other, valid]);
   assert.equal(pair.status, 0);
   assert.doesNotMatch(pair.stdout, /exportedAt|2026|private-cli-marker/);
-  const expected = [anonymizeReport(old), summary].map((item) => ({ ...item, exportedAt: null }));
+  const expected = [anonymizeReport(later), summary].map((item) => ({ ...item, exportedAt: null }));
   assert.deepEqual(parseSummaryFile(pair.stdout), expected);
   assert.equal(run({ input: pair.stdout }, ['--hide-time']).stdout, pair.stdout);
   assert.equal(run({ input: pair.stdout }, ['--compare']).stdout, exportComparisonCSV(...expected));
