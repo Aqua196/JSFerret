@@ -36,7 +36,7 @@ function sessionStats(session, hideTime) {
 }
 
 function sessionButton(view, session) {
-  const { tabId, documentId, reportId } = session;
+  const { tabId, documentId, reportId, expiresAt } = session;
   const url = !view.masked && safeURL(session.origin);
   const validTab = Number.isSafeInteger(tabId) && tabId >= 0;
   const origin = url && /^https?:$/.test(url.protocol) ? url.origin : '标签页 ' + (validTab ? tabId : '—');
@@ -49,6 +49,8 @@ function sessionButton(view, session) {
     closePicker();
     readSummaries(view.side, async () => {
       const reply = await chrome.runtime.sendMessage({ type: MSG.SESSION_SUMMARY, tabId, documentId, reportId });
+      // 选择后列表计时器已取消，回复送达时会话可能刚好到期。
+      if (expiresAt && expiresAt <= Date.now()) return null;
       const summary = reply?.ok === true && parseSummary(reply.summary);
       return summary ? { summaries: [summary] } : null;
     }, '无法读取这份摘要，会话可能已变更或到期。请重新选择。');

@@ -121,11 +121,37 @@ export async function checkLiveComparison({ context, popup, original, report, sh
     await page.isHidden('#comparison') && !await page.locator('#tables tr').count());
   await page.evaluate((types) => {
     const send = chrome.runtime.sendMessage;
-    chrome.runtime.sendMessage = (msg) => {
+    chrome.runtime.sendMessage = async (msg) => {
+      if (msg.type === types.SESSIONS) {
+        const reply = await send(msg);
+        window.pickerDeadline = Date.now() + 60000;
+        return { ...reply, sessions: [{ ...reply.sessions[0], expiresAt: window.pickerDeadline }] };
+      }
       if (msg.type !== types.SESSION_SUMMARY) return send(msg);
       return new Promise((resolve) => { window.finishRead = resolve; });
     };
   }, MSG);
+  await page.click('#session-a');
+  await candidates.click();
+  await page.evaluate((summary) => window.finishRead({ ok: true, summary }), original);
+  await page.waitForSelector('#comparison');
+  check('会话对比：到期前收到有效摘要可重新对比', await page.isEnabled('#btn-print') && await anonymous());
+  const otherSide = await page.innerText('#meta-b');
+  await page.click('#session-a');
+  await candidates.click();
+  await page.evaluate((summary) => {
+    const now = Date.now;
+    Date.now = () => window.pickerDeadline;
+    window.restorePickerClock = () => { Date.now = now; };
+    window.finishRead({ ok: true, summary });
+  }, original);
+  await page.waitForSelector('#error-a:not(:empty)');
+  await page.evaluate(() => window.restorePickerClock());
+  check('会话对比：在到期时刻收到的摘要失效，保留另一侧并提示重新选择',
+    (await page.innerText('#error-a')).includes('到期') && !await page.textContent('#meta-a') &&
+    await page.innerText('#meta-b') === otherSide && await page.isHidden('#comparison') &&
+    await page.isDisabled('#btn-csv') && await page.isDisabled('#btn-collection') && await anonymous());
+
   await page.click('#session-a');
   await candidates.click();
   await page.click('#btn-clear');

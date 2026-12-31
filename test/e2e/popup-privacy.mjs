@@ -185,6 +185,13 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     await page.waitForSelector('.row');
     check('仅显示统计：本页主动恢复后再次刷新仍使用明细视图',
       await page.getAttribute(toggle, 'aria-pressed') === 'false' && await page.isHidden('#statistics'));
+    await page.focus('#btn-clear');
+    await reopened.evaluate((key) => localStorage.setItem(key, '1'), key);
+    await page.waitForSelector('#statistics');
+    check('仅显示统计：其他窗口开启统计使清空暂时停用时，焦点回到隐私开关',
+      await concealed(page) && await page.evaluate(() => document.activeElement.id === 'btn-stats-only'));
+    await page.press(toggle, 'Enter');
+    await page.waitForSelector('.row');
     await page.focus('#btn-sessions');
     await reopened.evaluate((key) => {
       localStorage.setItem(key, '1');
@@ -231,6 +238,31 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     check('仅显示统计：手动恢复后说明结果已清空和恢复方式，来源继续隐藏',
       paused.includes('已清空') && paused.includes('重新扫描') && await page.isVisible('#btn-rescan') &&
       await page.isHidden('#list') && anonymous(await page.content()));
+
+    // 只在这个窗口模拟启用自动清理，并在窗口恢复焦点时越过截止时间。
+    await page.addInitScript(() => {
+      const get = chrome.storage.local.get.bind(chrome.storage.local);
+      chrome.storage.local.get = async (key) => {
+        const data = await get(key);
+        if (data.settings) data.settings.retentionMinutes = 1440;
+        return data;
+      };
+    });
+    await page.reload();
+    await page.waitForSelector('.row');
+    await page.focus('#btn-clear');
+    const expired = await page.evaluate(() => {
+      const now = Date.now;
+      try {
+        Date.now = () => now() + 2 * 86400000;
+        window.dispatchEvent(new Event('focus'));
+        return document.activeElement.id === 'scope-pill' && document.getElementById('btn-clear').disabled &&
+          document.getElementById('notice').textContent.includes('已到期');
+      } finally {
+        Date.now = now;
+      }
+    });
+    check('报告到期：清空按钮停用后焦点回到暂停状态', expired);
   } finally {
     await Promise.all([page.close(), reopened.close()]);
     for (const previous of existing) {

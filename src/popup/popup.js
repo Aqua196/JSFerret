@@ -186,8 +186,13 @@ function renderHeader() {
   if (scope.enabled && (ui.snapshot?.paused || ui.snapshot?.frozen)) pill.title = '刷新页面或重新扫描后恢复';
   if (ui.statsOnly) pill.title = '';
   $('btn-rescan').disabled = ui.statsOnly || ui.busy || !scope.enabled;
-  $('btn-clear').disabled = ui.busy || !scope.enabled || !ui.snapshot ||
+  const clear = $('btn-clear');
+  const clearDisabled = ui.busy || !scope.enabled || !ui.snapshot ||
     (ui.snapshot.paused && !ui.snapshot.storageError && !ui.snapshot.frozen);
+  if (clearDisabled && document.activeElement === clear) {
+    (ui.statsOnly ? $('btn-stats-only') : pill).focus();
+  }
+  clear.disabled = clearDisabled;
   $('btn-expand').disabled = ui.statsOnly || !ui.documentId;
 }
 
