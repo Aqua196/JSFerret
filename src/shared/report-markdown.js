@@ -3,7 +3,8 @@ import { trendOverview } from '../core/trends.js';
 import { CONFIDENCE_TEXT } from './format.js';
 import { REPORT_METRICS, reportStatus, signedChange, trendMetricLabel } from './report-metrics.js';
 
-const metricIds = REPORT_METRICS.map(({ group, key }) => group + '.' + key);
+const metrics = REPORT_METRICS.map(({ group, key, heading }) => ({ group, key, heading, metric: group + '.' + key }));
+const metricIds = metrics.map(({ metric }) => metric);
 const mismatch = '最低置信度不同，筛选范围可能影响计数。';
 const unknown = '「—」表示计数或差值未知。';
 const knownRange = '最小值和最大值仅统计已知计数。';
@@ -27,6 +28,13 @@ export function selectPreviewRows(report, include) {
   return { ...report, rows, notes: [...report.notes, `仅列出所选的 ${rows.length} 项指标。`] };
 }
 
+// 先按视图规则确定可见指标，再按稳定的 ID 选择。概览和统计表可以使用不同的显示标题。
+function selectMetrics(report, visible, includeMetrics) {
+  if (includeMetrics === undefined) return report;
+  const selected = new Set(includeMetrics);
+  return selectPreviewRows(report, (_, index) => selected.has(visible[index].metric));
+}
+
 // 缺失值说明也只依据本次要分享的行。概览最后一列统计中间可能缺失的份数。
 export function previewNotes({ notes, rows, overview }) {
   const result = [...notes];
@@ -45,42 +53,40 @@ export function markdownText(report) {
   return lines.join('\n\n') + '\n';
 }
 
-export function summaryPreview(summary) {
+export function summaryPreview(summary, { includeMetrics } = {}) {
   const items = validatedUndatedSummaries([summary]);
   if (!items) return null;
   const [item] = items;
   const values = summaryMetrics(item);
-  return {
+  return selectMetrics({
     title: 'JSFerret 匿名统计摘要',
     details: [describe(item)],
     notes: [],
     headings: ['指标', '数量'],
-    rows: REPORT_METRICS.map(({ heading, group, key }) => [heading, values[group][key]]),
-  };
+    rows: metrics.map(({ heading, group, key }) => [heading, values[group][key]]),
+  }, metrics, includeMetrics);
 }
 
-export function comparisonPreview(a, b, { changesOnly = false } = {}) {
+export function comparisonPreview(a, b, { changesOnly = false, includeMetrics } = {}) {
   const items = validatedUndatedSummaries([a, b]);
   if (!items) return null;
   const [left, right] = items;
   const diff = compareSummaries(left, right);
   const notes = [];
   if (diff.thresholdMismatch) notes.push(mismatch);
-  const rows = [];
-  for (const { heading, group, key } of REPORT_METRICS) {
-    const item = diff[group][key];
-    if (changesOnly && item.delta === 0) continue;
-    rows.push([heading, item.a, item.b, signedChange(item.delta)]);
-  }
-  if (changesOnly && rows.length) notes.push('仅列出有变化或未知的指标。');
-  if (!rows.length) notes.push('全部指标均无变化。');
-  return {
+  const visible = changesOnly ? metrics.filter(({ group, key }) => diff[group][key].delta !== 0) : metrics;
+  if (changesOnly && visible.length) notes.push('仅列出有变化或未知的指标。');
+  if (!visible.length) notes.push('全部指标均无变化。');
+  return selectMetrics({
     title: 'JSFerret 匿名摘要对比',
     details: ['基准 A · ' + describe(left), '对比 B · ' + describe(right)],
     notes,
     headings: ['指标', '基准 A', '对比 B', '差值（B − A）'],
-    rows,
-  };
+    rows: visible.map(({ heading, group, key }) => {
+      const item = diff[group][key];
+      return [heading, item.a, item.b, signedChange(item.delta)];
+    }),
+  }, visible, includeMetrics);
 }
 
 function distribution(labels) {
@@ -90,7 +96,7 @@ function distribution(labels) {
 }
 
 /** 概览只接受当前筛选结果，避免引用被排除的摘要及原序号。 */
-export function overviewPreview(summaries) {
+export function overviewPreview(summaries, { includeMetrics } = {}) {
   const items = validatedUndatedSummaries(summaries);
   if (!items || items.length < 2) return null;
   const thresholds = items.map((item) => CONFIDENCE_TEXT[item.minConfidence]);
@@ -102,7 +108,7 @@ export function overviewPreview(summaries) {
   } else {
     notes.push('区间内的 ' + metricIds.length + ' 项指标均保持不变。');
   }
-  return {
+  return selectMetrics({
     title: 'JSFerret 指标概览 · ' + items.length + ' 份摘要',
     overview: true,
     details: [
@@ -113,17 +119,17 @@ export function overviewPreview(summaries) {
     headings: ['指标', '最小值', '最大值', '末份值', '末份较首份', '缺失份数'],
     rows: rows.map(({ metric, minimum, peak, latest, change, missingCount }) =>
       [trendMetricLabel(metric), minimum, peak, latest, signedChange(change), missingCount]),
-  };
+  }, rows, includeMetrics);
 }
 
-export function exportSummaryMarkdown(summary) {
-  return markdownText(summaryPreview(summary));
+export function exportSummaryMarkdown(summary, options) {
+  return markdownText(summaryPreview(summary, options));
 }
 
 export function exportComparisonMarkdown(a, b, options) {
   return markdownText(comparisonPreview(a, b, options));
 }
 
-export function exportOverviewMarkdown(summaries) {
-  return markdownText(overviewPreview(summaries));
+export function exportOverviewMarkdown(summaries, options) {
+  return markdownText(overviewPreview(summaries, options));
 }

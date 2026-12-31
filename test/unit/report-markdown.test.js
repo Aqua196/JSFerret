@@ -71,6 +71,40 @@ test('分享选择限制在原预览内，保留阈值和状态，缺失说明�
   assert.match(markdownText(selectPreviewRows(comparison, (_, i) => !i)), /最低置信度不同/);
 });
 
+test('按指标 ID 分享与预览勾选结果一致，沿用每种表格的标题、顺序及筛选', () => {
+  const changed = { ...peak, files: { ...peak.files, ok: 2 } };
+  const options = { includeMetrics: ['files.ok', 'counts.total'] };
+  const sequence = [first, changed, old, first];
+  const diff = { changesOnly: true, includeMetrics: [...options.includeMetrics, 'files.cached'] };
+  for (const [report, output, fileLabel] of [
+    [summaryPreview(old), exportSummaryMarkdown(old, options), '文件状态 · 完成'],
+    [comparisonPreview(old, changed, { changesOnly: true }), exportComparisonMarkdown(old, changed, diff), '文件状态 · 完成'],
+    [overviewPreview(sequence), exportOverviewMarkdown(sequence, diff), '文件 · 完成'],
+  ]) {
+    const picked = selectPreviewRows(report, ([heading]) => heading === '发现总数' || heading === fileLabel);
+    assert.deepEqual(picked.rows.map(([label]) => label), ['发现总数', fileLabel]);
+    assert.equal(output, markdownText(picked));
+    assert.match(output, /仅列出所选的 2 项指标/);
+    assert.doesNotMatch(output, /「—」|仅统计已知/);
+  }
+  const losses = { includeMetrics: ['losses.droppedFiles'] };
+  assert.match(exportOverviewMarkdown(sequence, losses), /仅统计已知/);
+  assert.match(exportComparisonMarkdown(old, changed, losses), /「—」/);
+});
+
+test('按 ID 选择全部可见指标保留原文，筛选后无交集返回空结果', () => {
+  const includeMetrics = REPORT_METRICS.map(({ group, key }) => group + '.' + key).reverse();
+  const options = { includeMetrics, changesOnly: true };
+  assert.equal(exportSummaryMarkdown(old, options), exportSummaryMarkdown(old));
+  assert.equal(exportComparisonMarkdown(old, peak, options), exportComparisonMarkdown(old, peak, { changesOnly: true }));
+  assert.equal(exportOverviewMarkdown([first, old], options), exportOverviewMarkdown([first, old]));
+  assert.equal(exportComparisonMarkdown(first, first, options), null);
+  assert.equal(exportOverviewMarkdown([first, first], options), null);
+  const unchanged = { includeMetrics: ['files.ok'], changesOnly: true };
+  assert.equal(exportComparisonMarkdown(old, peak, unchanged), null);
+  assert.equal(exportOverviewMarkdown([old, peak], unchanged), null);
+});
+
 test('对比 Markdown 保留有符号差值和缺失，过滤后没有相同计数', () => {
   const filtered = { changesOnly: true };
   const diff = exportComparisonMarkdown(old, peak, filtered);

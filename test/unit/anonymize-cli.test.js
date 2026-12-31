@@ -319,6 +319,9 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /--compare-markdown.*恰好 2 份.*B−A.*始终省略时间/);
   assert.match(help.stdout, /--overview-markdown.*2 至 30 份.*概览.*始终省略时间/);
   assert.match(help.stdout, /--changes-only.*--compare-markdown/);
+  assert.match(help.stdout, /--include-metrics ID,ID.*--markdown.*--compare-markdown.*--overview-markdown.*报告顺序/);
+  assert.match(help.stdout, /--include-metrics counts\.total,files\.ok.*--list-metrics/);
+  assert.match(help.stdout, /先应用 --changes-only 或概览.*未选中.*报错/);
   assert.match(help.stdout, /--baseline first\|previous.*--metric.*默认 previous.*首份/);
   assert.match(help.stdout, /--hide-time.*JSON.*sequence.*序号/);
   assert.match(help.stdout, /--output FILE.*拒绝覆盖/);
@@ -334,7 +337,7 @@ test('批量命令在读取前指出放错位置的选项，错误信息省略�
   const { directory, valid, other } = fixture(t);
   for (const flag of [
     '--csv', '--compare', '--html', '--compare-html', '--markdown', '--compare-markdown', '--overview-markdown',
-    '--metric', '--baseline', '--changes-only', '--hide-time', '--output',
+    '--metric', '--include-metrics', '--baseline', '--changes-only', '--hide-time', '--output',
   ]) {
     const result = run({}, ['--collection', other, valid, flag, other]);
     checkFailure(result, /输出选项.*放在 --collection 之前.*同名/);
@@ -418,6 +421,53 @@ test('Markdown 支持完整报告、无时间序列和乱序合集，始终按�
     assert.doesNotMatch(stdout, /\r|\uFEFF|2025-|2026-|UTC|exportedAt|private-cli-marker/);
     assert.equal(run({ input }, ['--hide-time', ...args]).stdout, stdout);
   }
+});
+
+test('Markdown 按报告顺序选择指标，先应用变化和概览筛选，成功保存时保持静默', (t) => {
+  const { directory, valid, other } = fixture(t);
+  const a = anonymizeReport(current);
+  const b = anonymizeReport(old);
+  b.counts.api = b.confidence.high = 4;
+  writeFileSync(other, exportSummaryFile([b], { hideTime: true }));
+  const batch = ['--collection', valid, other];
+  const includeMetrics = ['files.ok', 'counts.total'];
+  const select = ['--include-metrics', 'files.ok, counts.total'];
+  for (const [format, rest, expected] of [
+    ['--markdown', [], exportSummaryMarkdown(a, { includeMetrics })],
+    ['--compare-markdown', ['--changes-only', ...batch], exportComparisonMarkdown(a, b, { includeMetrics, changesOnly: true })],
+    ['--overview-markdown', batch, exportOverviewMarkdown([a, b], { includeMetrics })],
+  ]) {
+    const output = join(directory, format + '.md');
+    const args = [...select, format, ...rest];
+    const result = run({ input: current }, args);
+    assert.equal(result.status, 0);
+    assert.equal(result.stderr, '');
+    assert.equal(result.stdout, expected);
+    assert.doesNotMatch(result.stdout, /private-cli|2026|丢弃文件|「—」|仅统计已知/);
+    assert.match(result.stdout, format === '--markdown' ? /发现总数.*\n.*文件状态 · 完成/ : /仅列出所选的 1 项指标/);
+    const saved = run({ input: current }, ['--output', output, ...args]);
+    assert.equal(saved.status, 0);
+    assert.equal(saved.stderr + saved.stdout, '');
+    assert.equal(readFileSync(output, 'utf8'), expected);
+  }
+});
+
+test('所选指标与筛选结果无交集时不输出、不创建文件，省略选项时仍可分享无变化说明', (t) => {
+  const { directory, valid, other } = fixture(t);
+  const a = anonymizeReport(current);
+  const b = anonymizeReport(old);
+  for (const [args, note] of [
+    [['--compare-markdown', '--changes-only'], /全部指标均无变化/],
+    [['--overview-markdown'], /均保持不变/],
+  ]) {
+    const same = exportSummaryCollection([a, a]);
+    assert.match(run({ input: same }, args).stdout, note);
+    for (const input of [same, exportSummaryCollection([a, b])]) {
+      const result = run({ input }, [...args, '--include-metrics', 'files.ok', '--output', other]);
+      checkFailure(result, /^--include-metrics .*当前筛选结果.*调整.*\n$/);
+    }
+  }
+  assert.deepEqual(readdirSync(directory), [basename(valid)]);
 });
 
 test('Markdown 在展开输入后检查份数，保留混合输入的顺序和重复项，失败不创建或覆盖文件', (t) => {
@@ -646,6 +696,18 @@ test('导出选项冲突、指标错误或摘要不足时不产生目标文件�
     [['--overview-markdown', '--changes-only'], /搭配 .*--compare-markdown/],
     [['--compare-markdown', '--metric', marker], /搭配 --csv 或 --html/],
     [['--markdown', '--metric', 'files.total'], /搭配 --csv 或 --html/],
+    [['--include-metrics', 'files.ok'], /--include-metrics 请搭配 --markdown.*--compare-markdown.*--overview-markdown/],
+    [['--csv', '--include-metrics', marker], /--include-metrics 请搭配 --markdown/],
+    [['--markdown', '--include-metrics'], /--include-metrics 后需要.*--list-metrics/],
+    [['--markdown', '--include-metrics', ''], /--include-metrics 后需要.*--list-metrics/],
+    [['--markdown', '--include-metrics', 'files.ok,'], /--include-metrics.*不能为空/],
+    [['--markdown', '--include-metrics', 'files.ok, ,counts.total'], /--include-metrics.*不能为空/],
+    [['--markdown', '--include-metrics', 'files.ok,' + marker + '\n'], /--include-metrics.*未知指标.*--list-metrics/],
+    [['--markdown', '--include-metrics', 'files.ok, files.ok'], /--include-metrics.*重复指标/],
+    [['--markdown', '--include-metrics', 'files.ok', '--include-metrics', marker], /--include-metrics 只能使用一次/],
+    [['--markdown', '--include-metrics', 'files.ok', '--metric', marker], /--include-metrics.*不能与 --metric/],
+    [['--markdown', '--include-metrics', 'files.ok', '--baseline', marker], /--include-metrics.*--baseline/],
+    [['--compare-markdown', '--include-metrics', 'files.ok'], /恰好 2 份.*共 1 份/],
     [['--overview-markdown', '--metric', 'files.total'], /搭配 --csv 或 --html/],
     [['--metric', 'files.total'], /搭配 --csv 或 --html/],
     [['--compare', '--metric', 'files.total'], /搭配 --csv 或 --html/],

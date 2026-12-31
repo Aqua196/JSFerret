@@ -10,6 +10,7 @@
 // node tools/anonymize.mjs --compare-html --changes-only --output diff.html < pair.json
 // node tools/anonymize.mjs --html --metric files.total --baseline first --output trend.html < summaries.json
 // node tools/anonymize.mjs --markdown --output summary.md < report.json
+// node tools/anonymize.mjs --markdown --include-metrics counts.total,files.ok --output selected.md < report.json
 // node tools/anonymize.mjs --compare-markdown --changes-only --output diff.md < pair.json
 // node tools/anonymize.mjs --overview-markdown --output overview.md --collection a.json b.json
 import { randomUUID } from 'node:crypto';
@@ -33,10 +34,12 @@ const comparisons = {
   '--compare-markdown': exportComparisonMarkdown,
 };
 const comparisonChoices = Object.keys(comparisons).join(' 或 ');
-const formats = ['--csv', '--compare', '--html', '--compare-html', '--markdown', '--compare-markdown', '--overview-markdown'];
+const markdownFormats = ['--markdown', '--compare-markdown', '--overview-markdown'];
+const formats = ['--csv', '--compare', '--html', '--compare-html', ...markdownFormats];
 const valueHints = {
   '--output': '--output 后需要新的文件名。文件名以短横线开头时，请在前面加 ./。',
   '--metric': '--metric 后需要指标名。请用 --list-metrics 查看可用的指标名。',
+  '--include-metrics': '--include-metrics 后需要至少一个指标名，请用英文逗号分隔。可用 --list-metrics 查看指标名。',
   '--baseline': '--baseline 后请指定 first（较首份）或 previous（较上一份）。',
 };
 const outputFlags = [...formats, '--hide-time', '--changes-only', ...Object.keys(valueHints)];
@@ -69,6 +72,9 @@ const usage = `用法
 
 输出选项
   --changes-only 搭配 ${comparisonChoices}，只保留有变化或未知的指标，以及两份报告的元数据。
+  --include-metrics ID,ID  搭配 ${markdownFormats.join(' 或 ')}，按报告顺序分享所选指标。
+                 例如 --markdown --include-metrics counts.total,files.ok。可用 --list-metrics 查看指标名。
+                 请用英文逗号分隔，指标名不能重复。先应用 --changes-only 或概览的筛选，未选中任何可见指标时报错。
   --metric ID    搭配 --csv 或 --html，按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的单项趋势，始终省略时间。
                  例如 --html --metric files.total。单独运行 --list-metrics 可查看全部指标名。
   --baseline first|previous  仅搭配 --metric。默认 previous（较上一份），first 固定与输入的首份摘要比较。
@@ -175,6 +181,20 @@ function parseOptions(args) {
   const changesOnly = flags.has('--changes-only');
   const metric = flags.get('--metric');
   const baseline = flags.get('--baseline');
+  const includeMetrics = flags.get('--include-metrics')?.split(',').map((id) => id.trim());
+  if (includeMetrics) {
+    if (!markdownFormats.includes(format)) {
+      return { error: `--include-metrics 请搭配 ${markdownFormats.join(' 或 ')} 使用。` };
+    }
+    if (metric || baseline) return { error: '--include-metrics 不能与 --metric 或 --baseline 同时使用。' };
+    if (includeMetrics.includes('')) return { error: '--include-metrics 的指标名不能为空，请检查英文逗号分隔的列表。' };
+    if (includeMetrics.some((id) => !metricIds.includes(id))) {
+      return { error: '--include-metrics 含未知指标，请用 --list-metrics 查看可用的指标名。' };
+    }
+    if (new Set(includeMetrics).size !== includeMetrics.length) {
+      return { error: '--include-metrics 含重复指标，请将每个指标名只列一次。' };
+    }
+  }
   if (changesOnly && !comparisons[format]) {
     return { error: `--changes-only 请搭配 ${comparisonChoices} 使用。` };
   }
@@ -182,10 +202,10 @@ function parseOptions(args) {
   if (metric && !metricIds.includes(metric)) return { error: '未知指标，请用 --list-metrics 查看可用的指标名。' };
   if (baseline && !metric) return { error: '--baseline 请搭配 --metric 使用。' };
   if (baseline && baseline !== 'first' && baseline !== 'previous') return { error: valueHints['--baseline'] };
-  return { format, changesOnly, metric, baseline, hideTime: flags.has('--hide-time'), outputPath };
+  return { format, changesOnly, includeMetrics, metric, baseline, hideTime: flags.has('--hide-time'), outputPath };
 }
 
-function serialize(summaries, { format, changesOnly, metric, baseline, hideTime }) {
+function serialize(summaries, { format, changesOnly, includeMetrics, metric, baseline, hideTime }) {
   if (metric) {
     if (summaries.length < 2) return { error: '--metric 至少需要 2 份摘要。' };
     const render = format === '--csv' ? exportTrendMetricCSV : exportTrendMetricHTML;
@@ -194,15 +214,15 @@ function serialize(summaries, { format, changesOnly, metric, baseline, hideTime 
   const compare = comparisons[format];
   if (compare) {
     if (summaries.length !== 2) return { error: `${format} 需要恰好 2 份摘要，展开后共 ${summaries.length} 份。` };
-    return { output: compare(summaries[0], summaries[1], { hideTime, changesOnly }) };
+    return { output: compare(summaries[0], summaries[1], { hideTime, changesOnly, includeMetrics }) };
   }
   if (format === '--markdown') {
     if (summaries.length !== 1) return { error: `--markdown 需要恰好 1 份摘要，展开后共 ${summaries.length} 份。` };
-    return { output: exportSummaryMarkdown(summaries[0]) };
+    return { output: exportSummaryMarkdown(summaries[0], { includeMetrics }) };
   }
   if (format === '--overview-markdown') {
     if (summaries.length < 2) return { error: '--overview-markdown 至少需要 2 份摘要。' };
-    return { output: exportOverviewMarkdown(summaries) };
+    return { output: exportOverviewMarkdown(summaries, { includeMetrics }) };
   }
   if (format === '--html') return { output: exportReportHTML(summaries) };
   if (format === '--csv') return { output: exportTrendsCSV(summaries, { hideTime }) };
@@ -248,7 +268,9 @@ async function run() {
 
   // 所有输入都通过校验才写入。CSV 自带 UTF-8 BOM 和末行 CRLF。
   const { output, error } = serialize(summaries, options);
-  if (!output) return error || '无法生成匿名统计摘要。';
+  if (error) return error;
+  if (!output && options.includeMetrics) return '--include-metrics 所选指标均不在当前筛选结果中，请调整指标或筛选条件。';
+  if (!output) return '无法生成匿名统计摘要。';
   if (!options.outputPath) return writeStandardOutput(output);
   try {
     saveNewFile(options.outputPath, output);
