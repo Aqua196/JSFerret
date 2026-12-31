@@ -312,7 +312,9 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /--collection/);
   assert.match(help.stdout, /命令行.*输入顺序.*对比页和趋势页.*带时间.*按时间升序/);
   assert.match(help.stdout, /页面保留输入顺序.*--hide-time.*无时间序列 JSON/);
-  assert.match(help.stdout, /--compare.*2 份.*B−A/);
+  assert.match(help.stdout, /--compare.*2 份.*B−A.*默认保留 UTC 导出时间/);
+  assert.match(help.stdout, /仅看变化.*当前对比 CSV.*无时间/);
+  assert.match(help.stdout, /--compare --changes-only --hide-time --output diff\.csv < pair\.json/);
   assert.match(help.stdout, /--csv \| --compare \| --html/);
   assert.match(help.stdout, /--html.*1 至 30 份.*离线.*始终省略时间/);
   assert.match(help.stdout, /--markdown.*恰好 1 份.*Markdown.*始终省略时间/);

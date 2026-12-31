@@ -66,7 +66,7 @@ async function checkFilters(page, check, shots) {
   await confidence.selectOption('low');
   await completeness.selectOption('complete');
   check('摘要筛选：范围、最低置信度和报告完整性取交集，按筛选后的相邻项计算差值',
-    await values() === '75,59,82,94' && (await rows.locator('.delta').allTextContents()).join() === '—,-16,+23,+12' &&
+    await values() === '75,59,82,94' && (await rows.locator('.delta').allTextContents()).join() === '首份,-16,+23,+12' &&
     await page.isHidden('#warnings') && (await page.innerText('#range-note')).includes('4 份') && await page.isHidden('#print-range'));
   await page.emulateMedia({ media: 'print' });
   check('摘要筛选：打印列出整批数量、起止范围、两项条件及差值口径',
@@ -77,7 +77,7 @@ async function checkFilters(page, check, shots) {
   await page.selectOption('#baseline', 'first');
   check('首份基准：使用筛选后首份并保留选点和原始编号',
     await page.textContent('#reference') === '首份基准 75' && await page.inputValue('#point-index') === '7' &&
-    (await rows.locator('.delta').allTextContents()).join() === '—,-16,+7,+19' &&
+    (await rows.locator('.delta').allTextContents()).join() === '首份,-16,+7,+19' &&
     (await page.innerText('#point-detail')).includes('较首份 +7'));
   await page.emulateMedia({ media: 'print' });
   check('首份基准：打印显示区间基准值和相应差值，隐藏选项',
@@ -88,12 +88,12 @@ async function checkFilters(page, check, shots) {
   await page.check('#hide-time');
   check('首份基准：更换起点后重算各行，隐藏时间时沿用新基准',
     await page.textContent('#reference') === '首份基准 20' &&
-    (await rows.locator('.delta').allTextContents()).join() === '—,+55,+39,+62,+74');
+    (await rows.locator('.delta').allTextContents()).join() === '首份,+55,+39,+62,+74');
   await page.selectOption('#baseline', 'previous');
   await page.selectOption('#point-index', '5');
   await page.press('#point-index', 'ArrowLeft');
   check('摘要筛选：键盘查看跨过筛掉的项，保留原序号，隐藏时间',
-    await page.inputValue('#point-index') === '1' && (await rows.locator('.delta').allTextContents()).join() === '—,+55,-16,+23,+12' &&
+    await page.inputValue('#point-index') === '1' && (await rows.locator('.delta').allTextContents()).join() === '首份,+55,-16,+23,+12' &&
     !(await page.locator('time, [datetime]').count()) && (await rows.locator('th').allTextContents()).join() === '第 1 份,第 5 份,第 6 份,第 7 份,第 8 份');
   await captureTimeline(page, path.join(shots, 'trends-filtered.png'));
   const json = await downloadText(page, '#btn-collection');
@@ -406,7 +406,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await rows.nth(batch.length - 1).waitFor();
     const warning = await page.innerText('#warnings');
     check('摘要趋势：按导出时间排序，计算相邻和首末差值，显示阈值及完整性提示',
-      (await values()).join() === amounts.join() && (await deltas()).join() === '—,+27,-12,+25,+15,-16,+23,+12' &&
+      (await values()).join() === amounts.join() && (await deltas()).join() === '首份,+27,-12,+25,+15,-16,+23,+12' &&
       (await overview()).join() === '94,+74,20,94,8 份,0 份' && warning.includes('最低置信度不同') && warning.includes('不完整'));
     check('摘要趋势：键盘导入后焦点回到追加按钮', await page.evaluate(() => document.activeElement.id === 'btn-pick'));
     await page.setViewportSize({ width: 980, height: 1080 });
@@ -469,7 +469,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.selectOption('#metric', 'losses.droppedFiles');
     check('摘要趋势：旧版缺失值与前后差值均未知，零计数保留',
       (await overview()).join() === '0,0,0,3,7 份,1 份' &&
-      (await values()).slice(0, 4).join() === '0,3,—,0' && (await deltas()).slice(0, 5).join() === '—,+3,—,—,0' &&
+      (await values()).slice(0, 4).join() === '0,3,—,0' && (await deltas()).slice(0, 5).join() === '首份,+3,—,—,0' &&
       (await page.innerText('#warnings')).includes('缺少此指标') && await page.locator('#points meter').count() === 7);
     await page.selectOption('#point-index', '3');
     check('摘要趋势：逐点查看缺失值时显示未知，保留定位线并省略圆点',
@@ -535,13 +535,13 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.locator('#range-end option:disabled').count() === 3);
     await page.selectOption('#range-end', '6');
     check('摘要趋势：区间内缺失的首份保持未知，独立重算提示、统计、图表及相邻差值',
-      (await overview()).join() === '0,—,0,0,3 份,1 份' && (await deltas()).join() === '—,—,0,0' &&
+      (await overview()).join() === '0,—,0,0,3 份,1 份' && (await deltas()).join() === '首份,—,0,0' &&
       !(await page.innerText('#warnings')).includes('最低置信度不同') &&
       await page.getByRole('img', { name: /丢弃文件.*3 个已知值.*最高 0/ }).isVisible());
     await page.selectOption('#baseline', 'first');
     check('首份基准：首份指标未知时省略参考线，所有差值均为未知',
       await page.isHidden('#reference') && !await page.textContent('#reference') &&
-      (await page.innerText('#warnings')).includes('首份缺少此指标') && (await deltas()).join() === '—,—,—,—');
+      (await page.innerText('#warnings')).includes('首份缺少此指标') && (await deltas()).join() === '首份,—,—,—');
     await page.selectOption('#baseline', 'previous');
     check('摘要趋势：概览跟随选区重算，起点缺失时保留已知值和未知差值',
       (await expandMetrics.innerText()).includes('4 项变化 · 3 项有缺失') && await dropped.count() === 0 &&
@@ -561,7 +561,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.focus('#metric');
     await page.selectOption('#metric', 'counts.total');
     check('摘要趋势：切换指标保留所选范围，320px 下完整显示分区',
-      (await values()).join() === '35,60,75,59' && (await deltas()).join() === '—,+25,+15,-16' &&
+      (await values()).join() === '35,60,75,59' && (await deltas()).join() === '首份,+25,+15,-16' &&
       (await overview()).join() === '59,+24,35,75,4 份,0 份' && await page.evaluate(() =>
         document.documentElement.scrollWidth <= innerWidth && document.activeElement.id === 'metric'));
     await page.press('#btn-range', 'Enter');

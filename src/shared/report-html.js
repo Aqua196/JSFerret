@@ -307,7 +307,15 @@ export function exportTrendMetricHTML(summaries, metric, { baseline = 'previous'
   const label = trendMetricLabel(metric);
   const trend = summaryTrend(items, metric, { baseline });
   const deltaLabel = trendDeltaLabel(baseline);
-  const baselineNote = baseline === 'first' ? ' · 差值以输入的首份摘要为基准' : '';
+  let baselineNote = '';
+  if (baseline === 'first') {
+    baselineNote = trend.points[0].value === null
+      ? ' · 首份缺少此指标，所有“较首份”差值均未知'
+      : ' · 差值以输入的首份摘要为基准';
+  }
+  const coverage = trend.missingCount
+    ? `<p class="meta">已知 ${trend.knownCount} 份 · 缺失 ${trend.missingCount} 份。最小值和最大值仅统计已知计数。</p>`
+    : '';
   const rows = trend.points.map(({ summary, value, delta }, index) => {
     const bar = value === null ? '' : `<meter min="0" max="${trend.peak || 1}" value="${value}" aria-hidden="true"></meter>`;
     const measurement = cell('数量', value === null ? '—' : value + bar, 'measurement');
@@ -319,6 +327,7 @@ export function exportTrendMetricHTML(summaries, metric, { baseline = 'previous'
   });
   return documentHTML('单项指标趋势', `<section class="records" aria-labelledby="metric">
     <h2 id="metric">${label} · ${items.length} 份摘要</h2>
+    ${coverage}
     <p class="meta">最小值 ${trend.minimum ?? '—'} · 最大值 ${trend.peak ?? '—'} · 末份较首份 ${signedChange(trend.change)}${baselineNote}</p>
     ${warnings(trend.thresholdMismatch, trend.incompleteCount, trend.missingCount)}
     <table aria-label="${label}">

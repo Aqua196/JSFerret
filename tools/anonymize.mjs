@@ -63,7 +63,7 @@ const usage = `用法
   ${formats.join(' | ')}
 
   --csv                按输入顺序输出全部指标的 CSV，每份摘要一行。
-  --compare            展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
+  --compare            展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV，默认保留 UTC 导出时间。
   --html               按输入顺序将 1 至 ${MAX_SUMMARIES} 份摘要导出为可离线阅读的静态 HTML，始终省略时间。
   --compare-html       将 2 份摘要按输入顺序导出为对比 HTML，始终省略时间。
   --markdown           展开后须恰好 1 份摘要，输出 Markdown 统计表，始终省略时间。
@@ -72,6 +72,8 @@ const usage = `用法
 
 输出选项
   --changes-only 搭配 ${comparisonChoices}，只保留有变化或未知的指标，以及两份报告的元数据。
+                 要生成与页面勾选“仅看变化”后的“当前对比 CSV”一致的无时间文件，请按 A、B 顺序输入。
+                 node tools/anonymize.mjs --compare --changes-only --hide-time --output diff.csv < pair.json
   --include-metrics ID,ID  搭配 ${markdownFormats.join(' 或 ')}，按报告顺序分享所选指标。
                  例如 --markdown --include-metrics counts.total,files.ok。可用 --list-metrics 查看指标名。
                  请用英文逗号分隔，指标名不能重复。先应用 --changes-only 或概览的筛选，未选中任何可见指标时报错。

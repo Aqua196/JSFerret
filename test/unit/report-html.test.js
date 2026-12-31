@@ -64,12 +64,16 @@ test('单项 HTML 只保留所选指标和相邻差值，未知值隔断差值�
   for (const { group, key } of REPORT_METRICS) checkStatic(exportTrendMetricHTML(selected, group + '.' + key));
   const html = exportTrendMetricHTML(selected, 'counts.total');
   assert.match(html, /末份较首份 \+9007199254740991/);
-  assert.doesNotMatch(html, /文件状态|缓存|72345678912345|个人信息/);
+  assert.doesNotMatch(html, /文件状态|缓存|72345678912345|个人信息|缺失|仅统计已知计数/);
   const missing = exportTrendMetricHTML(selected, 'losses.droppedFiles');
+  assert.match(missing, /已知 2 份 · 缺失 1 份。最小值和最大值仅统计已知计数/);
   assert.match(missing, /最小值 0 · 最大值 0 · 末份较首份 0/);
   assert.equal(missing.match(/较上一份<\/span>—/g).length, 2);
   assert.equal(missing.match(/<meter /g).length, 2);
-  assert.doesNotMatch(exportTrendMetricHTML([old, old], 'losses.droppedFiles'), /<meter /);
+  const allMissing = exportTrendMetricHTML([old, old], 'losses.droppedFiles');
+  assert.match(allMissing, /已知 0 份 · 缺失 2 份/);
+  assert.match(allMissing, /最小值 — · 最大值 — · 末份较首份 —/);
+  assert.doesNotMatch(allMissing, /<meter |所有“较首份”差值均未知/);
 });
 
 test('单项 HTML 的表头和窄屏标签显示较首份，首份缺失时差值均为未知', () => {
@@ -81,6 +85,7 @@ test('单项 HTML 的表头和窄屏标签显示较首份，首份缺失时差�
   assert.doesNotMatch(html, /较上一份/);
   assert.equal(html.match(/较首份<\/span>-9007199254740991/g).length, 2);
   const unknown = exportTrendMetricHTML([old, first, second], 'losses.droppedFiles', settings);
+  assert.match(unknown, /首份缺少此指标，所有“较首份”差值均未知/);
   assert.match(unknown, /较首份<\/span>首份/);
   assert.equal(unknown.match(/较首份<\/span>—/g).length, 2);
 });

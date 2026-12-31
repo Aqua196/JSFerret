@@ -958,7 +958,7 @@ test('单文件离线工具', async (t) => {
       await page.selectOption('#metric', 'counts.total');
       await page.selectOption('#baseline', 'first');
       assert.equal(await page.textContent('#reference'), '首份基准 0');
-      assert.deepEqual(await page.locator('#points .delta').allTextContents(), ['—', '+1', '0']);
+      assert.deepEqual(await page.locator('#points .delta').allTextContents(), ['首份', '+1', '0']);
       assert.match(await page.innerText('#point-detail'), /较首份 0/);
       const firstBased = await downloadCsv(page, 'trend-metric', '#btn-metric-csv');
       assert.equal(firstBased[0], '区间序号,最低置信度,报告状态,发现总数,较首份');

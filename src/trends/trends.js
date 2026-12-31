@@ -99,7 +99,7 @@ function overview(trend, label) {
   ];
 }
 
-function row({ summary, value, delta }, index, peak) {
+function row({ summary, value, delta }, index, peak, firstInRange) {
   const ordinal = `第 ${index + 1} 份`;
   const time = hideTime.checked ? '' : formatReportTime(summary.exportedAt);
   const sameTime = !hideTime.checked &&
@@ -114,7 +114,7 @@ function row({ summary, value, delta }, index, peak) {
       value !== null && h('meter', { min: 0, max: peak || 1, value, 'aria-hidden': 'true' }),
       h('span', { class: 'value' }, value ?? '—'),
     )),
-    h('td', { class: 'delta', 'data-label': $('delta-title').textContent }, signedChange(delta)),
+    h('td', { class: 'delta', 'data-label': $('delta-title').textContent }, firstInRange ? '首份' : signedChange(delta)),
     h('td', { class: 'action' }, h('button', {
       type: 'button', 'aria-label': `移除${ordinal}摘要` + (time ? '，' + time : ''),
       onclick(event) {
@@ -285,7 +285,8 @@ function renderMetric(selected) {
   $('points').classList.toggle('wide-values', digits > 6);
   // 区间内的编号可能不连续。始终引用原摘要，时间相同或计数相同也能选中正确的一份。
   const ordinals = selected.map((summary) => summaries.indexOf(summary) + 1);
-  $('points').replaceChildren(...trend.points.map((point, index) => row(point, ordinals[index] - 1, trend.peak)));
+  $('points').replaceChildren(...trend.points.map((point, index) =>
+    row(point, ordinals[index] - 1, trend.peak, index === 0)));
   chart.render(trend, label, ordinals, hideTime.checked);
   saveImage.disabled = input.disabled || $('trend-inspector').hidden;
 }
