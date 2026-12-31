@@ -18,9 +18,10 @@ function draftValue(field) {
   return field.value;
 }
 
-function displayValue(field, value) {
+export function displayValue(field, value) {
   if (field.options) return [...field.options].find((option) => option.value === String(value))?.text;
-  return Number.isNaN(value) ? '未填写' : value;
+  if (typeof value === 'boolean') return value ? '开' : '关';
+  return Number.isNaN(value) || value === '' ? '未填写' : value;
 }
 
 export function setupBackup(form, markDirty) {

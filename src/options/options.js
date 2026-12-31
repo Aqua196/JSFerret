@@ -10,6 +10,7 @@ import { parseCustomRules } from '../core/rules.js';
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
 import { setupBackup } from './backup.js';
+import { fieldTitle, setupChanges } from './changes.js';
 import { setupNavigation } from './navigation.js';
 
 const form = document.getElementById('form');
@@ -20,6 +21,7 @@ const saveButton = document.getElementById('btn-save');
 const preview = document.getElementById('scope-preview');
 const previewResult = document.getElementById('scope-preview-result');
 const resetBackup = setupBackup(form, markDirty);
+const refreshChanges = setupChanges(form, restoreChange);
 const alignInitialSection = setupNavigation(form);
 const BOOL_FIELDS = ['localOnly', 'analyzeInline', 'analyzeExternal', 'fetchChunks', 'parseSourcemap', 'guessSourcemap', 'sourcemapNodeModules', 'accumulateAcrossPages'];
 const NUM_FIELDS = ['maxLoadedScripts', 'maxActiveFetches', 'requestIntervalMs', 'maxFileSizeMB', 'maxSourcemapSizeMB', 'chunkDepth'];
@@ -308,6 +310,8 @@ function syncActions() {
   resetButton.hidden = !!beforeReset;
   undoButton.hidden = !beforeReset;
   undoButton.disabled = busy;
+  document.getElementById('btn-changes').disabled = busy;
+  document.getElementById('changes-conflict').hidden = !conflict;
   document.getElementById('btn-backup-import').disabled = saveButton.disabled;
   reloadButton.hidden = !conflict && (busy || !!baseline);
   reloadButton.disabled = busy;
@@ -326,14 +330,42 @@ function setDirty(value) {
 }
 
 function markDirty() {
-  setDirty(!!beforeReset || !sameSettings(draftValues(), savedDraft));
+  const count = refreshChanges(savedDraft, draftValues());
+  setDirty(!!beforeReset || count > 0);
   if (conflict) {
     setStatus(dirty ? '其他页面已更新设置。草稿已保留，重新载入会替换草稿。' : '其他页面已更新设置，请重新载入。', 'failed');
+  } else if (beforeReset && !count) {
+    setStatus('当前值与已保存的内容一致。仍可撤销重置。', 'dirty');
   } else if (dirty) {
     setStatus('有未保存的修改', 'dirty');
   } else {
     setStatus('当前设置与已保存的内容一致。', 'ok');
   }
+}
+
+function restoreChange({ name, id, field }) {
+  if (id !== undefined) {
+    if (savedDraft.disabledRules.includes(id)) disabledRules.add(id);
+    else disabledRules.delete(id);
+    if (field.matches('input')) {
+      field.checked = !disabledRules.has(id);
+      field.closest('tr').classList.toggle('off', !field.checked);
+    }
+    markDirty();
+    return;
+  }
+
+  const value = savedDraft[name];
+  // 若还原开关会禁用尚未填好的数字框，先保留原文，避免连带撤销第二项。
+  if ((name === 'localOnly' && value) || (name === 'fetchChunks' && !value)) {
+    const affected = name === 'localOnly' ? [...NETWORK_LIMITS, 'chunkDepth'] : ['chunkDepth'];
+    const invalid = affected.map((key) => form.elements[key]).find((input) => !input.disabled && !input.validity.valid);
+    if (invalid) return `请先修正或还原「${fieldTitle(invalid)}」，避免同时清除该项输入。`;
+  }
+  if (field.type === 'checkbox') field.checked = value;
+  else form.elements[name].value = Array.isArray(value) ? value.join('\n') : value;
+  // 沿用手动编辑的联动、校验、预览和备份失效逻辑。
+  field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 function showConflict() {
@@ -350,6 +382,7 @@ function useSettings(settings, message) {
   setDirty(false);
   fill(settings);
   savedDraft = draftValues();
+  refreshChanges(savedDraft, savedDraft);
   setStatus(message, 'ok');
   syncActions();
 }
@@ -449,7 +482,7 @@ resetButton.addEventListener('click', () => {
     return;
   }
   beforeReset = { draft, defaults };
-  setDirty(true);
+  markDirty();
   setStatus('已恢复默认值。保存前可撤销重置。', 'dirty');
   syncActions();
   undoButton.focus();
@@ -484,4 +517,5 @@ document.getElementById('btn-rule-check').addEventListener('click', () => {
 onSettingsChanged(settingsChanged);
 await updateSettings();
 await loadRules();
+if (dirty) refreshChanges(savedDraft, draftValues());
 alignInitialSection();

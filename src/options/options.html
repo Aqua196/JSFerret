@@ -185,12 +185,24 @@
   </form>
   <input type="file" id="backup-file" accept=".json,application/json" hidden>
   <footer class="save-bar">
-    <span id="save-status" role="status" aria-atomic="true">正在读取设置…</span>
+    <span id="save-status" role="status" tabindex="-1" aria-atomic="true">正在读取设置…</span>
+    <button type="button" id="btn-changes" aria-haspopup="dialog" aria-controls="changes" hidden>查看修改</button>
     <button type="button" id="btn-reload" hidden>重新载入</button>
     <button type="button" id="btn-undo-reset" hidden>撤销重置</button>
     <button type="button" id="btn-reset" disabled>恢复默认</button>
     <button type="submit" class="primary" id="btn-save" form="form" disabled>保存</button>
   </footer>
+
+  <dialog id="changes" aria-labelledby="changes-title" aria-describedby="changes-help">
+    <header>
+      <h2 id="changes-title">未保存的修改</h2>
+      <button type="button" id="btn-close-changes" autofocus>关闭</button>
+    </header>
+    <p id="changes-help">载入值 → 当前草稿。还原只影响本页，点击保存后生效。</p>
+    <p id="changes-conflict" class="error" role="alert" hidden>其他页面已更新设置。这里仍与本页载入时的值比较，请关闭后重新载入。</p>
+    <ul id="change-list" aria-labelledby="changes-title"></ul>
+    <p id="change-status" role="status" aria-atomic="true"></p>
+  </dialog>
 
   <script type="module" src="options.js"></script>
 </body>

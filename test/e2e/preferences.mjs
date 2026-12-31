@@ -46,6 +46,65 @@ async function checkSettingsNavigation(opts, check) {
   }
 }
 
+async function checkDraftChanges(opts, check, original) {
+  const viewport = opts.viewportSize();
+  const open = opts.locator('#btn-changes');
+  const dialog = opts.locator('#changes');
+  const rule = opts.locator('[data-rule-id]').first();
+  const initialRule = await rule.isChecked();
+  const number = opts.locator('[name="maxSourcemapSizeMB"]');
+  const retention = opts.locator('[name="retentionMinutes"]');
+  const action = (name) => dialog.getByRole('button', { name, exact: true });
+  try {
+    await opts.setViewportSize({ width: 320, height: 640 });
+    await opts.fill('[name="whitelist"]', 'private-site-marker.invalid');
+    await opts.fill('[name="customRules"]', 'private-rule-marker');
+    await rule.click();
+    await retention.selectOption('60');
+    await number.fill('');
+    await number.pressSequentially('1e');
+    await open.press('Enter');
+    const contents = await dialog.evaluate((element) => element.outerHTML);
+    const snapshot = await dialog.ariaSnapshot();
+    check('修改概览：窄屏提示 5 项改动，正确显示清理期限和未输入完整的数字',
+      await dialog.locator('li').count() === 5 && snapshot.includes('未保存的修改（5）') &&
+      snapshot.includes('关闭标签页或浏览器时 → 1 小时') && snapshot.includes('未输入完整') &&
+      await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth && element.clientWidth <= innerWidth));
+    check('修改概览：仅显示名单和规则的字段名或序号',
+      !/private-site-marker|private-rule-marker/.test(contents + snapshot) &&
+      !(contents + snapshot).includes(await rule.getAttribute('data-rule-id')) &&
+      original.whitelist.every((site) => !(contents + snapshot).includes(site)));
+    await opts.keyboard.press('Escape');
+    check('修改概览：Esc 关闭后回到原按钮', await dialog.isHidden() &&
+      await open.evaluate((element) => element === document.activeElement));
+    await open.press('Enter');
+    await action('定位自定义规则').press('Enter');
+    check('修改概览：键盘定位保留草稿并避开导航和保存栏', await focusVisible(opts, '#custom-rules') &&
+      await opts.inputValue('#custom-rules') === 'private-rule-marker');
+    await open.press('Enter');
+    await action('还原会话自动清理').press('Enter');
+    check('修改概览：单独还原后焦点留在列表，保留其他项未完成的输入',
+      await retention.inputValue() === String(original.retentionMinutes) && await number.evaluate((field) => field.validity.badInput) &&
+      await dialog.locator('.restore:focus').count() === 1 && await dialog.locator('li').count() === 4);
+    await action('还原内置规则 · 第 1 项').click();
+    check('修改概览：还原单条规则同步勾选状态', await rule.isChecked() === initialRule && await dialog.locator('li').count() === 3);
+    await opts.emulateMedia({ media: 'print' });
+    check('修改概览：打印隐藏弹窗', await dialog.isHidden());
+    await opts.emulateMedia({ media: 'screen' });
+    await action('还原自定义规则').click();
+    await action('还原白名单').click();
+    await dialog.locator('.restore').press('Enter');
+    const saved = await opts.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+    check('修改概览：逐项还原后关闭弹窗并移至状态提示，本地存储未改动',
+      await dialog.isHidden() && await open.isHidden() && await opts.locator('#save-status:focus').count() === 1 &&
+      await number.inputValue() === String(original.maxSourcemapSizeMB) && await opts.inputValue('#custom-rules') === original.customRules &&
+      await opts.inputValue('[name="whitelist"]') === original.whitelist.join('\n') && JSON.stringify(saved) === JSON.stringify(original));
+  } finally {
+    await opts.emulateMedia({ media: 'screen' });
+    await opts.setViewportSize(viewport);
+  }
+}
+
 async function checkDraftProtection(opts, check, original) {
   const other = await opts.context().newPage();
   const guarded = () => opts.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
@@ -85,8 +144,21 @@ async function checkDraftProtection(opts, check, original) {
     check('设置草稿：撤销重置完整恢复未完成的原文', await text.inputValue() === unfinished &&
       await retention.inputValue() === '60' && await guarded());
 
+    await opts.click('#btn-changes');
     await saveElsewhere(changed);
     await opts.waitForSelector('#btn-reload');
+    check('修改概览：查看草稿时能得知其他页面已保存新设置', await opts.isVisible('#changes-conflict') &&
+      await opts.isDisabled('#btn-save') && await retention.inputValue() === '60');
+    const viewport = opts.viewportSize();
+    await opts.setViewportSize({ width: 320, height: 224 });
+    await opts.locator('#change-list .restore').last().focus();
+    check('修改概览：小窗口下冲突信息不会遮住键盘操作', await opts.locator('.restore:focus').evaluate((button) => {
+      const box = button.closest('dialog').getBoundingClientRect();
+      const item = button.getBoundingClientRect();
+      return item.top >= box.top && item.bottom <= box.bottom && button.closest('ul').clientHeight > 0;
+    }));
+    await opts.setViewportSize(viewport);
+    await opts.click('#btn-close-changes');
     opts.once('dialog', (dialog) => dialog.dismiss());
     await opts.click('#btn-reload');
     check('设置冲突：阻止旧页面覆盖新设置，取消载入后保留草稿', await opts.isDisabled('#btn-save') &&
@@ -173,6 +245,7 @@ export async function checkPreferences({ opts, check }) {
     await whitelist.inputValue() === original.whitelist.join('\n') &&
     JSON.stringify(await saved()) === JSON.stringify(original));
   await checkSettingsNavigation(opts, check);
+  await checkDraftChanges(opts, check, original);
   await checkDraftProtection(opts, check, original);
   await checkLegacyScope(opts, check, original);
 }
