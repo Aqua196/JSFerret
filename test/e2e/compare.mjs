@@ -180,6 +180,12 @@ export async function checkComparison({ context, popup, original, report, shots,
     await page.inputValue('#collection-a') === '1' && await page.inputValue('#collection-b') === '0' &&
     (await page.textContent('#error-b')).includes('格式不符') &&
     await filter.isChecked() && await metrics.count() === changed && await page.isEnabled('#btn-csv'));
+  await page.press('#btn-swap', 'Enter');
+  check('摘要对比：交换后清除先前的导入错误，保留筛选并反转差值',
+    !await page.textContent('#error-a') && !await page.textContent('#error-b') &&
+    await selected('a') === first.exportedAt && await selected('b') === middle.exportedAt &&
+    await filter.isChecked() && Number(await value()) === delta);
+  await page.press('#btn-swap', 'Enter');
   const pair = [file(JSON.stringify(last)), file(JSON.stringify(first))];
   await page.setInputFiles('#file-pair', [pair[0], file(collection)]);
   await page.waitForSelector('#error-pair:not(:empty)');

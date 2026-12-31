@@ -281,6 +281,9 @@ for (const side of ['a', 'b']) {
 }
 
 $('btn-swap').addEventListener('click', () => {
+  // 导入错误属于当时的操作，交换摘要时清除，避免提示指向另一侧。
+  entries.a.error = '';
+  entries.b.error = '';
   [entries.a, entries.b] = [entries.b, entries.a];
   render();
   $('feedback').textContent = '已交换基准和对比摘要';
