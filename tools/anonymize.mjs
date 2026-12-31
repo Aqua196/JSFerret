@@ -36,6 +36,8 @@ const comparisonChoices = Object.keys(comparisons).join(' 或 ');
 const formats = ['--csv', '--compare', '--html', '--compare-html', '--markdown', '--compare-markdown', '--overview-markdown'];
 const outputFlags = [...formats, '--hide-time', '--changes-only', '--metric', '--output'];
 const metricIds = REPORT_METRICS.map(({ group, key }) => group + '.' + key);
+const usageHint = '请用 --help 查看用法。';
+const inputHint = '单个文件请用 < report.json 传入，多个文件请用 --collection。';
 const usage = `用法
   node tools/anonymize.mjs --help
   node tools/anonymize.mjs --list-metrics
@@ -141,10 +143,19 @@ function parseOptions(args) {
   const flags = new Map();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
-    if (!outputFlags.includes(flag) || flags.has(flag)) return { error: usage };
+    if (!outputFlags.includes(flag)) {
+      const message = flag.startsWith('-') ? '未知选项。' : inputHint;
+      return { error: message + usageHint };
+    }
+    if (flags.has(flag)) return { error: `${flag} 只能使用一次。` + usageHint };
     const needsValue = flag === '--output' || flag === '--metric';
     const value = needsValue ? args[++i] : true;
-    if (needsValue && (!value || value.startsWith('-'))) return { error: usage };
+    if (needsValue && (!value || value.startsWith('-'))) {
+      const message = flag === '--output'
+        ? '--output 后需要新的文件名。文件名以短横线开头时，请在前面加 ./。'
+        : '--metric 后需要指标名。请用 --list-metrics 查看可用的指标名。';
+      return { error: message + usageHint };
+    }
     flags.set(flag, value);
   }
   const outputPath = flags.get('--output');
@@ -155,7 +166,9 @@ function parseOptions(args) {
     }
   }
   const selectedFormats = formats.filter((flag) => flags.has(flag));
-  if (selectedFormats.length > 1) return { error: usage };
+  if (selectedFormats.length > 1) {
+    return { error: `${selectedFormats.join('、')} 互斥，请只选一种输出格式。` + usageHint };
+  }
   const [format] = selectedFormats;
   const changesOnly = flags.has('--changes-only');
   const metric = flags.get('--metric');
@@ -202,8 +215,8 @@ async function run() {
   const collection = args.indexOf('--collection');
   const paths = collection < 0 ? null : args.slice(collection + 1);
   if (paths?.includes('--collection')) return '--collection 只能使用一次。同名文件请写为 ./--collection。';
-  const standalone = paths?.find((path) => path === '--help' || path === '--list-metrics');
-  if (standalone) return `${standalone} 请单独使用。同名文件请写为 ./${standalone}。`;
+  const standalone = args.find((arg) => arg === '--help' || arg === '--list-metrics');
+  if (standalone) return `${standalone} 请单独使用。同名文件请写为 ./${standalone}。` + usageHint;
   const misplaced = paths?.find((path) => outputFlags.includes(path));
   if (misplaced) return `请将输出选项 ${misplaced} 放在 --collection 之前。输入文件与选项同名时，请在文件名前加 ./。`;
   const options = parseOptions(collection < 0 ? args : args.slice(0, collection));
@@ -211,12 +224,15 @@ async function run() {
 
   const summaries = [];
   if (!paths) {
-    if (process.stdin.isTTY) return usage;
+    if (process.stdin.isTTY) return inputHint + usageHint;
     const { summaries: items, error } = await readReport(process.stdin);
     if (error) return error;
     summaries.push(...items);
   } else {
-    if (paths.length < 2 || paths.length > MAX_SUMMARIES) return usage;
+    if (paths.length < 2) {
+      return `--collection 需要 2 至 ${MAX_SUMMARIES} 个文件。单个文件请去掉 --collection，改用 < report.json。` + usageHint;
+    }
+    if (paths.length > MAX_SUMMARIES) return `--collection 最多接受 ${MAX_SUMMARIES} 个文件，请减少输入。` + usageHint;
     for (const [index, path] of paths.entries()) {
       const result = await readLocal(path).catch(() => ({ error: '无法读取本地报告。' }));
       if (result.error) return `第 ${index + 1} 份报告：${result.error}`;

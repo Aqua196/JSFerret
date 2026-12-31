@@ -79,7 +79,8 @@ test('空输入、拼接报告、非法或残缺的 UTF-8 和文件参数不会�
   for (const input of ['', marker, current + current, invalid, truncated]) {
     checkFailure(run({ input }), /报告/);
   }
-  checkFailure(run({ input: current }, [marker]), /用法/);
+  checkFailure(run({ input: current }, [marker]), /单个文件.*< report\.json.*多个文件.*--collection/);
+  checkFailure(run({ input: current }, ['--' + marker]), /^未知选项。.*--help.*用法。\n$/);
 });
 
 test('按字节接受 16 MiB，超过一字节立即退出，无需等输入流结束', async () => {
@@ -200,11 +201,12 @@ test('--output 拒绝覆盖输入文件、已有结果和悬空符号链接，�
 test('--output 参数、输入或输出目录有误时不创建结果', (t) => {
   const { directory, valid, other } = fixture(t);
   for (const args of [
-    ['--output'], ['--output', ''], ['--output', '--csv'], ['--output', other, '--output', valid],
+    ['--output'], ['--output', ''], ['--output', '--csv'], ['--output', '-' + marker],
     ['--output', '--collection', valid, valid],
   ]) {
-    checkFailure(run({ input: current }, args), /用法/);
+    checkFailure(run({ input: current }, args), /^--output .*文件名.*短横线.*\.\/.*--help.*\n$/);
   }
+  checkFailure(run({ input: current }, ['--output', other, '--output', valid]), /--output 只能使用一次/);
   checkFailure(run({ input: marker }, ['--output', other]), /完整报告/);
   checkFailure(run({ input: current }, ['--compare', '--output', other]), /恰好 2 份/);
   checkFailure(run({}, ['--output', other, '--collection', valid, other]), /第 2 份报告/);
@@ -297,8 +299,9 @@ test('批量脱敏按参数顺序保存 2 至 30 份新旧报告，保留重复�
     assert.ok(!csv.stdout.includes(marker));
   }
   for (const length of [0, 1, MAX_SUMMARIES + 1]) {
-    checkFailure(run({}, ['--collection', ...Array(length).fill(valid)]), /用法/);
-    checkFailure(run({}, ['--csv', '--collection', ...Array(length).fill(valid)]), /用法/);
+    const reason = length < 2 ? /--collection.*2 至 30 个文件.*< report\.json/ : /--collection.*最多.*30 个文件/;
+    checkFailure(run({}, ['--collection', ...Array(length).fill(valid)]), reason);
+    checkFailure(run({}, ['--csv', '--collection', ...Array(length).fill(valid)]), reason);
   }
 });
 
@@ -323,7 +326,7 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /退出状态为 0.*退出状态为 1.*标准错误/);
   assert.match(help.stdout, /32 KiB/);
   assert.ok(!help.stdout.includes(marker));
-  checkFailure(run({ input: current }, ['--help', marker]), /用法/);
+  checkFailure(run({ input: current }, ['--help', marker]), /--help 请单独使用/);
 });
 
 test('批量命令在读取前指出放错位置的选项，错误信息省略文件路径', (t) => {
@@ -624,11 +627,17 @@ test('导出选项冲突、指标错误或摘要不足时不产生目标文件�
     [['--metric', 'files.total'], /搭配 --csv 或 --html/],
     [['--compare', '--metric', 'files.total'], /搭配 --csv 或 --html/],
     [['--csv', '--changes-only'], /搭配 --compare 或 --compare-html/],
-    [['--html', '--metric'], /用法/],
-    [['--html', '--metric', 'files.total', '--metric', 'files.ok'], /用法/],
-    [['--compare-html', '--html'], /用法/],
-    [['--list-metrics'], /用法/],
-  ]) checkFailure(run({ input: current }, ['--output', other, ...args]), reason);
+    [['--html', '--metric'], /--metric 后需要指标名.*--list-metrics/],
+    [['--csv', '--metric', '--hide-time'], /--metric 后需要指标名.*--list-metrics/],
+    [['--html', '--metric', 'files.total', '--metric', 'files.ok'], /--metric 只能使用一次/],
+    [['--compare-html', '--html'], /--html.*--compare-html.*只选一种输出格式/],
+    [['--list-metrics'], /--list-metrics 请单独使用/],
+    [['--' + marker], /未知选项/],
+  ]) {
+    const result = run({ input: current }, ['--output', other, ...args]);
+    checkFailure(result, reason);
+    assert.match(result.stderr, /^[^\n]+\n$/);
+  }
   assert.deepEqual(readdirSync(directory), [basename(valid)]);
 });
 
