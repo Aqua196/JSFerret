@@ -9,27 +9,27 @@ async function captureComparison(page, destination, width) {
   await page.screenshot({ path: destination, clip: { x: 0, y: 0, width, height } });
 }
 
-async function delayPair(page, files) {
-  // 让两份文件都读完，再一起放行，稳定复现读取过程中改选或清空。
-  await page.evaluate(() => {
+async function delayFiles(page, files, selector = '#file-pair') {
+  // 暂存这一次选择的读取结果，便于控制两侧完成的先后顺序。
+  await page.evaluate((count) => {
     const read = Blob.prototype.arrayBuffer;
     const pending = [];
     Blob.prototype.arrayBuffer = async function () {
       const bytes = await read.call(this);
       return new Promise((resolve) => {
         pending.push(() => resolve(bytes));
-        if (pending.length === 2) {
+        if (pending.length === count) {
           Blob.prototype.arrayBuffer = read;
-          window.finishPair = () => {
-            delete window.finishPair;
+          window.finishReads = () => {
+            delete window.finishReads;
             for (const finish of pending) finish();
           };
         }
       });
     };
-  });
-  await page.setInputFiles('#file-pair', files);
-  await page.waitForFunction(() => !!window.finishPair);
+  }, files.length);
+  await page.setInputFiles(selector, files);
+  await page.waitForFunction(() => !!window.finishReads);
 }
 
 export async function checkComparison({ context, popup, original, report, shots, check, protectedText }) {
@@ -252,10 +252,10 @@ export async function checkComparison({ context, popup, original, report, shots,
     (await savePair()).text === exportSummaryFile([middle, middle], { hideTime: true }));
   await page.click('#btn-clear');
   const single = file(exportSummaryFile([first], { hideTime: true }));
-  await delayPair(page, [pair[0], single]);
+  await delayFiles(page, [pair[0], single]);
   await page.press('#session-a', 'Enter');
   await page.waitForSelector('#session-picker[open]');
-  await page.evaluate(() => window.finishPair());
+  await page.evaluate(() => window.finishReads());
   await page.waitForSelector('#comparison');
   check('混合双选：按文件顺序比较，自动隐藏时间并清除读取期间打开的会话列表',
     await timeLocked() && Number(await value()) === -delta && await page.isHidden('#session-picker') &&
@@ -280,10 +280,32 @@ export async function checkComparison({ context, popup, original, report, shots,
   check('混合对比：单侧换成无时间摘要也会重新锁定', await timeLocked());
   await page.setInputFiles('#file-a', file(collection));
   await page.waitForSelector('#collection-a');
-  check('混合对比：新合集保留文件顺序，选项仅显示编号',
-    await timeLocked() && Number(await value()) === -delta && await page.inputValue('#collection-a') === '0' &&
+  check('混合对比：A 侧合集默认选最早一份，选项仅显示编号',
+    await timeLocked() && Number(await value()) === 0 && await page.inputValue('#collection-a') === '0' &&
     (await sources.locator('option').allTextContents()).join() === '第 1 / 3 份,第 2 / 3 份,第 3 / 3 份' &&
-    (await savePair()).text === exportSummaryFile([last, first], { hideTime: true }));
+    (await savePair()).text === exportSummaryFile([first, first], { hideTime: true }));
+  const mixedFiles = { a: single, b: file(exportSummaryCollection([last, first])) };
+  for (const [ready, later] of [['a', 'b'], ['b', 'a']]) {
+    for (const concurrent of [false, true]) {
+      await page.click('#btn-clear');
+      if (concurrent) await delayFiles(page, [mixedFiles[later]], '#file-' + later);
+      await page.setInputFiles('#file-' + ready, mixedFiles[ready]);
+      await page.waitForSelector('#meta-' + ready + ' > span:last-child');
+      if (concurrent) await page.evaluate(() => window.finishReads());
+      else await page.setInputFiles('#file-' + later, mixedFiles[later]);
+      await page.waitForSelector('#comparison');
+      check(`混合对比：${concurrent ? '并发读取' : '逐侧导入'}且 ${ready.toUpperCase()} 先完成时，B 侧均选最新一份`,
+        await timeLocked() && Number(await value()) === delta && await page.inputValue('#collection-b') === '1' &&
+        (await savePair()).text === exportSummaryFile([first, last], { hideTime: true }));
+    }
+  }
+  await page.setInputFiles('#file-a', pair[1]);
+  await page.waitForSelector('#comparison');
+  await hideTime.uncheck();
+  check('混合对比：补齐时间并恢复显示后保留合集的时间顺序',
+    await selected('b') === last.exportedAt && Number(await value()) === delta);
+  await page.selectOption('#collection-b', '0');
+  check('混合对比：选择合集首份对应最早时间', await selected('b') === first.exportedAt && Number(await value()) === 0);
   await page.click('#btn-clear');
   check('混合对比：清空时解除限制并重置时间选项', await hideTime.isEnabled() && !await hideTime.isChecked() &&
     await hideTime.getAttribute('aria-describedby') === 'time-hint' && await page.isHidden('#save-pair'));
@@ -297,16 +319,16 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.setInputFiles('#file-pair', [file(JSON.stringify({ ...last, exportedAt: first.exportedAt })), pair[1]]);
   await page.waitForSelector('#comparison');
   check('同时导入：时间相同按文件顺序对比', Number(await value()) === -delta);
-  await delayPair(page, pair);
+  await delayFiles(page, pair);
   await page.setInputFiles('#file-b', file(JSON.stringify(middle)));
   await page.waitForSelector('#comparison');
-  await page.evaluate(() => window.finishPair());
+  await page.evaluate(() => window.finishReads());
   check('同时导入：随后替换单侧时，先前的异步读取不会覆盖任一侧',
     await selected('b') === middle.exportedAt && Number(await value()) === 0);
-  await delayPair(page, pair);
+  await delayFiles(page, pair);
   check('同时导入：读取期间禁用保存合集', await page.isDisabled('#btn-collection'));
   await page.press('#btn-clear', 'Enter');
-  await page.evaluate(() => window.finishPair());
+  await page.evaluate(() => window.finishReads());
   check('同时导入：读取时清空，迟到的结果无法恢复计数',
     await page.isHidden('#comparison') && !await page.locator('time').count() &&
     await page.isDisabled('#btn-csv') && await page.isDisabled('#btn-collection'));

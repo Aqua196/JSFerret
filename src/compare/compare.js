@@ -31,8 +31,8 @@ const groups = [
   ['截断与丢弃', 'losses', LOSS_LABELS],
 ];
 
-function sortIfDated(items, otherSide) {
-  if (hasUndatedSummary([...items, otherSide])) return;
+function sortIfDated(items) {
+  if (hasUndatedSummary(items)) return;
   items.sort((a, b) => Date.parse(a.exportedAt) - Date.parse(b.exportedAt));
 }
 
@@ -195,8 +195,8 @@ export async function readSummaries(side, read, failure, { replaceFile = false }
   if (items.length === 1) {
     entries[side] = { summary: items[0] };
   } else {
-    // 两侧独立选择，保留另一侧已选或正在读取的摘要。
-    sortIfDated(items, entries[side === 'a' ? 'b' : 'a']?.summary);
+    // 单侧导入只看该文件的顺序规则，避免默认选择取决于另一侧何时读完。
+    sortIfDated(items);
     if (side === 'a' || (!entries.a?.summary && !entries.a?.loading)) entries.a = { collection: items, summary: items[0] };
     if (side === 'b' || (!entries.b?.summary && !entries.b?.loading)) entries.b = { collection: items, summary: items.at(-1) };
   }
