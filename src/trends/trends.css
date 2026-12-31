@@ -96,14 +96,59 @@ meter {
 meter::-webkit-meter-bar { min-height: 9px; background: var(--bg-3); border: 0; }
 meter::-webkit-meter-optimum-value { background: var(--accent); }
 meter::-moz-meter-bar { background: var(--accent); }
+#trend-plot { position: relative; margin-top: 14px; }
 #trend-chart {
   display: block;
   width: 100%;
   height: clamp(140px, 22vw, 170px);
-  margin-top: 14px;
+  cursor: crosshair;
   color: var(--fg-2);
 }
 #trend-chart.flat { height: 46px; }
+#point-guide {
+  position: absolute;
+  inset-block: 0 24px;
+  pointer-events: none;
+}
+#point-guide::before {
+  content: "";
+  position: absolute;
+  inset-block: 7px 0;
+  border-left: 1px dashed var(--accent);
+  opacity: 0.7;
+}
+#point-guide span {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 13px;
+  height: 13px;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  outline: 1px solid var(--accent);
+}
+#point-reader, #point-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+#point-reader {
+  margin-top: 12px;
+  padding: 7px 10px;
+  background: var(--bg-2);
+  border-radius: 6px;
+}
+#point-detail { flex: 1 1 290px; }
+#point-detail strong { color: var(--accent); }
+#point-detail .point-time { color: var(--fg-2); margin-left: auto; }
+@media screen {
+  #points tr[aria-current] { background: var(--accent-bg); box-shadow: inset 3px 0 var(--accent); }
+}
+@media (forced-colors: active) {
+  #point-guide span { background: Highlight; }
+  #points tr[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 #trend-print-chart {
   display: none;
   color: #343d47;
@@ -128,6 +173,7 @@ meter::-moz-meter-bar { background: var(--accent); }
 }
 
 @media screen and (max-width: 740px) {
+  #point-detail .point-time { margin-left: 0; }
   #range-panel { gap: 8px; }
   #range-panel label { flex: 1 1 354px; min-width: 0; }
   #range-panel select { flex: 1; }
@@ -176,7 +222,7 @@ meter::-moz-meter-bar { background: var(--accent); }
 
 @media print {
   #metric-overview { display: none; }
-  .action, label, select, #range-panel, #range-note, #undo-removal, #trend-chart { display: none; }
+  .action, label, select, #range-panel, #range-note, #undo-removal, #trend-inspector { display: none; }
   body { font-size: 9pt; }
   #overview { margin-top: 2mm; break-inside: avoid; }
   .metric-name { display: block; }

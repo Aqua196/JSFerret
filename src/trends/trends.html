@@ -58,6 +58,19 @@
       </details>
       <div id="overview" role="status" aria-atomic="true" tabindex="-1"></div>
       <div id="warnings" role="note" hidden></div>
+      <div id="trend-inspector" hidden>
+        <div id="trend-plot">
+          <canvas id="trend-chart" role="img" aria-details="results" width="0" hidden></canvas>
+          <span id="point-guide" aria-hidden="true" hidden><span></span></span>
+        </div>
+        <div id="point-reader">
+          <label for="point-index">逐点查看</label>
+          <select id="point-index" aria-controls="point-detail results" aria-keyshortcuts="ArrowLeft ArrowRight Home End"
+            title="左右方向键逐份查看，Home 和 End 跳到区间首尾" autocomplete="off"></select>
+          <div id="point-detail" role="status" aria-atomic="true"></div>
+        </div>
+      </div>
+      <canvas id="trend-print-chart" role="img" aria-details="results" width="0" hidden></canvas>
       <table id="results" aria-labelledby="timeline-title">
         <thead>
           <tr>

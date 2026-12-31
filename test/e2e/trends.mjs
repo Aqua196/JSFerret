@@ -145,12 +145,14 @@ async function checkHiddenTime(page, importFiles, check, shots) {
   await page.click('#btn-clear');
 
   await importFiles([sample(21, 4), sample(20, 3)]);
+  await page.selectOption('#point-index', '1');
   await importFiles([file(sequence.text), file('{')]);
   check('无时间序列：错误批次保留原有日期和选择权', await values() === '20,21' &&
     !await toggle.isChecked() && await toggle.isEnabled() && await page.locator('#points time').count() === 2);
   await importFiles([sample(17, 2), file(sequence.text), sample(13, 1)]);
   check('无时间序列：混合追加按选择顺序，锁定隐藏并且排除旧时间标签',
     await values() === '20,21,17,4,11,1,13' && await toggle.isChecked() && await toggle.isDisabled() && await noTime() &&
+    await page.inputValue('#point-index') === '1' && await page.textContent('#point-detail strong') === '发现总数 20' &&
     await page.isVisible('#undated-hint') && await toggle.getAttribute('aria-describedby') === 'undated-hint' &&
     await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await captureTimeline(page, path.join(shots, 'trends-sequence.png'));
@@ -312,6 +314,16 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await overview()).join() === '0,0,0,3,7 份,1 份' &&
       (await values()).slice(0, 4).join() === '0,3,—,0' && (await deltas()).slice(0, 5).join() === '—,+3,—,—,0' &&
       (await page.innerText('#warnings')).includes('缺少此指标') && await page.locator('#points meter').count() === 7);
+    await page.selectOption('#point-index', '3');
+    check('摘要趋势：逐点查看缺失值时显示未知，保留定位线并省略圆点',
+      (await page.innerText('#point-detail')).includes('丢弃文件 未知') &&
+      await page.isVisible('#points tr:nth-child(3)[aria-current]') && await page.isHidden('#point-guide span') &&
+      !await page.locator('#point-guide').evaluate((item) => item.hidden));
+    await page.press('#point-index', 'ArrowRight');
+    check('摘要趋势：从未知值移到零时显示圆点，相邻差值仍为未知',
+      await page.isVisible('#point-guide span') && await page.inputValue('#point-index') === '4' &&
+      (await page.innerText('#point-detail')).includes('较上一份 未知') &&
+      await page.textContent('#point-detail strong') === '丢弃文件 0');
 
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize({ width: 320, height: 760 });
@@ -418,6 +430,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.isDisabled('#btn-range-clear') && await page.evaluate(() => document.activeElement.id === 'range-start'));
     await page.selectOption('#metric', 'losses.droppedFiles');
     await page.selectOption('#range-start', '3');
+    await page.selectOption('#point-index', '3');
     await rows.first().getByRole('button').press('Enter');
     check('摘要趋势：移除旧版摘要后重算相邻差值并保留键盘焦点',
       await rows.count() === 7 && (await deltas())[2] === '-3' && (await overview()).join() === '0,0,0,3,7 份,0 份' &&
@@ -437,11 +450,22 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await importFiles([file(full)]);
     check('摘要趋势：概览选择及追加失败后仍可撤销，移除旧版后缺失数为零',
       await page.isVisible('#error') && await undo.isEnabled() && (await expandMetrics.innerText()).includes('0 项有缺失'));
+    await page.selectOption('#range-end', '3');
     await undo.press('Enter');
     check('摘要趋势：键盘撤销恢复原区间、缺失值及行焦点', await undo.isHidden() && await page.isHidden('#error') &&
       await page.inputValue('#range-start') === '3' && await page.inputValue('#range-end') === '8' &&
       (await values()).join() === '—,0,0,0,0,0' && (await page.innerText('#feedback')).includes('已恢复第 3 份') &&
       await rows.first().getByRole('button').evaluate((el) => document.activeElement === el));
+    check('摘要趋势：更换区间后撤销仍能定位被移除的未知点',
+      await page.inputValue('#point-index') === '3' && await rows.first().getAttribute('aria-current') === 'true' &&
+      await page.textContent('#point-detail strong') === '丢弃文件 未知' && await page.isHidden('#point-guide span'));
+    await rows.first().getByRole('button').press('Enter');
+    await page.selectOption('#point-index', '5');
+    await page.selectOption('#metric', 'counts.total');
+    await page.keyboard.press('Control+z');
+    check('摘要趋势：撤销时保留移除后主动改选的摘要和指标，恢复其原序号',
+      await page.inputValue('#point-index') === '6' && await page.textContent('#point-detail strong') === '发现总数 59' &&
+      await rows.nth(3).getAttribute('aria-current') === 'true');
     await rows.first().getByRole('button').press('Enter');
     await page.selectOption('#range-end', '3');
     await importFiles([batch[2]]);
@@ -466,6 +490,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：指标完全一致时显示空状态', !await choices.count() && (await metrics.innerText()).includes('均保持不变'));
     await page.click('#btn-clear');
     await importFiles([batch[2], batch[2]]);
+    await page.selectOption('#point-index', '1');
     await expandMetrics.press('Enter');
     check('摘要趋势：全部未知的三个计数可选择，缺失不会记作变化',
       (await expandMetrics.innerText()).includes('0 项变化 · 3 项有缺失') &&
@@ -476,6 +501,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await values()).join() === '—,—' && (await overview()).join() === '—,—,—,—,0 份,2 份');
     await page.selectOption('#metric', 'counts.ip');
     check('摘要趋势：同一时刻的零值保留', await chart.isVisible() &&
+      await page.inputValue('#point-index') === '1' &&
       (await chart.getAttribute('aria-label')).includes('最高 0') && (await values()).join() === '0,0' &&
       (await overview()).join() === '0,0,0,0,2 份,0 份');
     await page.emulateMedia({ media: 'print' });
@@ -489,17 +515,27 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：同一时刻的记录按原序号选取和标注',
       (await values()).join() === '35,42' && (await page.locator('#points .ordinal').allTextContents()).join() === '2 · ,3 · ' &&
       await page.locator('#range-start option').evaluateAll((options) => new Set(options.map((o) => o.text)).size === 3));
+    await chart.click({ position: { x: 80, y: 12 } });
+    check('摘要趋势：点击同一时刻的最高点定位第 3 份', await page.inputValue('#point-index') === '3' &&
+      await page.textContent('#point-detail strong') === '发现总数 42');
+    await page.press('#point-index', 'ArrowLeft');
+    check('摘要趋势：同一时刻可以用键盘逐个查看，序号限制在选区内',
+      await page.inputValue('#point-index') === '2' && await page.locator('#point-index option').count() === 2 &&
+      await page.textContent('#point-detail strong') === '发现总数 35' &&
+      (await page.innerText('#point-detail')).includes('区间首份'));
     await rows.first().getByRole('button').press('Enter');
     await page.keyboard.press('Control+z');
     check('摘要趋势：快捷键按原序号插回同一时刻的记录，恢复折叠前的范围控件',
       (await values()).join() === '35,42' && await page.isVisible('#range-panel') &&
-      await page.inputValue('#range-start') === '2' && await undo.isHidden());
+      await page.inputValue('#range-start') === '2' && await undo.isHidden() &&
+      await page.inputValue('#point-index') === '2' && await page.textContent('#point-detail strong') === '发现总数 35');
     await rows.last().getByRole('button').press('Enter');
     await page.click('#btn-clear');
     await page.keyboard.press('Control+z');
     check('摘要趋势：清空后画布和标签均已擦除，旧记录无法撤销',
       await undo.isHidden() && !await rows.count() && !await page.textContent('#removed-summary') &&
       await page.locator('#range-panel option').count() === 0 && !await page.textContent('#range-note') &&
+      !await page.locator('#point-index option').count() && !await page.textContent('#point-detail') &&
       await chartsCleared() && await metricsCleared());
     await importFiles(batch.slice(0, 2));
     await rows.first().getByRole('button').click();
@@ -527,6 +563,23 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await deltas()).at(-1) === '+' + (Number.MAX_SAFE_INTEGER - 28) && await page.evaluate(() =>
         document.documentElement.scrollWidth <= innerWidth &&
         [...document.querySelectorAll('#points tr:last-child :is(.value, .delta)')].every((el) => el.scrollWidth <= el.clientWidth)));
+    await expandMetrics.focus();
+    await page.locator('#point-index').evaluate((el) => el.scrollIntoView({ block: 'end' }));
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('End');
+    check('摘要趋势：键盘进入逐点查看时换行的数值和差值随选框一起可见',
+      await page.inputValue('#point-index') === '30' && await page.locator('#point-reader').evaluate((el) =>
+        document.activeElement.id === 'point-index' && el.getBoundingClientRect().bottom <= innerHeight + 1 &&
+        el.innerText.includes('+9007199254740963')));
+    await page.keyboard.press('Home');
+    const peak = await chart.evaluate((canvas) => {
+      canvas.scrollIntoView({ block: 'end' });
+      const rect = canvas.getBoundingClientRect();
+      return { x: rect.right - 6, y: rect.top + 12, scrollY };
+    });
+    await page.mouse.move(peak.x, peak.y);
+    check('摘要趋势：鼠标移到峰值可更新读数，页面保持原滚动位置',
+      await page.inputValue('#point-index') === '30' && await page.evaluate(() => scrollY) === peak.scrollY);
     check('摘要趋势：当前指标 CSV 完整保留 16 位整数和差值',
       (await downloadText(page, '#btn-metric-csv')).trim().endsWith('30,低,完整,9007199254740991,9007199254740963'));
     await expandMetrics.press('Enter');

@@ -21,11 +21,12 @@ const rangeButton = $('btn-range');
 const rangePanel = $('range-panel');
 const rangeStart = $('range-start');
 const rangeEnd = $('range-end');
-const plotTrend = createTrendChart($('results'));
+const chart = createTrendChart($('timeline'));
 const addOneMore = '再追加一份即可查看趋势。';
 const importErrors = {
   read: '读取失败，请重新选择文件。',
   encoding: '无法按 UTF-8 解码，请使用 UTF-8 编码的 JSON。',
+  duplicate: '含有重复的 JSON 字段，请检查文件。',
   size: '超过 32 KiB。完整报告请先用「报告脱敏」生成摘要。',
   invalid: '损坏或格式不符，请选择 JSFerret 摘要、合集或无时间序列 JSON。',
   report: '是完整报告，请先用「报告脱敏」生成摘要。',
@@ -240,7 +241,7 @@ function renderMetric(selected) {
   $('points').classList.toggle('wide-values', digits > 6);
   const offset = Math.max(0, rangeStart.selectedIndex);
   $('points').replaceChildren(...trend.points.map((point, index) => row(point, offset + index, trend.peak)));
-  plotTrend(trend, label, hideTime.checked ? offset + 1 : null);
+  chart.render(trend, label, offset, hideTime.checked);
 }
 
 export function clear() {
@@ -268,7 +269,7 @@ function remove(index) {
   // 只在本页保留最近移除的一份，按原下标插回，避免同一时刻的摘要重排。
   const [summary] = summaries.splice(index, 1);
   removed = {
-    index, summary,
+    index, summary, restorePoint: chart.rememberPoint(),
     start: rangeStart.selectedIndex, end: rangeEnd.selectedIndex, expanded: !rangePanel.hidden,
   };
   $('error').textContent = '';
@@ -283,11 +284,12 @@ function remove(index) {
 
 function undoRemoval() {
   if (!removed || pending) return;
-  const { index, summary, start, end, expanded } = removed;
+  const { index, summary, start, end, expanded, restorePoint } = removed;
   removed = null;
   summaries.splice(index, 0, summary);
   resetRange(start, end);
   showRangePanel(expanded);
+  restorePoint();
   $('error').textContent = '';
   $('feedback').textContent = `已恢复第 ${index + 1} 份摘要。` + moreSummariesHint();
   render();
@@ -295,6 +297,8 @@ function undoRemoval() {
 }
 
 async function importFiles(selected) {
+  // 追加期间只接受明确的清空操作，避免第二次拖放取代还在读取的批次。
+  if (pending) return;
   // 先读容量以内的文件。前面的合集可能更早超限，错误序号以展开后的结果为准。
   const capacity = MAX_TREND_SUMMARIES - summaries.length;
   const length = Math.min(selected.length, capacity);
@@ -353,10 +357,6 @@ hideTime.addEventListener('change', () => {
 $('btn-undo').addEventListener('click', undoRemoval);
 document.addEventListener('keydown', (event) => {
   if (!page.isConnected) return;
-  if (event.key === 'Enter' && event.repeat && event.target.closest('#points button, #btn-undo')) {
-    event.preventDefault();
-    return;
-  }
   if (!removed || pending || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
       !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z') return;
   event.preventDefault();
