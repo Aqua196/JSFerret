@@ -24,6 +24,7 @@ const PAGE_SIZE = 300;
 const TABS = [...CATEGORIES, 'files'];
 const TAB_LABELS = { ...CATEGORY_LABELS, files: 'JS 文件' };
 const LOCAL_ONLY_TEXT = '仅在本地分析页面内联脚本，扩展不会向站点发送网络请求。';
+const TAB_STATS_KEY = 'jsferret.keepStatsOnly';
 
 const ui = {
   tabId: null,
@@ -86,6 +87,25 @@ function loadPref(key, fallback, unavailable = fallback) {
     return localStorage.getItem(`jsferret.${key}`) ?? fallback;
   } catch {
     return unavailable;
+  }
+}
+
+// 全局开关决定新窗口的默认值。此页已经遮蔽时，刷新仍需等用户在本页主动恢复明细。
+function initialStatsOnly() {
+  if (loadPref('statsOnly', '0', '1') === '1') return true;
+  try {
+    return sessionStorage.getItem(TAB_STATS_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+function rememberTabStatsOnly(enabled) {
+  try {
+    if (enabled) sessionStorage.setItem(TAB_STATS_KEY, '1');
+    else sessionStorage.removeItem(TAB_STATS_KEY);
+  } catch {
+    // 存储被禁用时，当前窗口仍可手动切换；重新载入时默认遮蔽。
   }
 }
 
@@ -220,13 +240,13 @@ function renderNotice() {
     content = [h('span', { class: 'text' }, '会话存储空间不足，无法保存本页结果。请清空其他页面的结果后重新扫描。')];
   } else if (ui.snapshot?.expired) {
     content = [h('span', { class: 'text' }, '报告已到期，当前页面已暂停。刷新页面或点击“重新扫描”即可恢复。')];
+  } else if (ui.snapshot?.paused) {
+    content = [h('span', { class: 'text' }, '结果已清空，当前页面已暂停。刷新页面或点击“重新扫描”即可恢复。')];
   } else if (ui.snapshot?.privacyLimited) {
     content = [h('span', { class: 'text' }, '为保护隐私，已隐藏本次报告的站点、路径、标签和来源详情。')];
   } else if (ui.snapshot?.frozen) {
     const slim = ui.snapshot.slim ? '存储空间有限，部分来源已省略。' : '';
     content = [h('span', { class: 'text' }, `已恢复脱敏报告，刷新页面或重新扫描可继续更新。${slim}`)];
-  } else if (ui.snapshot?.paused) {
-    content = [h('span', { class: 'text' }, '结果已清空，当前页面已暂停。刷新页面或点击“重新扫描”即可恢复。')];
   } else if (ui.snapshot?.slim) {
     content = [h('span', { class: 'text' }, '受会话存储空间限制，仅显示精简结果，部分来源信息已省略。')];
   } else if (scope.enabled && !s.localOnly && !scope.active && (s.fetchChunks || s.parseSourcemap)) {
@@ -787,7 +807,9 @@ async function showSnapshot(raw, previousSettings) {
       available = reply?.ok && (anonymous ||
         (safeURL(raw.pageUrl)?.origin === ui.origin && !lostAccess(raw, ui.settings, previousSettings)));
       if (!available) ui.hiddenOriginDocument = ui.documentId;
-      ui.message = available ? '' : '报告核验失败，请刷新页面或点击“重新扫描”。';
+      ui.message = available ? '' : ui.statsOnly
+        ? '报告核验失败，请刷新原页面后重试。'
+        : '报告核验失败，请刷新页面或点击“重新扫描”。';
     }
     if (available) snap = ui.statsOnly ? statisticsSnapshot(clean) : clean;
   }
@@ -895,7 +917,8 @@ function watchTab() {
 }
 
 async function init() {
-  ui.statsOnly = loadPref('statsOnly', '0', '1') === '1';
+  ui.statsOnly = initialStatsOnly();
+  if (ui.statsOnly) rememberTabStatsOnly(true);
   renderHeader();
   ui.tabId = await resolveTab();
   const pref = loadPref('category', 'api');
@@ -906,6 +929,7 @@ async function init() {
 
 function setStatsOnly(enabled) {
   if (ui.statsOnly === enabled) return;
+  rememberTabStatsOnly(enabled);
   ui.statsOnly = enabled;
   document.getSelection()?.removeAllRanges();
   invalidateReport(ui.tabId === null ? ui.message : '');

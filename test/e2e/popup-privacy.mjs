@@ -27,6 +27,14 @@ async function concealed(page) {
     document.getElementById('export-menu').hidden && document.getElementById('btn-rescan').hidden);
 }
 
+function watchDetails() {
+  window.detailsShown = false;
+  new MutationObserver(() => {
+    if (document.querySelector('.row, #site-host[title]:not([title=""])') ||
+        document.getElementById('export-base')?.value) window.detailsShown = true;
+  }).observe(document, { childList: true, subtree: true, attributes: true });
+}
+
 // 只替换当前测试窗口的回复，避免修改共用的授权设置和原标签页。
 async function checkRevalidation(page, tabId, check) {
   await page.evaluate((type) => {
@@ -125,13 +133,7 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
       statsSequence.text === exportSummaryFile([summary], { hideTime: true }) &&
       await page.evaluate(() => document.activeElement.id === 'btn-sequence'));
 
-    await reopened.addInitScript(() => {
-      window.detailsShown = false;
-      new MutationObserver(() => {
-        if (document.querySelector('.row, #site-host[title]:not([title=""])') ||
-            document.getElementById('export-base')?.value) window.detailsShown = true;
-      }).observe(document, { childList: true, subtree: true, attributes: true });
-    });
+    await reopened.addInitScript(watchDetails);
     await reopened.setViewportSize({ width: 320, height: 540 });
     await reopened.emulateMedia({ colorScheme: 'dark' });
     await reopened.goto(url);
@@ -143,8 +145,18 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     await checkRevalidation(reopened, tabId, check);
     check('仅显示统计：其他窗口关闭开关后，共享中的窗口继续隐藏',
       await page.isVisible('#statistics') && await concealed(page));
+    await page.addInitScript(watchDetails);
+    await page.reload();
+    await page.waitForSelector('#statistics');
+    check('仅显示统计：共享窗口刷新仍隐藏明细，保留其他窗口关闭的全局偏好',
+      await concealed(page) && await page.isHidden('#btn-sessions') &&
+      await page.evaluate((key) => !window.detailsShown && localStorage.getItem(key) === '0', key));
     await page.press(toggle, 'Enter');
     await page.waitForSelector('.row');
+    await page.reload();
+    await page.waitForSelector('.row');
+    check('仅显示统计：本页主动恢复后再次刷新仍使用明细视图',
+      await page.getAttribute(toggle, 'aria-pressed') === 'false' && await page.isHidden('#statistics'));
     await page.focus('#btn-sessions');
     await reopened.evaluate((key) => {
       localStorage.setItem(key, '1');
@@ -154,6 +166,18 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     check('仅显示统计：其他窗口快速开关仍能遮住已打开的报告',
       await concealed(page) && await page.isHidden('#btn-sessions') &&
       await page.evaluate(() => document.activeElement.id === 'btn-stats-only'));
+
+    await reopened.reload();
+    await reopened.waitForSelector('.row');
+    await reopened.evaluate((type) => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = async (message) => message.type === type ? { ok: false } : send(message);
+    }, MSG.VERIFY_REPORT);
+    await reopened.press(toggle, 'Enter');
+    await reopened.waitForFunction(() => document.getElementById('notice').textContent.includes('核验失败'));
+    const warning = await reopened.textContent('#notice');
+    check('仅显示统计：核验失败提示可执行的恢复操作，继续隐藏站点和明细',
+      warning.includes('刷新原页面') && !warning.includes('重新扫描') && await concealed(reopened));
 
     // 仅在这个窗口模拟清空后的暂停快照，不动后续测试共用的报告。
     await page.evaluate((type) => {
@@ -171,6 +195,12 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     check('仅显示统计：清空暂停后移除计数和匿名下载，保留隐私开关',
       await concealed(page) && !await page.locator('#stats-counts dd').count() && await page.isDisabled('#btn-summary') &&
       await page.isDisabled('#btn-sequence') && await page.getAttribute(toggle, 'aria-pressed') === 'true');
+    await page.press(toggle, 'Enter');
+    await page.waitForFunction(() => document.getElementById('scope-pill').textContent === '已暂停');
+    const paused = await page.textContent('#notice');
+    check('仅显示统计：手动恢复后说明结果已清空和恢复方式，来源继续隐藏',
+      paused.includes('已清空') && paused.includes('重新扫描') && await page.isVisible('#btn-rescan') &&
+      await page.isHidden('#list') && anonymous(await page.content()));
   } finally {
     await Promise.all([page.close(), reopened.close()]);
     for (const previous of existing) {
