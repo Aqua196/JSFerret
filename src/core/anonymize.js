@@ -34,13 +34,30 @@ function utf8Length(text) {
   return bytes;
 }
 
-// 供离线 Worker 和命令行共用。原始字节长度包含解码时可能移除的 UTF-8 BOM。
+// 文本入口需复核调用者提供的原始字节长度，允许解码时移除一个 UTF-8 BOM。
 export function readReportFile(text, bytes) {
   if (typeof text !== 'string' || !Number.isSafeInteger(bytes) || bytes < 0) return { error: 'invalid' };
   if (bytes > MAX_REPORT_BYTES || text.length > MAX_REPORT_BYTES) return { error: 'size' };
   const length = utf8Length(text);
   if (length > MAX_REPORT_BYTES) return { error: 'size' };
   if (bytes !== length && bytes !== length + 3) return { error: 'invalid' };
+  return parseDecodedFile(text, bytes);
+}
+
+// Worker 持有原始缓冲区，严格解码后可直接复用含 BOM 的字节长度。
+export function readReportBuffer(buffer) {
+  if (!(buffer instanceof ArrayBuffer)) return { error: 'invalid' };
+  if (buffer.byteLength > MAX_REPORT_BYTES) return { error: 'size' };
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    return { error: 'encoding' };
+  }
+  return parseDecodedFile(text, buffer.byteLength);
+}
+
+function parseDecodedFile(text, bytes) {
   if (bytes <= SUMMARY_MAX_BYTES) {
     const result = inspectSummaryFile(text);
     if (result.summaries) return { summaries: result.summaries, converted: false };

@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { anonymizeReport, anonymizeReportResult, MAX_REPORT_BYTES, readReportFile } from '../../src/core/anonymize.js';
+import {
+  anonymizeReport, anonymizeReportResult, MAX_REPORT_BYTES, readReportBuffer, readReportFile,
+} from '../../src/core/anonymize.js';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
-import { parseSummary, compareSummaries } from '../../src/core/summary.js';
+import { parseSummary, compareSummaries, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
 
 const marker = 'local-test-marker';
 const now = new Date('2026-01-15T10:20:30Z');
@@ -75,6 +77,7 @@ test('大小报告均拒绝重复字段，任意字符串中的冒号、转义�
     assert.ok(anonymizeReport(input));
     const duplicate = input.replace('"status":', '"status":"error", "st\\u0061tus":');
     assert.deepEqual(readReportFile(duplicate, Buffer.byteLength(duplicate)), { error: 'duplicate' });
+    assert.deepEqual(readReportBuffer(new TextEncoder().encode(duplicate).buffer), { error: 'duplicate' });
   }
 });
 
@@ -88,6 +91,7 @@ test('按 UTF-8 字节和 JSON 复杂度限制离线输入', () => {
   deep.page.extra = JSON.parse('['.repeat(33) + ']'.repeat(33));
   assert.equal(anonymizeReport(JSON.stringify(deep)), null);
   assert.deepEqual(anonymizeReportResult(JSON.stringify(deep)), { summary: null, error: 'structure' });
+  assert.deepEqual(readReportBuffer(new TextEncoder().encode(JSON.stringify(deep)).buffer), { error: 'structure' });
   assert.deepEqual(anonymizeReportResult('{' + marker), { summary: null });
   assert.deepEqual(anonymizeReportResult(current), { summary: anonymizeReport(current) });
 });
@@ -120,4 +124,38 @@ test('跨分块边界的中文与代理对按原始字节计数，BOM 也计入 
   const exact = input + ' '.repeat(MAX_REPORT_BYTES - Buffer.byteLength(input) - 3);
   assert.deepEqual(readReportFile(exact, MAX_REPORT_BYTES).summaries, [expected]);
   assert.deepEqual(readReportFile(exact + ' ', MAX_REPORT_BYTES + 1), { error: 'size' });
+});
+
+test('原始缓冲区按严格 UTF-8 解码，即使丢弃的元数据中也不能含有无效字节', () => {
+  const report = JSON.parse(exportJSON(state, { now }));
+  report.page.title = '中文📝';
+  const text = JSON.stringify(report);
+  const expected = readReportFile(text, Buffer.byteLength(text));
+  const encoder = new TextEncoder();
+  assert.equal(expected.converted, true);
+  assert.deepEqual(readReportBuffer(encoder.encode(text).buffer), expected);
+  assert.deepEqual(readReportBuffer(encoder.encode('\ufeff' + text).buffer), expected);
+  assert.deepEqual(readReportBuffer(encoder.encode('\ufeff\ufeff' + text).buffer), { error: 'invalid' });
+  assert.deepEqual(readReportBuffer(text), { error: 'invalid' });
+  const bytes = encoder.encode(text);
+  bytes[bytes.indexOf(0xf0)] = 0xff;
+  assert.deepEqual(readReportBuffer(bytes.buffer), { error: 'encoding' });
+});
+
+test('原始缓冲区的 32 KiB 摘要上限和 16 MiB 报告上限都包含 BOM', () => {
+  const encoder = new TextEncoder();
+  const summary = exportSummary(state, { now });
+  const small = new Uint8Array(SUMMARY_MAX_BYTES + 1).fill(0x20);
+  small.set(encoder.encode('\ufeff' + summary));
+  assert.deepEqual(readReportBuffer(small.buffer.slice(0, SUMMARY_MAX_BYTES)), {
+    summaries: [parseSummary(summary)], converted: false,
+  });
+  assert.deepEqual(readReportBuffer(small.buffer), { error: 'invalid' });
+  const large = new Uint8Array(MAX_REPORT_BYTES + 1).fill(0x20);
+  large.set(encoder.encode('\ufeff' + exportJSON(state, { now })));
+  assert.deepEqual(readReportBuffer(large.buffer.slice(0, MAX_REPORT_BYTES)), {
+    summaries: [parseSummary(summary)], converted: true,
+  });
+  large[MAX_REPORT_BYTES] = 0xff;
+  assert.deepEqual(readReportBuffer(large.buffer), { error: 'size' });
 });
