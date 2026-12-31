@@ -171,13 +171,18 @@ async function choose(page, selector) {
   return picker;
 }
 
-async function checkStaticReport(page, directory) {
+async function downloadHtml(page, name) {
   const [download] = await Promise.all([page.waitForEvent('download'), page.press('#btn-html', 'Enter')]);
-  assert.equal(download.suggestedFilename(), 'jsferret-report.html');
+  assert.equal(download.suggestedFilename(), 'jsferret-' + name + '.html');
+  const source = await readFile(await download.path(), 'utf8');
+  assert.doesNotMatch(source, /<script|<time\b|exportedAt|2026[-/]|UTC|private-report-marker|https?:|file:/i);
+  return { download, source };
+}
+
+async function checkStaticReport(page, directory) {
+  const { download } = await downloadHtml(page, 'report');
   const filename = join(directory, download.suggestedFilename());
   await download.saveAs(filename);
-  const source = await readFile(filename, 'utf8');
-  assert.doesNotMatch(source, /<script|<time\b|exportedAt|2026[-/]|UTC|private-report-marker|https?:|file:/i);
   const reader = await page.context().browser().newPage({
     javaScriptEnabled: false, offline: true, viewport: { width: 320, height: 480 },
   });
@@ -575,6 +580,10 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.inputValue('#collection-b'), '1');
       await page.check('#changes-only');
       assert.equal(await page.locator('#tables tbody tr').count(), 5);
+      const sharedPair = await downloadHtml(page, 'compare');
+      assert.equal(sharedPair.source.match(/<th scope="row">/g).length, 5);
+      assert.match(sharedPair.source, /差值<\/span>\+1/);
+      assert.doesNotMatch(sharedPair.source, /个人信息|截断文件/);
       await page.setInputFiles('#file-b', input(duplicate));
       await page.waitForFunction(() => document.getElementById('error-b').textContent.includes('重复'));
       assert.equal(await page.inputValue('#collection-b'), '1');
@@ -651,6 +660,10 @@ test('单文件离线工具', async (t) => {
       assert.equal(metricRows[0], '区间序号,最低置信度,报告状态,发现总数,较上一份');
       assert.deepEqual(metricRows.slice(1).map((row) => row.split(',').slice(-2)), [['1', ''], ['0', '-1']]);
       assert.doesNotMatch(metricRows.join(''), /2026|UTC/);
+      const sharedMetric = await downloadHtml(page, 'trend-metric');
+      assert.equal(sharedMetric.source.match(/<th scope="row">/g).length, 2);
+      assert.match(sharedMetric.source, /较上一份<\/span>-1/);
+      assert.doesNotMatch(sharedMetric.source, /发现类别|文件状态|截断文件/);
       await checkHiddenTime(page, 'trends');
       assert.equal(await page.inputValue('#range-start'), '2');
       assert.deepEqual(parseSummaryFile(await getCollection(page)), [parseSummary(saved), parseSummary(second)]);

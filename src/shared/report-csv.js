@@ -1,23 +1,10 @@
 import { compareSummaries, hasUndatedSummary, summaryMetrics } from '../core/summary.js';
 import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT } from './format.js';
-import { REPORT_GROUPS, reportStatus } from './report-metrics.js';
+import { REPORT_METRICS, reportStatus, trendMetricLabel } from './report-metrics.js';
 
 const timestampLabel = '导出时间（UTC）';
 const metadataLabels = ['最低置信度', '报告状态'];
-const metrics = REPORT_GROUPS.flatMap(([group, title, labels]) => Object.entries(labels).map(([key, label]) => {
-  let heading = label;
-  if (group === 'confidence') heading = label + '置信度发现';
-  if (group === 'files' && key !== 'total') heading = '文件状态 · ' + label;
-  return { group, key, title, label: key === 'total' ? '合计' : label, heading };
-}));
-
-export function trendMetricLabel(id) {
-  const metric = metrics.find(({ group, key }) => id === group + '.' + key);
-  if (!metric) throw new RangeError('未知趋势指标');
-  if (metric.group === 'files' && metric.key !== 'total') return '文件 · ' + metric.label;
-  return metric.heading;
-}
 
 function timestamp(value) {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return '';
@@ -54,7 +41,7 @@ export function exportComparisonCSV(a, b, { hideTime = false } = {}) {
   }
   rows.push(
     ...metadataLabels.map((label, i) => ['摘要', label, left[i], right[i], '']),
-    ...metrics.map(({ group, key, title, label }) => {
+    ...REPORT_METRICS.map(({ group, key, title, label }) => {
       const item = diff[group][key];
       return [title, label, number(item.a), number(item.b), number(item.delta)];
     }),
@@ -65,11 +52,11 @@ export function exportComparisonCSV(a, b, { hideTime = false } = {}) {
 export function exportTrendsCSV(summaries, { hideTime = false } = {}) {
   const numbered = hideTime || hasUndatedSummary(summaries);
   return csv([
-    [numbered ? '区间序号' : timestampLabel, ...metadataLabels, ...metrics.map((metric) => metric.heading)],
+    [numbered ? '区间序号' : timestampLabel, ...metadataLabels, ...REPORT_METRICS.map((metric) => metric.heading)],
     ...summaries.map((summary, index) => {
       const values = summaryMetrics(summary);
       const identifier = numbered ? index + 1 : timestamp(summary.exportedAt);
-      return [identifier, ...metadata(summary), ...metrics.map(({ group, key }) => number(values[group][key]))];
+      return [identifier, ...metadata(summary), ...REPORT_METRICS.map(({ group, key }) => number(values[group][key]))];
     }),
   ]);
 }

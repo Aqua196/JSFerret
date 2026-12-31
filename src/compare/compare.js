@@ -7,6 +7,7 @@ import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { exportComparisonCSV } from '../shared/report-csv.js';
+import { exportComparisonHTML } from '../shared/report-html.js';
 import { REPORT_GROUPS, reportStatus } from '../shared/report-metrics.js';
 
 const page = document.querySelector('main');
@@ -136,6 +137,7 @@ function render(pairError = '') {
   $('pair-hint').textContent = a || b ? '拖入两份替换 A、B' : '可拖入两个单份摘要 JSON';
   $('btn-swap').disabled = !ready;
   $('btn-csv').disabled = !ready;
+  $('btn-html').disabled = !ready;
   $('btn-print').disabled = !ready;
   $('comparison').hidden = !ready;
   renderSources();
@@ -284,6 +286,9 @@ function download(filename, type, serialize) {
 }
 $('btn-csv').addEventListener('click', () => {
   download('jsferret-compare.csv', 'text/csv', (a, b) => exportComparisonCSV(a, b, { hideTime: hideTime.checked }));
+});
+$('btn-html').addEventListener('click', () => {
+  download('jsferret-compare.html', 'text/html', (a, b) => exportComparisonHTML(a, b, { changesOnly: changesOnly.checked }));
 });
 $('btn-collection').addEventListener('click', () => {
   const filename = hideTime.checked ? 'jsferret-sequence.json' : 'jsferret-collection.json';

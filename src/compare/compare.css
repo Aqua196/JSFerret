@@ -98,6 +98,7 @@ th:first-child { width: 34%; }
 }
 @media screen and (max-width: 560px) {
   #source-title { flex-basis: 80px; }
+  #btn-html { flex-basis: 100%; }
 }
 @media screen and (max-width: 400px) {
   .source:has(.extension-only) h3 { flex-basis: 100%; }

@@ -1,6 +1,7 @@
-import { exportSummaryFile, parseSummaryFile, summaryCompleteness, summaryMetrics } from '../core/summary.js';
+import { compareSummaries, exportSummaryFile, parseSummaryFile, summaryCompleteness, summaryMetrics } from '../core/summary.js';
+import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT } from './format.js';
-import { REPORT_GROUPS, reportStatus } from './report-metrics.js';
+import { REPORT_GROUPS, reportStatus, trendMetricLabel } from './report-metrics.js';
 
 // 分享件仅使用本地内联样式和页内锚点，阅读、跳转和打印均无需脚本。
 const styles = `
@@ -59,31 +60,61 @@ th, td { padding: 7px 8px; border-bottom: 1px solid var(--line); }
 th { font-weight: 500; }
 thead th { color: var(--muted); font-size: 14px; }
 th:first-child, .status { text-align: left; }
-#overview table { margin-top: 12px; }
-#overview a { display: inline-block; padding-block: 4px; }
-#overview .status { padding-left: 22px; }
-#overview td:not(.status), .grid td { white-space: nowrap; }
-#overview td span { display: none; }
+.records table { margin-top: 12px; }
+.records a { display: inline-block; padding-block: 4px; }
+.records .status { padding-left: 22px; width: 28%; }
+.records td:not(.status), .grid td { white-space: nowrap; }
+.records td span { display: none; }
+.records th:first-child { width: 4em; }
+.records .change { color: var(--accent); font-weight: 650; }
+.records .pair { table-layout: fixed; }
+.records .pair th:first-child { width: 24%; }
+.records .pair thead th { border-bottom: 2px solid var(--ink); }
+.records .pair + .pair { margin-top: 22px; }
+.records meter {
+  display: block;
+  width: 100%;
+  margin-top: 3px;
+  height: 7px;
+  appearance: none;
+  background: var(--line);
+  border: 0;
+  border-radius: 5px;
+  overflow: hidden;
+}
+meter::-webkit-meter-bar { min-height: 7px; background: var(--line); border: 0; }
+meter::-webkit-meter-optimum-value { background: var(--accent); }
+meter::-moz-meter-bar { background: var(--accent); }
+.records .measurement { min-width: 7em; }
 .grid { display: grid; gap: 22px 34px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 22px; }
 .grid table { align-self: start; }
 .grid thead th { border-bottom: 2px solid var(--ink); }
 .grid th:first-child { padding-left: 0; }
 .total > * { color: var(--accent); font-weight: 700; }
 @media screen and (max-width: 800px) {
-  #overview thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
-  #overview table, #overview tbody { display: block; }
-  #overview tr {
+  .records thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .records table, .records tbody { display: block; }
+  .records tr {
     display: grid;
     grid-template-columns: 30px minmax(0, 1fr);
     gap: 4px 8px;
     border-top: 1px solid var(--line);
     padding-block: 12px;
   }
-  #overview th, #overview td, #overview .status { border: 0; padding: 0; }
-  #overview tbody th { grid-row: span 4; }
-  #overview a { display: block; padding: 4px 0; text-align: center; background: var(--page); border-radius: 5px; }
-  #overview td { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; text-align: right; }
-  #overview td span { display: inline; color: var(--muted); white-space: nowrap; }
+  .records th, .records td, .records .status { border: 0; padding: 0; }
+  .records th:first-child, .records .status { width: auto; }
+  .records tbody th { grid-row: span 4; }
+  .records .pair tr { grid-template-columns: minmax(0, 1fr); }
+  .records .pair thead { position: static; width: auto; height: auto; clip-path: none; }
+  .records .pair thead tr { padding: 6px 0; border: 0; }
+  .records .pair thead th:not(:first-child) { position: absolute; clip-path: inset(50%); }
+  .records .pair th:first-child { width: 100%; }
+  .records .pair tbody th { grid-row: auto; font-weight: 700; }
+  .records td.measurement { display: grid; grid-template-columns: auto 1fr; }
+  .records meter { grid-column: 1 / -1; }
+  .records a { display: block; padding: 4px 0; text-align: center; background: var(--page); border-radius: 5px; }
+  .records td { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; text-align: right; }
+  .records td span { display: inline; color: var(--muted); white-space: nowrap; font-weight: 400; }
 }
 @media screen and (max-width: 680px) {
   body { padding: 18px 10px; font-size: 14px; }
@@ -92,6 +123,9 @@ th:first-child, .status { text-align: left; }
   section, article { padding: 14px; margin-top: 14px; }
   .grid { grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 12px; }
   .grid th, .grid td { padding-inline: 2px; }
+}
+@media screen and (max-width: 319px) {
+  .records td.change { flex-wrap: wrap; }
 }
 @page {
   margin: 14mm;
@@ -105,9 +139,11 @@ th:first-child, .status { text-align: left; }
   section, article { border: 0; padding: 0; margin-top: 4mm; }
   section ~ article { break-before: page; }
   .screen { display: none; }
-  #overview a { color: inherit; text-decoration: none; padding: 0; }
-  #overview th, #overview td { padding-block: .6mm; }
-  .grid table, tr { break-inside: avoid; }
+  .records a { color: inherit; text-decoration: none; padding: 0; }
+  .records th, .records td { padding-block: .6mm; }
+  .records .pair + .pair { margin-top: 2mm; }
+  .records meter { display: none; }
+  .grid table, tr, .pair { break-inside: avoid; }
   .grid { gap: 6mm; }
   :focus-visible { outline: none; }
 }`;
@@ -117,12 +153,12 @@ function overview(entries) {
   const note = mixed ? '<p class="note">最低置信度不同，比较计数时请留意各份的筛选范围。</p>' : '';
   const rows = entries.map(({ summary, number, values }) => `<tr>
       <th scope="row"><a href="#report-${number}" aria-label="查看第 ${number} 份">${number}</a></th>
-      <td><span aria-hidden="true">发现</span>${values.counts.total}</td>
-      <td><span aria-hidden="true">文件</span>${values.files.total}</td>
-      <td><span aria-hidden="true">最低置信度</span>${CONFIDENCE_TEXT[summary.minConfidence]}</td>
-      <td class="status"><span aria-hidden="true">状态</span>${reportStatus(summary)}</td>
+      ${cell('发现', values.counts.total)}
+      ${cell('文件', values.files.total)}
+      ${cell('最低置信度', CONFIDENCE_TEXT[summary.minConfidence])}
+      ${cell('状态', reportStatus(summary), 'status')}
     </tr>`);
-  return `<section id="overview" tabindex="-1" aria-labelledby="overview-title">
+  return `<section class="records" id="overview" tabindex="-1" aria-labelledby="overview-title">
     <h2 id="overview-title">概览 · ${entries.length} 份摘要</h2>${note}
     <table aria-label="摘要概览">
       <thead><tr><th scope="col">序号</th><th scope="col">发现</th><th scope="col">文件</th><th scope="col">最低置信度</th><th scope="col" class="status">报告状态</th></tr></thead>
@@ -158,13 +194,13 @@ function article({ summary, number, values }, count) {
   </article>`;
 }
 
-/** 只渲染经无时间序列复核后的整数和固定文案。文件名、时间和原始文本都不进入模板。 */
-export function exportReportHTML(summaries) {
+// 模板仅从重新校验的无时间序列读取数字和固定枚举，拒绝整批中的任一无效项。
+function validated(summaries) {
   const text = exportSummaryFile(summaries, { hideTime: true });
-  if (!text) return null;
-  const entries = parseSummaryFile(text).map((summary, index) => ({
-    summary, number: index + 1, values: summaryMetrics(summary),
-  }));
+  return text ? parseSummaryFile(text) : null;
+}
+
+function documentHTML(title, body) {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -172,19 +208,104 @@ export function exportReportHTML(summaries) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-  <title>JSFerret 匿名统计报告</title>
+  <title>JSFerret ${title}</title>
   <style>${styles}</style>
 </head>
 <body>
 <header>
-  <h1>JSFerret 匿名统计报告</h1>
+  <h1>JSFerret ${title}</h1>
   <p class="screen">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
 </header>
 <main>
-  ${entries.length > 1 ? overview(entries) : ''}
-  ${entries.map((entry) => article(entry, entries.length)).join('\n  ')}
+  ${body}
 </main>
 </body>
 </html>
 `;
+}
+
+export function exportReportHTML(summaries) {
+  const items = validated(summaries);
+  if (!items) return null;
+  const entries = items.map((summary, index) => ({
+    summary, number: index + 1, values: summaryMetrics(summary),
+  }));
+  const sections = entries.map((entry) => article(entry, entries.length));
+  if (entries.length > 1) sections.unshift(overview(entries));
+  return documentHTML('匿名统计报告', sections.join('\n  '));
+}
+
+function signed(delta) {
+  if (delta === null) return '—';
+  return delta > 0 ? '+' + delta : String(delta);
+}
+
+function cell(label, value, className = '') {
+  const attributes = className ? ` class="${className}"` : '';
+  return `<td${attributes}><span aria-hidden="true">${label}</span>${value ?? '—'}</td>`;
+}
+
+function warnings(mismatch, incomplete, missing) {
+  const messages = [];
+  if (mismatch) messages.push('最低置信度不同，筛选范围可能影响计数。');
+  if (incomplete) messages.push('部分结果不完整。');
+  if (missing) messages.push('「—」表示计数或差值未知。');
+  return messages.length ? `<p class="note">${messages.join('')}</p>` : '';
+}
+
+/** 筛选时从文件中省略相同项，保留无法比较的未知项。 */
+export function exportComparisonHTML(a, b, { changesOnly = false } = {}) {
+  const items = validated([a, b]);
+  if (!items) return null;
+  const [left, right] = items;
+  const diff = compareSummaries(left, right);
+  const tables = [];
+  for (const [group, title, labels] of REPORT_GROUPS) {
+    const rows = [];
+    for (const [key, { a, b, delta }] of Object.entries(diff[group])) {
+      if (changesOnly && delta === 0) continue;
+      const label = key === 'total' ? '合计' : labels[key];
+      const change = cell('差值', signed(delta), delta ? 'change' : '');
+      rows.push(`<tr><th scope="row">${label}</th>${cell('基准 A', a)}${cell('对比 B', b)}${change}</tr>`);
+    }
+    if (rows.length) tables.push(`<table class="pair" aria-label="${title}">
+      <thead><tr><th scope="col">${title}</th><th scope="col">基准 A</th><th scope="col">对比 B</th><th scope="col">差值</th></tr></thead>
+      <tbody>${rows.join('\n')}</tbody>
+    </table>`);
+  }
+  const scope = changesOnly ? '有变化或未知的指标' : '全部指标';
+  const meta = (item) => `最低置信度为${CONFIDENCE_TEXT[item.minConfidence]} · ${reportStatus(item)}`;
+  return documentHTML('匿名摘要对比', `<section class="records" aria-labelledby="scope">
+    <h2 id="scope">${scope} · 差值为 B − A</h2>
+    <p class="meta">基准 A · ${meta(left)}</p>
+    <p class="meta">对比 B · ${meta(right)}</p>
+    ${warnings(diff.thresholdMismatch, diff.incomplete, diff.losses.truncatedFiles.delta === null)}
+    ${tables.length ? tables.join('\n') : '<p class="meta">全部指标均无变化。</p>'}
+  </section>`);
+}
+
+/** 从所选范围的第一份重新编号，图表和表格只输出当前一项指标。 */
+export function exportTrendMetricHTML(summaries, metric) {
+  const items = validated(summaries);
+  if (!items || items.length < 2) return null;
+  const label = trendMetricLabel(metric);
+  const trend = summaryTrend(items, metric);
+  const rows = trend.points.map(({ summary, value, delta }, index) => {
+    const bar = value === null ? '' : `<meter min="0" max="${trend.peak || 1}" value="${value}" aria-hidden="true"></meter>`;
+    const measurement = cell('数量', value === null ? '—' : value + bar, 'measurement');
+    const change = index ? signed(delta) : '首份';
+    return `<tr><th scope="row">${index + 1}</th>
+      ${measurement}${cell('较上一份', change, delta ? 'change' : '')}
+      ${cell('最低置信度', CONFIDENCE_TEXT[summary.minConfidence])}${cell('状态', reportStatus(summary), 'status')}
+    </tr>`;
+  });
+  return documentHTML('单项指标趋势', `<section class="records" aria-labelledby="metric">
+    <h2 id="metric">${label} · ${items.length} 份摘要</h2>
+    <p class="meta">最小值 ${trend.minimum ?? '—'} · 最大值 ${trend.peak ?? '—'} · 末份较首份 ${signed(trend.change)}</p>
+    ${warnings(trend.thresholdMismatch, trend.incompleteCount, trend.missingCount)}
+    <table aria-label="${label}">
+      <thead><tr><th scope="col">序号</th><th scope="col">数量</th><th scope="col">较上一份</th><th scope="col">最低置信度</th><th scope="col" class="status">报告状态</th></tr></thead>
+      <tbody>${rows.join('\n')}</tbody>
+    </table>
+  </section>`);
 }

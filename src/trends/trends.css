@@ -1,7 +1,12 @@
 #timeline label { color: var(--fg-2); font-size: 12px; }
 #source:has(+ #timeline:not([hidden])) #hint span { display: none; }
 #source:has(+ #timeline[hidden]) .time-privacy { justify-content: center; }
-#exports { align-items: stretch; }
+#exports {
+  display: grid;
+  align-items: stretch;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  flex-basis: 100%;
+}
 #exports span { display: block; color: var(--fg-2); font-size: 12px; }
 #metric { min-width: 0; max-width: 100%; }
 #metric, #overview { scroll-margin-top: 12px; }
@@ -157,10 +162,6 @@ meter::-moz-meter-bar { background: var(--accent); }
   --accent: #163d77;
 }
 
-@media screen and (max-width: 895px) {
-  #exports { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); flex-basis: 100%; }
-}
-
 @media screen and (max-width: 860px) {
   #metric-list button {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -206,8 +207,11 @@ meter::-moz-meter-bar { background: var(--accent); }
   #metric-list .wide-values span:not(.missing) { grid-column: 1 / -1; }
 }
 
-@media screen and (max-width: 560px) {
+@media screen and (max-width: 690px) {
   #exports { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #exports #btn-print { grid-column: 1 / -1; }
+}
+@media screen and (max-width: 560px) {
   #source button { flex: 1; padding: 4px 7px; }
   #timeline-title { flex: 1 0 100%; }
   #metric { flex: 1; }

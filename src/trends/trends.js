@@ -4,8 +4,9 @@ import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, tren
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
-import { exportTrendMetricCSV, exportTrendsCSV, trendMetricLabel } from '../shared/report-csv.js';
-import { LOSS_LABELS, reportStatus } from '../shared/report-metrics.js';
+import { exportTrendMetricCSV, exportTrendsCSV } from '../shared/report-csv.js';
+import { exportTrendMetricHTML } from '../shared/report-html.js';
+import { LOSS_LABELS, reportStatus, trendMetricLabel } from '../shared/report-metrics.js';
 import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { createTrendChart } from './chart.js';
@@ -183,6 +184,7 @@ function controls(selected = selectedSummaries()) {
   $('btn-compare').hidden = disabled;
   $('exports').hidden = selected.length < 2;
   $('btn-csv').disabled = disabled;
+  $('btn-html').disabled = disabled;
   $('btn-metric-csv').disabled = disabled;
   $('btn-collection').disabled = disabled;
   const jsonLabel = hideTime.checked ? '下载序列 JSON' : '下载合集 JSON';
@@ -205,7 +207,7 @@ function render() {
     ? `共 ${summaries.length} 份摘要，${actions}仅包含第 ${rangeStart.value} 至 ${rangeEnd.value} 份。` : '';
   if (filtered && hideTime.checked) {
     rangeNote += input.disabled ? '对比从 1 开始编号，打印保留原序号。'
-      : 'CSV、JSON 和对比从 1 开始编号，打印保留原序号。';
+      : 'HTML、CSV、JSON 和对比从 1 开始编号，打印保留原序号。';
   }
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
   $('timeline').hidden = !summaries.length;
@@ -414,6 +416,9 @@ $('btn-csv').addEventListener('click', () => {
 });
 $('btn-metric-csv').addEventListener('click', () => {
   download('jsferret-trend-metric.csv', 'text/csv', (selected) => exportTrendMetricCSV(selected, metric.value));
+});
+$('btn-html').addEventListener('click', () => {
+  download('jsferret-trend-metric.html', 'text/html', (selected) => exportTrendMetricHTML(selected, metric.value));
 });
 $('btn-print').addEventListener('click', () => {
   if (!$('btn-print').disabled) window.print();

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { exportSummary } from '../../src/core/export.js';
 import { compareSummaries, parseSummary } from '../../src/core/summary.js';
 import { appendSummaries } from '../../src/core/trends.js';
-import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV, trendMetricLabel } from '../../src/shared/report-csv.js';
+import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
+import { trendMetricLabel } from '../../src/shared/report-metrics.js';
 
 const first = exportSummary({
   findings: [

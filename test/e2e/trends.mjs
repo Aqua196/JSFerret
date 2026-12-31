@@ -209,7 +209,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：首份留在本页并提示追加，文件控件清空，导出、对比和打印均停用',
       await page.isHidden('#error') && (await values()).join() === '20' && !await page.inputValue('#files') &&
       (await page.innerText('#feedback')).includes('再追加一份') && await page.isHidden('#btn-compare') &&
-      await page.locator('#exports button:disabled').count() === 4 && await chartsCleared());
+      await page.locator('#exports button:disabled').count() === 5 && await chartsCleared());
     await importFiles([batch[1], file('{"private-fragment-marker":')]);
     check('摘要趋势：误选损坏文件时标明序号，整批退回并保留首份',
       /第 2 个文件.*损坏/.test(await error()) && (await values()).join() === '20' &&
@@ -233,7 +233,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await values()).join() === '20' && protectedText(await page.content()));
     await importFiles([batch[1]]);
     check('摘要趋势：重新选择成功后清除错误并启用导出', await page.isHidden('#error') &&
-      (await values()).join() === '20,47' && await page.locator('#exports button:enabled').count() === 4);
+      (await values()).join() === '20,47' && await page.locator('#exports button:enabled').count() === 5);
     const collectionFile = file(JSON.stringify({
       tool: 'JSFerret', format: 'collection', version: 1, summaries: Array(28).fill(JSON.parse(batch[0].buffer)),
     }));

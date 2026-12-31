@@ -13,6 +13,21 @@ export const REPORT_GROUPS = [
   ['losses', '截断与丢弃', LOSS_LABELS],
 ];
 
+export const REPORT_METRICS = REPORT_GROUPS.flatMap(([group, title, labels]) =>
+  Object.entries(labels).map(([key, label]) => {
+    let heading = label;
+    if (group === 'confidence') heading = label + '置信度发现';
+    if (group === 'files' && key !== 'total') heading = '文件状态 · ' + label;
+    return { group, key, title, label: key === 'total' ? '合计' : label, heading };
+  }));
+
+export function trendMetricLabel(id) {
+  const metric = REPORT_METRICS.find(({ group, key }) => id === group + '.' + key);
+  if (!metric) throw new RangeError('未知趋势指标');
+  if (metric.group === 'files' && metric.key !== 'total') return '文件 · ' + metric.label;
+  return metric.heading;
+}
+
 const completenessLabels = { complete: '完整', incomplete: '不完整', unknown: '完整性未知' };
 
 export function reportStatus(summary) {
