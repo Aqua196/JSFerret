@@ -28,7 +28,7 @@
       </div>
       <div class="time-privacy">
         <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
-        <span id="time-hint">勾选后，页面、打印和 CSV 省略导出时间，JSON 保存为无时间序列。<span class="extension-only">会话选择器同时隐藏来源。</span>清空或离开后重置。</span>
+        <span id="time-hint">勾选后，页面、打印和 CSV 省略导出时间，JSON 和转交的摘要使用无时间序列。<span class="extension-only">会话选择器同时隐藏来源。</span>清空或离开后重置。</span>
       </div>
       <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
       <div id="pair" class="drop-area">
@@ -68,7 +68,9 @@
       <div class="heading" id="save-pair" hidden>
         <button type="button" id="btn-collection" aria-describedby="collection-hint" disabled></button>
         <p id="collection-hint" class="hint"></p>
+        <a id="btn-redact" href="../redact/redact.html" title="在新标签页按 A、B 顺序整理两份匿名摘要，可合并打印">整理 A、B</a>
       </div>
+      <p id="transfer-error" class="extension-only" role="alert"></p>
       <p id="error" role="alert"></p>
       <p id="feedback" role="status" class="visually-hidden"></p>
     </section>

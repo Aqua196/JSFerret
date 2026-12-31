@@ -40,7 +40,7 @@
       <p id="hint" class="hint"><span>可混合拖入 JSFerret 的 JSON 文件，满 2 份摘要即可查看趋势。</span><br>完整报告在本地脱敏，每份最多 16 MiB。摘要、合集或无时间序列每份最多 32 KiB。<br>共可导入 30 份摘要，按导出时间排序。含无时间摘要时按导入顺序追加。离开本页时清空。</p>
       <div class="time-privacy">
         <label><input id="hide-time" type="checkbox" autocomplete="off" aria-describedby="time-hint">隐藏导出时间</label>
-        <span id="time-hint">勾选后，页面、打印和 CSV 使用序号，下载 JSON 和对比首尾时只传递无时间序列。</span>
+        <span id="time-hint">勾选后，页面、打印和 CSV 使用序号，下载 JSON 和转交摘要时使用无时间序列。</span>
       </div>
       <p id="feedback" role="status"></p>
       <p id="error" role="alert"></p>
@@ -56,9 +56,13 @@
             <option value="first">区间首份</option>
           </select>
         </label>
-        <a id="btn-compare" href="../compare/compare.html" title="在新标签页对比当前区间内的首尾摘要，可改选其他摘要" hidden>对比首尾</a>
+        <div class="timeline-links">
+          <a id="btn-compare" href="../compare/compare.html" title="在新标签页对比当前区间内的首尾摘要，可改选其他摘要" hidden>对比首尾</a>
+          <a id="btn-redact" href="../redact/redact.html" title="在新标签页按当前顺序整理筛选后的匿名摘要，可合并打印" hidden>整理与打印</a>
+        </div>
         <button type="button" id="btn-range" aria-expanded="false" aria-controls="range-panel" hidden>范围与筛选</button>
       </div>
+      <p id="transfer-error" class="extension-only" role="alert"></p>
       <div id="range-panel" role="group" aria-label="范围与筛选" hidden>
         <label>起始摘要<select id="range-start" aria-controls="metric-overview overview warnings trend-chart results"></select></label>
         <label>结束摘要<select id="range-end" aria-controls="metric-overview overview warnings trend-chart results"></select></label>

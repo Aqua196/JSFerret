@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
 import { parseSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
 import { REPORT_METRICS } from '../../src/shared/report-metrics.js';
@@ -56,6 +57,38 @@ function sample(count, day, millis = 0) {
   return file(JSON.stringify(summary));
 }
 
+async function checkPreview(page, check, expected) {
+  const summaries = parseSummaryFile(expected);
+  const [preview] = await Promise.all([page.waitForEvent('popup'), page.press('#timeline #btn-redact', 'Enter')]);
+  try {
+    await preview.waitForSelector('#result');
+    const count = summaries.length;
+    const saved = await downloadText(preview, count === 1 ? '#btn-download' : '#btn-collection');
+    check(`摘要趋势：新标签页按当前顺序接收 ${count} 份完整统计，地址仅含预览路径`,
+      preview.url() === new URL('/src/redact/redact.html', page.url()).href &&
+      await preview.evaluate(() => !window.opener && !history.state) &&
+      isDeepStrictEqual(parseSummaryFile(saved), summaries));
+    if (count === 1) {
+      check('摘要趋势：单份可直接预览，保留原导出时间和隐藏时间选项',
+        await preview.isHidden('#preview') && await preview.isEnabled('#hide-time') && !await preview.isChecked('#hide-time') &&
+        await preview.getAttribute('#meta time', 'datetime') === summaries[0].exportedAt);
+      return;
+    }
+    await preview.check('#print-all');
+    await preview.emulateMedia({ media: 'print' });
+    const articles = preview.locator('#print-batch article:visible');
+    const titles = await articles.locator('h2').allTextContents();
+    const totals = await articles.locator('table[aria-label="发现类别"] .total td').allTextContents();
+    check('摘要趋势：筛选后合并打印按可见顺序从 1 编号，省略原序号和全部时间',
+      await preview.isChecked('#hide-time') && await preview.isDisabled('#hide-time') &&
+      !await preview.locator('time, [datetime]').count() && !/UTC|2026[-/]/.test(await preview.innerText('body')) &&
+      titles.length === count && titles.every((title, i) => title.endsWith(`第 ${i + 1} / ${count} 份`)) &&
+      totals.join() === summaries.map((item) => item.counts.api).join());
+  } finally {
+    await preview.close();
+  }
+}
+
 async function checkFilters(page, check, shots) {
   const rows = page.locator('#points tr');
   const values = async () => (await rows.locator('.value').allTextContents()).join();
@@ -106,6 +139,7 @@ async function checkFilters(page, check, shots) {
   check('摘要筛选：下载和转交只含可见项，文件内重新编号',
     transfer === json && !json.includes('exportedAt') && parseSummaryFile(json).map((s) => s.counts.api).join() === '20,75,59,82,94' &&
     csv.trim().split('\r\n').slice(1).join('|') === '1,低,完整,20,|2,低,完整,75,55|3,低,完整,59,-16|4,低,完整,82,23|5,低,完整,94,12');
+  await checkPreview(page, check, json);
   await page.emulateMedia({ media: 'print' });
   check('摘要筛选：打印保留可见项及其原序号，省略筛选条件栏',
     await page.isHidden('#range-panel') && await page.isVisible('#trend-print-chart') && await rows.count() === 5 &&
@@ -116,11 +150,13 @@ async function checkFilters(page, check, shots) {
   await confidence.selectOption('high');
   check('摘要筛选：没有匹配项时清空结果和图表，取消尚未送达的转交',
     await page.evaluate(() => window.pendingFilter.aborted) && !await rows.count() && await page.isHidden('#results') &&
-    await page.isHidden('#trend-inspector') && await page.isHidden('#btn-compare') && await page.isDisabled('#btn-print') &&
+    await page.isHidden('#trend-inspector') && await page.isHidden('#btn-compare') && await page.isHidden('#btn-redact') &&
+    await page.isDisabled('#btn-print') &&
     (await page.innerText('#range-note')).includes('0 份'));
   await completeness.selectOption('incomplete');
-  check('摘要筛选：只剩一份可查看原始行，保持导出关闭',
-    await values() === '47' && await page.isHidden('#exports') && await page.isHidden('#trend-chart') && await page.isDisabled('#btn-collection'));
+  check('摘要筛选：只剩一份可查看原始行并进入预览，保持导出关闭',
+    await values() === '47' && await page.isVisible('#timeline #btn-redact') && await page.isHidden('#btn-compare') &&
+    await page.isHidden('#exports') && await page.isHidden('#trend-chart') && await page.isDisabled('#btn-collection'));
   await confidence.selectOption('low');
   await completeness.selectOption('unknown');
   check('摘要筛选：完整性未知与已知不完整分开选择', await values() === '35');
@@ -176,7 +212,7 @@ async function checkHiddenTime(page, importFiles, check, shots) {
   check('隐藏时间：可按数字选择起点，表格、图表和控件采用原序号',
     await ordinals() === '第 2 份,第 3 份,第 4 份' && await noTime() &&
     await page.getByRole('img', { name: /按摘要序号排列，第 2 至 4 份/ }).isVisible() &&
-    (await page.innerText('#range-note')).includes('下载和对比从 1 开始编号，打印保留原序号'));
+    (await page.innerText('#range-note')).includes('下载和转交从 1 开始编号，趋势打印保留原序号'));
   await page.press('#point-index', 'Tab');
   check('趋势 PNG：从逐点查看可直接用 Tab 到达保存按钮',
     await page.getByRole('button', { name: '保存无时间图表 PNG' }).evaluate((button) => button === document.activeElement));
@@ -305,11 +341,13 @@ async function checkCancelledAppend(page, check, files) {
   await page.waitForFunction(() => typeof window.lateReply === 'function');
   check('摘要趋势：逐份显示脱敏进度，处理期间暂停下载与追加',
     await page.getAttribute('#file-progress', 'max') === '2' && (await page.innerText('#feedback')).includes('2 / 2') &&
-    await page.isDisabled('#btn-pick') && await page.isDisabled('#btn-csv') && await page.isVisible('#timeline[inert]'));
+    await page.isDisabled('#btn-pick') && await page.isDisabled('#btn-csv') && await page.isVisible('#timeline[inert]') &&
+    await page.isHidden('#btn-redact'));
   await page.press('#btn-cancel-import', 'Enter');
   await page.evaluate(() => window.lateReply());
   check('摘要趋势：取消追加终止处理，保留原选区并恢复键盘焦点与下载',
     await page.evaluate(() => window.stopped) && await page.isVisible('#btn-pick:focus') && await page.isEnabled('#btn-csv') &&
+    await page.isVisible('#btn-redact') &&
     await page.isHidden('#btn-cancel-import') && await page.isHidden('#error') && (await page.innerText('#feedback')).includes('已取消导入') &&
     await page.inputValue('#range-start') === '3' && await page.inputValue('#range-end') === '6' && await page.innerText('#points') === before);
 }
@@ -354,6 +392,7 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await page.isHidden('#error') && (await values()).join() === '20' && !await page.inputValue('#files') &&
       (await page.innerText('#feedback')).includes('再追加一份') && await page.isHidden('#btn-compare') &&
       await page.locator('#exports button:disabled').count() === 6 && await chartsCleared());
+    await checkPreview(page, check, batch[0].buffer.toString());
     await importFiles([file(full), file('{"private-fragment-marker":')]);
     check('摘要趋势：误选损坏文件时标明序号，整批退回并保留首份',
       /第 2 个文件.*损坏/.test(await error()) && (await values()).join() === '20' &&
@@ -572,6 +611,11 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       (await page.innerText('#range-note')).includes('第 3 至 6 份'));
     const importError = await error();
     await page.evaluate(() => {
+      const open = window.open;
+      window.open = () => {
+        window.open = open;
+        return null;
+      };
       const create = URL.createObjectURL;
       URL.createObjectURL = () => {
         URL.createObjectURL = create;
@@ -593,6 +637,11 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     const pngError = await page.innerText('#png-error');
     check('摘要趋势：保存图表失败独立提示，保留导入和下载错误',
       /图表保存失败/.test(pngError) && await page.innerText('#export-error') === exportError && await error() === importError);
+    await page.press('#btn-redact', 'Enter');
+    check('摘要趋势：转交受阻分别保留追加、文件下载和图片错误，仍可重试',
+      /重试/.test(await page.innerText('#transfer-error')) && await error() === importError &&
+      await page.innerText('#export-error') === exportError && await page.innerText('#png-error') === pngError &&
+      await page.isVisible('#btn-redact:focus'));
     const csv = (await downloadText(page, '#btn-csv')).trim().split('\r\n').slice(1);
     check('摘要趋势：重试 CSV 成功只清除文件下载错误',
       !await page.textContent('#export-error') && await page.innerText('#png-error') === pngError && await error() === importError);

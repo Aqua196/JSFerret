@@ -167,14 +167,41 @@ async function checkSequence(page, saved) {
   await drop(page, '#pair', second, saved);
   await page.waitForSelector('#comparison');
   assert.equal(await page.getAttribute('#meta-a time', 'datetime'), now.toISOString());
+  await page.press('#btn-swap', 'Enter');
+  assert.match(await page.innerText('#transfer-note'), /A、B.*清空当前对比/);
+  assert.equal(await page.getAttribute('#btn-redact', 'aria-describedby'), 'transfer-note');
+  await page.press('#btn-redact', 'Enter');
+  await checkNavigation(page, 'redact');
+  assert.equal(new URL(page.url()).hash, '#view=redact');
+  assert.ok(!await page.isChecked('#hide-time'));
+  assert.deepEqual(parseSummaryFile(await getCollection(page)), [parseSummary(second), parseSummary(saved)]);
   await page.click('[data-view=trends]');
   await checkNavigation(page, 'trends');
   await drop(page, '#source', saved);
   await page.waitForSelector('#points tr');
   await checkPendingAppend(page, text, second);
   assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0', '1', '1']);
+  await page.click('#btn-range');
+  await page.selectOption('#filter-completeness', 'unknown');
+  assert.equal(await page.locator('#points tr').count(), 1);
+  assert.ok(await page.isVisible('#transfer-note'));
+  assert.match(await page.innerText('#transfer-note'), /当前显示.*清空整条时间线/);
+  assert.match(await page.innerText('#timeline-title'), /1 份/);
+  assert.equal(await page.getAttribute('#btn-redact', 'aria-describedby'), 'timeline-title transfer-note');
+  await page.click('#btn-redact');
+  await checkNavigation(page, 'redact');
+  assert.equal(new URL(page.url()).hash, '#view=redact');
+  await checkLocked();
+  assert.equal(await page.locator('#summary option').count(), 1);
+  assert.deepEqual((await getSequence(page, '#btn-download')).items, [items[2]]);
+  await page.goBack();
+  await checkNavigation(page, 'trends');
+  assert.equal(await page.locator('#points tr').count(), 0);
+  assert.ok(await page.isHidden('#btn-redact'));
   await page.click('[data-view=compare]');
   await checkNavigation(page, 'compare');
+  assert.ok(await page.isHidden('#btn-redact'));
+  assert.deepEqual(await page.locator('#meta-a, #meta-b').allTextContents(), ['', '']);
 }
 
 async function checkLongComparison(page) {
@@ -708,6 +735,13 @@ async function checkExample(page, collection) {
   assert.equal(await page.locator('time, [datetime]').count(), 0);
   assert.equal(await page.locator('#collection-a option').count(), 6);
   assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-14');
+  await page.click('#btn-redact');
+  await checkNavigation(page, 'redact');
+  assert.equal(await page.locator('#summary option').count(), 2);
+  assert.ok(await page.isChecked('#hide-time') && await page.isDisabled('#hide-time'));
+  await checkExampleIsolation(page, '#source', collection);
+  await page.goBack();
+  await checkNavigation(page, 'compare');
   await page.goBack();
   await checkNavigation(page, 'trends');
   assert.equal(await page.locator('#points tr').count(), 6);
@@ -744,6 +778,7 @@ async function checkPendingAppend(page, sequence, dated) {
   await drop(page, '#source', sequence);
   await page.waitForFunction(() => !!window.resumeRead);
   assert.ok(await page.isDisabled('#btn-pick'));
+  assert.ok(await page.isHidden('#btn-redact'));
   assert.equal(await page.locator('#source').evaluate((area, dated) => {
     const dataTransfer = new DataTransfer();
     dataTransfer.items.add(new File([dated], 'other.json'));

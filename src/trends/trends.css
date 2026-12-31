@@ -1,4 +1,7 @@
 #timeline label { color: var(--fg-2); font-size: 12px; }
+#timeline-title { flex-basis: max-content; }
+.timeline-links { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.timeline-links:not(:has(a:not([hidden]))) { display: none; }
 #source:has(+ #timeline:not([hidden])) #hint span { display: none; }
 #source:has(+ #timeline[hidden]) .time-privacy { justify-content: center; }
 #exports {
@@ -246,7 +249,7 @@ meter::-moz-meter-bar { background: var(--accent); }
   }
   #baseline, #metric { min-width: 0; padding-inline: 3px; }
   #btn-range { grid-column: 2; padding-inline: 3px; }
-  #btn-compare { padding-block: 8px; }
+  .timeline-links a { padding-block: 8px; }
 }
 
 @media screen and (max-width: 460px) {
@@ -256,7 +259,7 @@ meter::-moz-meter-bar { background: var(--accent); }
 
 @media print {
   #metric-overview { display: none; }
-  .action, label, select, #range-panel, #range-note, #undo-removal, #trend-inspector { display: none; }
+  .action, label, select, .timeline-links, #range-panel, #range-note, #undo-removal, #trend-inspector { display: none; }
   body { font-size: 9pt; }
   #print-range { margin-top: 1mm; color: var(--fg-2); break-after: avoid; }
   #overview { margin-top: 2mm; break-inside: avoid; }

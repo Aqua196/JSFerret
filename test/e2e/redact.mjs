@@ -605,7 +605,7 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     check('报告脱敏：重选相同报告也会立即撤销旧交接', await page.evaluate(() => window.pendingTransfer.aborted));
     await page.evaluate(() => { window.open = () => null; });
     await page.click('#btn-compare');
-    check('报告脱敏：浏览器阻止新标签时保留预览和下载入口', await page.isVisible('#error') &&
+    check('报告脱敏：浏览器阻止新标签时保留预览和下载入口', await page.isVisible('#transfer-error') &&
       await page.isEnabled('#btn-download') && await page.isVisible('#result'));
   } finally {
     await page.close();

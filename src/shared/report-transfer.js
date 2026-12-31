@@ -5,6 +5,11 @@ const pages = {
   trends: '/src/trends/trends.html',
 };
 const sessions = '/src/sessions/sessions.html';
+const destinations = {
+  [pages.redact]: ['compare', 'trends'],
+  [pages.compare]: ['redact'],
+  [pages.trends]: ['compare', 'redact'],
+};
 const ready = 'jsferret:summary-ready';
 const timeout = 10000;
 export const transferFailure = '无法直接打开，请下载匿名摘要后手动导入。';
@@ -53,16 +58,16 @@ export async function sendSummaries(name, readText, resultSignal) {
   });
 }
 
-function receive(importSummaryText) {
+function receive(view, importSummaryText) {
   const opener = window.opener;
   if (!opener) return;
   window.opener = null;
+  let fromSessions;
   try {
     if (opener.location.origin !== location.origin) return;
     const from = opener.location.pathname;
-    const fromPreview = from === pages.redact && location.pathname !== pages.redact;
-    const fromTimeline = location.pathname === pages.compare && from === pages.trends;
-    if (from !== sessions && !fromPreview && !fromTimeline) return;
+    fromSessions = from === sessions;
+    if (!fromSessions && !destinations[from]?.includes(view)) return;
   } catch {
     return;
   }
@@ -107,7 +112,7 @@ function receive(importSummaryText) {
     if (signal.aborted) return;
     if (typeof data !== 'string') return failed();
     try {
-      close(await importSummaryText(data));
+      close(await importSummaryText(data, { fromSessions }));
     } catch {
       failed();
     }
@@ -120,29 +125,33 @@ function receive(importSummaryText) {
   }
 }
 
-function bindLinks({ summaryText, summarySignal }, destinations) {
-  for (const name of destinations) {
+function bindLinks({ summaryText, summarySignal }) {
+  const status = document.getElementById('transfer-error');
+  const reset = () => { status.textContent = ''; };
+  let latest = 0;
+  for (const name of destinations[location.pathname]) {
     const link = document.getElementById('btn-' + name);
     link.addEventListener('click', async (event) => {
       if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       event.preventDefault();
       const signal = summarySignal();
-      const status = document.getElementById('error');
-      status.textContent = '';
+      // 先前打开的标签页可能在重试成功后才超时。提示只反映最近一次点击。
+      const request = ++latest;
+      reset();
       const received = await sendSummaries(name, summaryText, signal);
-      if (!received && !signal.aborted) status.textContent = transferFailure;
+      if (request === latest && !received && !signal.aborted) {
+        status.textContent = name === 'redact'
+          ? '预览未收到摘要，请检查新标签页后重试。'
+          : transferFailure;
+        signal.addEventListener('abort', reset, { once: true });
+      }
     });
   }
 }
 
-if (location.pathname === pages.redact) {
-  const preview = await import('../redact/redact.js');
-  bindLinks(preview, ['compare', 'trends']);
-  if (window.opener) receive(preview.importSummaryText);
-} else if (location.pathname === pages.trends) {
-  const timeline = await import('../trends/trends.js');
-  bindLinks(timeline, ['compare']);
-  if (window.opener) receive(timeline.importSummaryText);
-} else if (window.opener && location.pathname === pages.compare) {
-  receive((await import('../compare/compare.js')).importSummaryText);
+const view = Object.keys(pages).find((name) => pages[name] === location.pathname);
+if (view) {
+  const page = await import(`../${view}/${view}.js`);
+  bindLinks(page);
+  receive(view, page.importSummaryText);
 }

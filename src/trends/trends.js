@@ -164,7 +164,7 @@ function selectedSummaries() {
 }
 
 export function summaryText(selected = selectedSummaries()) {
-  if (pending || selected.length < 2) return null;
+  if (pending || !selected.length) return null;
   return exportSummaryFile(selected, { hideTime: hideTime.checked });
 }
 
@@ -188,6 +188,8 @@ function controls(selected = selectedSummaries()) {
   $('btn-undo').disabled = !!pending || !removed;
   const disabled = !!pending || selected.length < 2;
   $('btn-compare').hidden = disabled;
+  $('btn-redact').hidden = !!pending || !selected.length;
+  $('btn-redact').textContent = selected.length === 1 ? '预览与打印' : '整理与打印';
   $('baseline-control').hidden = selected.length < 2;
   $('exports').hidden = selected.length < 2;
   $('btn-csv').disabled = disabled;
@@ -215,7 +217,7 @@ function renderRange(count) {
   for (const option of rangeEnd.options) option.disabled = option.index <= rangeStart.selectedIndex;
   $('btn-range-clear').disabled = !filtered;
   rangeButton.classList.toggle('filtered', filtered);
-  const actions = input.disabled ? '打印和对比' : '下载、打印和对比';
+  const actions = input.disabled ? '打印和转交' : '下载、打印和转交';
   const total = `共 ${summaries.length} 份摘要`;
   const bounds = `第 ${rangeStart.value} 至 ${rangeEnd.value} 份`;
   let rangeNote = restricted ? `${total}，${actions}仅包含${bounds}。` : '';
@@ -234,8 +236,8 @@ function renderRange(count) {
     printNote += '“较上一份”按表中相邻两份计算。';
   }
   if (filtered && count >= 2 && hideTime.checked) {
-    rangeNote += input.disabled ? '对比从 1 开始编号，打印保留原序号。'
-      : '下载和对比从 1 开始编号，打印保留原序号。';
+    rangeNote += input.disabled ? '转交从 1 开始编号，趋势打印保留原序号。'
+      : '下载和转交从 1 开始编号，趋势打印保留原序号。';
   }
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
   $('print-range').textContent = count >= 2 ? printNote : '';

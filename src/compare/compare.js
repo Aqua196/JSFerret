@@ -15,6 +15,7 @@ const $ = (id) => page.querySelector('#' + id);
 const entries = { a: null, b: null };
 const pairHint = $('pair-hint').textContent;
 let pendingPair = null;
+let pairScope = new AbortController();
 const changesOnly = $('changes-only');
 const hideTime = $('hide-time');
 const closeMarkdown = bindMarkdown($('btn-markdown'), {
@@ -109,6 +110,8 @@ function renderTables(diff) {
 }
 
 function renderSources() {
+  pairScope.abort();
+  pairScope = new AbortController();
   const undated = hasUndatedSummary([entries.a?.summary, entries.b?.summary]);
   const wasHidden = hideTime.checked;
   const hidden = setTimePrivacy(hideTime, undated);
@@ -305,9 +308,19 @@ $('btn-html').addEventListener('click', () => {
 });
 $('btn-collection').addEventListener('click', () => {
   const filename = hideTime.checked ? 'jsferret-sequence.json' : 'jsferret-collection.json';
-  download(filename, 'application/json', (a, b) => exportSummaryFile([a, b], { hideTime: hideTime.checked }));
+  download(filename, 'application/json', summaryText);
 });
 $('btn-print').addEventListener('click', () => window.print());
+
+// 整理与保存均保留当前 A、B 顺序。“仅看变化”是对比表的显示选项。
+export function summaryText() {
+  if ($('comparison').hidden) return null;
+  return exportSummaryFile([entries.a.summary, entries.b.summary], { hideTime: hideTime.checked });
+}
+
+export function summarySignal() {
+  return pairScope.signal;
+}
 
 export function clear() {
   cancelFilePicker();

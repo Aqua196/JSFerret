@@ -55,7 +55,7 @@ p:empty { display: none; }
 .time-privacy input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .time-privacy span { flex: 1 1 230px; }
 .time-privacy:not(:has(input:checked)) span { display: none; }
-#error, .source [role="alert"] { color: var(--high); }
+#error, #transfer-error, .source [role="alert"] { color: var(--high); }
 #warning, #warnings {
   margin-top: 12px;
   padding: 10px 12px;
@@ -254,7 +254,7 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
     --warn-bg: white;
     --warn-border: #825615;
   }
-  body:has(#btn-print:disabled), #source, button, a, #feedback, p.hint, nav, .time-privacy { display: none; }
+  body:has(#btn-print:disabled), #source, button, a, #feedback, #transfer-error, p.hint, nav, .time-privacy { display: none; }
   /* 预览时使用系统打印快捷键只输出当前的无时间正文。 */
   body:has(#markdown-preview[open]) > :not(#markdown-preview),
   body:has(#markdown-pick),

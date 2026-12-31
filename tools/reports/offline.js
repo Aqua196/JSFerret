@@ -63,23 +63,34 @@ function makePanel(view) {
     note.id = 'example-single';
     note.textContent = '对比和趋势至少需要 2 份示例，可撤销整理或重置示例。';
     panel.querySelector('#organized-status').after(note);
-  }
-  if (view === 'trends') {
-    panel.querySelector('#btn-compare').title = '将当前区间转入摘要对比，离开后清空时间线';
-  }
-  if (view === 'redact' || view === 'trends') {
-    for (const target of view === 'redact' ? ['compare', 'trends'] : ['compare']) {
-      const link = panel.querySelector('#btn-' + target);
-      link.href = '#view=' + target;
-      link.addEventListener('click', (event) => {
-        if (!plainClick(event)) return;
-        event.preventDefault();
-        const text = active.module.summaryText();
-        if (!text) return;
-        history.pushState(null, '', link.hash);
-        show(target, text);
-      });
+  } else {
+    const note = document.createElement('p');
+    note.id = 'transfer-note';
+    note.className = 'hint';
+    if (view === 'compare') {
+      note.textContent = '仅转交 A、B 两份摘要，离开后清空当前对比。';
+      panel.querySelector('#save-pair').append(note);
+    } else {
+      note.textContent = '仅转交当前显示的摘要，离开后清空整条时间线。';
+      panel.querySelector('#timeline > .heading').after(note);
     }
+  }
+  for (const target of Object.keys(pages)) {
+    const link = panel.querySelector('#btn-' + target);
+    if (!link) continue;
+    link.href = '#view=' + target;
+    if (view !== 'redact') {
+      link.title = link.title.replace('在新标签页', '');
+      link.setAttribute('aria-describedby', view === 'trends' ? 'timeline-title transfer-note' : 'transfer-note');
+    }
+    link.addEventListener('click', (event) => {
+      if (!plainClick(event)) return;
+      event.preventDefault();
+      const text = active.module.summaryText();
+      if (!text) return;
+      history.pushState(null, '', link.hash);
+      show(target, text);
+    });
   }
   const timeHint = panel.querySelector('#time-hint').textContent;
   return { view, panel, timeHint, tab: document.querySelector('[data-view="' + view + '"]') };
@@ -88,7 +99,7 @@ function makePanel(view) {
 function prepareExample() {
   const example = !exampleNote.hidden;
   for (const input of active.panel.querySelectorAll('input[type=file]')) input.disabled = example;
-  active.panel.querySelector('#time-hint').textContent = example ? '勾选后，预览和打印省略导出时间。' : active.timeHint;
+  active.panel.querySelector('#time-hint').textContent = example ? '勾选后，预览、打印和转交均省略导出时间。' : active.timeHint;
   if (active.view === 'redact') {
     active.panel.querySelector('#source-title').textContent = example ? '预览设置' : '打开报告与匿名摘要';
   }

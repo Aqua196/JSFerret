@@ -339,19 +339,24 @@ cancelImport.addEventListener('click', () => {
   $('btn-pick').focus();
 });
 
-// 会话管理只交接经过校验的匿名统计。原始报告仅通过文件选择器进入 Worker。
-export function importSummaryText(text) {
+// 接收页重新校验匿名统计。只有会话管理传入的时间是当前取样时刻。
+export function importSummaryText(text, { fromSessions = false } = {}) {
   const items = parseSummaryFile(text);
   if (!items) {
-    $('error').textContent = '会话摘要无效，请返回会话管理重新选择。';
+    $('error').textContent = fromSessions ? '会话摘要无效，请返回会话管理重新选择。' : '匿名摘要无效，请重新导入。';
     $('btn-clear').disabled = false;
     return false;
   }
   resetPreview();
   $('btn-clear').disabled = false;
   showResults(items, 0);
-  const timing = hasUndatedSummary(items) ? '已省略取样时间。' : '时间为本次取样时间。';
-  $('feedback').textContent = `已按勾选顺序载入 ${items.length} 份会话摘要。` + timing;
+  if (fromSessions) {
+    const timing = hasUndatedSummary(items) ? '已省略取样时间。' : '时间为本次取样时间。';
+    $('feedback').textContent = `已按勾选顺序载入 ${items.length} 份会话摘要。` + timing;
+  } else {
+    const timing = hasUndatedSummary(items) ? '已省略导出时间。' : '';
+    $('feedback').textContent = `已按原顺序载入 ${items.length} 份匿名摘要。` + timing;
+  }
   return true;
 }
 
