@@ -1,6 +1,6 @@
 // 离线读取历史完整报告，按固定枚举重新计数。正文、文件名和元数据均不参与展示。
 import { CATEGORIES, CONFIDENCE_RANK } from './findings.js';
-import { checkJsonStructure } from './json-limits.js';
+import { parseImportJson } from './json-limits.js';
 import { inspectSummaryFile, parseSummary, SUMMARY_FILE_STATUSES, SUMMARY_MAX_BYTES } from './summary.js';
 
 export const MAX_REPORT_BYTES = 16 * 1024 * 1024;
@@ -24,7 +24,7 @@ export function readReportFile(text, bytes) {
   if (bytes <= SUMMARY_MAX_BYTES) {
     const result = inspectSummaryFile(text);
     if (result.summaries) return { summaries: result.summaries, converted: false };
-    if (result.error === 'limit') return { error: 'limit' };
+    if (result.error === 'limit' || result.error === 'duplicate') return result;
   }
   const { summary, error } = anonymizeReportResult(text);
   if (!summary) return { error: error || 'invalid' };
@@ -35,18 +35,10 @@ export function readReportFile(text, bytes) {
 export function anonymizeReportResult(text) {
   if (typeof text !== 'string' || text.length > MAX_REPORT_BYTES ||
       new TextEncoder().encode(text).length > MAX_REPORT_BYTES) return { summary: null };
-  try {
-    checkJsonStructure(text, 500000);
-  } catch {
-    return { summary: null, error: 'structure' };
-  }
-  let report;
-  try {
-    report = JSON.parse(text);
-  } catch {
-    return { summary: null };
-  }
-  return { summary: summarize(report) };
+  const { value, error } = parseImportJson(text);
+  if (error === 'invalid') return { summary: null };
+  if (error) return { summary: null, error };
+  return { summary: summarize(value) };
 }
 
 function summarize(report) {

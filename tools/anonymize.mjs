@@ -1,14 +1,14 @@
-// node tools/anonymize.mjs < report.json > summary.json
+// node tools/anonymize.mjs --output summary.json < report.json
 // node tools/anonymize.mjs --hide-time --output sequence.json < report.json
-// node tools/anonymize.mjs --collection a.json b.json > summaries.json
-// node tools/anonymize.mjs --csv < report.json > summary.csv
-// node tools/anonymize.mjs --csv --hide-time --collection a.json b.json > summaries.csv
-// node tools/anonymize.mjs --compare < summaries.json > comparison.csv
+// node tools/anonymize.mjs --output summaries.json --collection a.json b.json
+// node tools/anonymize.mjs --csv --output summary.csv < report.json
+// node tools/anonymize.mjs --csv --hide-time --output summaries.csv --collection a.json b.json
+// node tools/anonymize.mjs --compare --output comparison.csv < summaries.json
 // node tools/anonymize.mjs --compare --hide-time --output comparison.csv --collection a.json b.json
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, linkSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { MAX_REPORT_BYTES, readReportFile, STRUCTURE_LIMIT_MESSAGE } from '../src/core/anonymize.js';
 import { exportSummaryFile, MAX_SUMMARIES } from '../src/core/summary.js';
 import { exportComparisonCSV, exportTrendsCSV } from '../src/shared/report-csv.js';
@@ -26,12 +26,12 @@ const usage = `用法
 可输入完整报告、匿名摘要、合集或无时间序列。用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
 完整报告每份最多 16 MiB，其余文件每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
 默认输出匿名 JSON。含无时间序列时，整批 JSON 和 CSV 都自动省略时间，否则保留原导出时间。
-输出选项请放在 --collection 之前。输入文件与输出选项同名时，请在文件名前加 ./。
+输出选项请放在 --collection 之前。输入文件与选项同名或输出文件名以短横线开头时，请在文件名前加 ./。
   --csv          按输入顺序输出全部指标的 CSV，每份摘要一行。
   --compare      展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
   --hide-time    省略导出时间。JSON 保存为无时间序列（sequence），--csv 首列改为从 1 开始的序号。
   --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。目录需支持硬链接。
-                 省略此选项时写入标准输出。
+                 省略此选项时写入标准输出。用 > 重定向可能在校验前清空已有文件，保存时建议用 --output。
 成功时退出状态为 0。出错时退出状态为 1，错误信息写入标准错误流。`;
 
 async function readReport(stream) {
@@ -45,6 +45,7 @@ async function readReport(stream) {
       text += decoder.decode(chunk, { stream: true });
     }
     const { summaries, error } = readReportFile(text + decoder.decode(), bytes);
+    if (error === 'duplicate') return { error: 'JSON 含有重复字段，请检查文件。' };
     if (error === 'structure') return { error: STRUCTURE_LIMIT_MESSAGE };
     if (error === 'limit') return { error: tooMany };
     if (!summaries) return { error: '请输入一份 JSFerret 完整报告、匿名摘要、合集或无时间序列 JSON。摘要、合集和序列上限为 32 KiB。' };
@@ -70,7 +71,9 @@ async function readLocal(path) {
 }
 
 function saveNewFile(path, output) {
-  const temporary = join(dirname(path), '.jsferret-' + randomUUID() + '.tmp');
+  // 先按系统规则解析父目录，避免 join 提前折叠目录符号链接后的 ..。
+  const directory = realpathSync.native(dirname(path));
+  const temporary = join(directory, '.jsferret-' + randomUUID() + '.tmp');
   const fd = openSync(temporary, 'wx', 0o600);
   try {
     try {
@@ -80,7 +83,7 @@ function saveNewFile(path, output) {
       closeSync(fd);
     }
     // 完整写入后才创建目标名称。并发写入同一目标时，只有一个硬链接能创建成功。
-    linkSync(temporary, path);
+    linkSync(temporary, join(directory, basename(path)));
   } finally {
     try {
       unlinkSync(temporary);
@@ -105,6 +108,8 @@ async function run() {
   const collection = args.indexOf('--collection');
   const options = collection < 0 ? args : args.slice(0, collection);
   const paths = collection < 0 ? null : args.slice(collection + 1);
+  if (paths?.includes('--collection')) return '--collection 只能使用一次。同名文件请写为 ./--collection。';
+  if (paths?.includes('--help')) return '--help 请单独使用。同名文件请写为 ./--help。';
   const misplaced = paths?.find((path) => path === '--output' || outputFlags.includes(path));
   if (misplaced) return `请将输出选项 ${misplaced} 放在 --collection 之前。输入文件与选项同名时，请在文件名前加 ./。`;
   const outputIndex = options.indexOf('--output');
@@ -112,7 +117,10 @@ async function run() {
   if (outputIndex !== -1) {
     outputPath = options[outputIndex + 1];
     if (!outputPath || outputPath.startsWith('-')) return usage;
-    if (remotePath.test(outputPath)) return '请选择本地输出文件。';
+    const name = basename(outputPath);
+    if (remotePath.test(outputPath) || !name || name === '.' || name === '..' || !outputPath.endsWith(name)) {
+      return '请选择本地输出文件。';
+    }
     options.splice(outputIndex, 2);
   }
   if (new Set(options).size !== options.length) return usage;

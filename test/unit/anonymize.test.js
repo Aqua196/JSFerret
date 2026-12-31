@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { anonymizeReport, anonymizeReportResult, MAX_REPORT_BYTES } from '../../src/core/anonymize.js';
+import { anonymizeReport, anonymizeReportResult, MAX_REPORT_BYTES, readReportFile } from '../../src/core/anonymize.js';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
 import { parseSummary, compareSummaries } from '../../src/core/summary.js';
 
@@ -64,6 +64,17 @@ test('拒绝错误类型、矛盾的计数和伪装为报告的摘要', () => {
     const invalid = structuredClone(current);
     invalid.findings.secret = [item];
     assert.equal(anonymizeReport(JSON.stringify(invalid)), null);
+  }
+});
+
+test('大小报告均拒绝重复字段，任意字符串中的冒号、转义符和数字不计入结构', () => {
+  const current = JSON.parse(exportJSON(state, { now }));
+  current.page.extra = { 'key:"': '1e-999,"status":12,"status":2\\":', score: 0.375 };
+  for (const size of [0, 50000]) {
+    const input = JSON.stringify(current).padEnd(size);
+    assert.ok(anonymizeReport(input));
+    const duplicate = input.replace('"status":', '"status":"error", "st\\u0061tus":');
+    assert.deepEqual(readReportFile(duplicate, Buffer.byteLength(duplicate)), { error: 'duplicate' });
   }
 });
 

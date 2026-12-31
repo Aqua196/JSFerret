@@ -18,6 +18,36 @@ const sample = {
 const text = exportSummary(sample, { now });
 const valid = JSON.parse(text);
 
+test('重复字段会覆盖已有记录，即使拼写不同也应拒绝，独立对象可拥有相同字段', () => {
+  const collection = exportSummaryCollection([valid, valid]);
+  const sequence = exportSummaryFile([valid], { hideTime: true });
+  for (const input of [
+    collection.replace('"summaries":', '"summaries":[],"summaries":'),
+    sequence.replace('"summaries":', '"summari\\u0065s" : [],"summaries":'),
+    text.replace('"ok":', '"ok": 14, "ok":'),
+    text.replace('"exportedAt":', '"exportedAt": null, "exportedAt":'),
+  ]) {
+    assert.deepEqual(inspectSummaryFile(input), { error: 'duplicate' });
+    assert.equal(parseSummary(input), null);
+    assert.equal(parseSummaryFile(input), null);
+  }
+  assert.deepEqual(parseSummaryFile(collection), [valid, valid]);
+  assert.deepEqual(parseSummary(text.replace('"ok"', '"\\u006fk"')), valid);
+});
+
+test('拒绝因精度损失被当作有效整数的版本和计数，保留精确的指数写法', () => {
+  const compact = JSON.stringify(valid);
+  for (const input of [
+    compact.replace('"version":1', '"version":1.0000000000000001'),
+    compact.replace('"droppedFiles":0', '"droppedFiles":1e-999'),
+    compact.replace('"ok":1', '"ok":9007199254740980.4'),
+  ]) assert.equal(parseSummary(input), null);
+  for (const one of ['1.00', '0.01e2', '10e-1', '1.0e+0']) {
+    assert.deepEqual(parseSummary(compact.replace('"ok":1', '"ok":' + one)), valid);
+  }
+  assert.deepEqual(parseSummary(compact.replace('"droppedFiles":0', '"droppedFiles":0e-999')), valid);
+});
+
 test('无时间序列允许单份，往返时彻底移除时间，单份取样和普通合集仍要求时间', () => {
   const { exportedAt, ...item } = valid;
   const undated = { ...item, exportedAt: null };

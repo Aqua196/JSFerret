@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync,
+  closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync,
+  symlinkSync, truncateSync, writeFileSync,
 } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -112,6 +113,17 @@ function fixture(t) {
   return { directory, valid, other };
 }
 
+test('重复 JSON 字段提示省略输入内容和路径，批量校验失败时不生成文件', (t) => {
+  const { directory, valid, other } = fixture(t);
+  const input = '{"tool":"' + marker + '",' + current.slice(1);
+  checkFailure(run({ input }), /^JSON 含有重复字段，请检查文件。\n$/);
+  writeFileSync(other, input);
+  const output = join(directory, 'summary.json');
+  const result = run({}, ['--output', output, '--collection', valid, other]);
+  checkFailure(result, /^第 2 份报告：JSON 含有重复字段，请检查文件。\n$/);
+  assert.deepEqual(readdirSync(directory).sort(), [basename(valid), basename(other)].sort());
+});
+
 test('--output 写入的 JSON、趋势和对比 CSV 与标准输出逐字节一致，成功时保持静默', (t) => {
   const { directory, valid, other } = fixture(t);
   writeFileSync(other, old);
@@ -134,6 +146,24 @@ test('--output 写入的 JSON、趋势和对比 CSV 与标准输出逐字节一�
     if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o077, 0);
   }
   assert.equal(readdirSync(directory).length, cases.length + 2);
+});
+
+test('--output 和 --collection 按相同顺序解析目录符号链接和上级目录', { skip: process.platform === 'win32' }, (t) => {
+  const { directory, valid } = fixture(t);
+  const nested = join(directory, 'nested');
+  const alias = join(directory, 'alias');
+  mkdirSync(join(nested, 'sub'), { recursive: true });
+  mkdirSync(join(nested, 'target'));
+  symlinkSync(join(nested, 'sub'), alias);
+  const path = alias + '/../target/out.json';
+  const input = JSON.stringify(anonymizeReport(current));
+  const result = run({ input }, ['--output', path]);
+  assert.equal(result.status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(nested, 'target', 'out.json'), 'utf8')), anonymizeReport(current));
+  const batch = ['--collection', path, valid];
+  assert.equal(run({}, batch).status, 0);
+  checkFailure(run({}, ['--output', path, ...batch]), /输出文件已存在/);
+  assert.deepEqual(readdirSync(join(nested, 'target')), ['out.json']);
 });
 
 test('--output 拒绝覆盖输入文件、已有结果和悬空符号链接，且不泄漏路径', (t) => {
@@ -165,6 +195,7 @@ test('--output 参数、输入或输出目录有误时不创建结果', (t) => {
   checkFailure(run({ input: current }, ['--compare', '--output', other]), /恰好 2 份/);
   checkFailure(run({}, ['--output', other, '--collection', valid, other]), /第 2 份报告/);
   checkFailure(run({ input: current }, ['--output', 'https://' + marker + '.test/']), /本地输出/);
+  checkFailure(run({ input: current }, ['--output', other + '/']), /本地输出/);
   checkFailure(run({ input: current }, ['--output', join(other, 'out.json')]), /无法写入/);
   assert.deepEqual(readdirSync(directory), [basename(valid)]);
 });
@@ -262,6 +293,7 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /--compare.*2 份.*B−A/);
   assert.match(help.stdout, /--hide-time.*JSON.*sequence.*序号/);
   assert.match(help.stdout, /--output FILE.*拒绝覆盖/);
+  assert.match(help.stdout, />.*校验前.*清空.*--output/);
   assert.match(help.stdout, /输出选项.*--collection 之前.*同名/);
   assert.match(help.stdout, /退出状态为 0.*退出状态为 1.*标准错误/);
   assert.match(help.stdout, /32 KiB/);
@@ -269,7 +301,7 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   checkFailure(run({ input: current }, ['--help', marker]), /用法/);
 });
 
-test('批量命令在读取前指出放错位置的输出选项，错误信息省略文件路径', (t) => {
+test('批量命令在读取前指出放错位置的选项，错误信息省略文件路径', (t) => {
   const { directory, valid, other } = fixture(t);
   for (const flag of ['--csv', '--compare', '--hide-time', '--output']) {
     const result = run({}, ['--collection', other, valid, flag, other]);
@@ -277,14 +309,16 @@ test('批量命令在读取前指出放错位置的输出选项，错误信息�
     assert.ok(result.stderr.includes(flag));
   }
   checkFailure(run({}, ['--output', other, '--collection', valid, '--hide-time', valid]), /--hide-time.*--collection 之前/);
+  checkFailure(run({}, ['--collection', other, valid, '--collection']), /--collection 只能使用一次.*\.\/--collection/);
+  checkFailure(run({}, ['--collection', other, valid, '--help']), /--help 请单独使用.*\.\/--help/);
   assert.deepEqual(readdirSync(directory), [basename(valid)]);
 });
 
 test('批量命令接受短横线开头的文件名，选项同名文件可用显式相对路径', (t) => {
   const { directory } = fixture(t);
-  const names = ['-a.json', '--csv.json', '--hide-time', '--output'];
+  const names = ['-a.json', '--csv.json', '--hide-time', '--output', '--collection', '--help'];
   for (const name of names) writeFileSync(join(directory, name), current);
-  const paths = ['-a.json', '--csv.json', './--hide-time', './--output'];
+  const paths = ['-a.json', '--csv.json', './--hide-time', './--output', './--collection', './--help'];
   const result = run({ cwd: directory }, ['--collection', ...paths]);
   assert.equal(result.status, 0);
   assert.equal(result.stderr, '');

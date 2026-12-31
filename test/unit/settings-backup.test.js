@@ -15,6 +15,14 @@ const preferences = {
 };
 const backup = { format: 'jsferret-preferences', version: 1, preferences };
 
+test('偏好备份拒绝重复选项和舍入为整数的小数，省略输入原文', () => {
+  const text = JSON.stringify(backup);
+  const duplicate = text.replace('"minConfidence":', '"minConfidence":"local-test-marker","minConfid\\u0065nce":');
+  assert.throws(() => parsePreferences(duplicate), (error) =>
+    error.message.includes('重复字段') && !error.message.includes('local-test-marker'));
+  assert.throws(() => parsePreferences(text.replace('"version":1', '"version":1.0000000000000001')));
+});
+
 test('偏好备份仅导出八个可移植字段，排除站点、开关、规则和结果', () => {
   const source = {
     ...DEFAULT_SETTINGS,

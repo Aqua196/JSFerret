@@ -1,4 +1,5 @@
 import { normalizeSettings } from './settings.js';
+import { parseImportJson } from './json-limits.js';
 
 const FORMAT = 'jsferret-preferences';
 const VERSION = 1;
@@ -42,12 +43,9 @@ export function parsePreferences(text) {
   if (text.length > MAX_BACKUP_BYTES || new TextEncoder().encode(text).length > MAX_BACKUP_BYTES) {
     throw new Error('偏好文件大小上限为 16 KiB。');
   }
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    throw new Error('文件中的 JSON 格式有误。');
-  }
+  const { value: data, error } = parseImportJson(text);
+  if (error === 'duplicate') throw new Error('备份中的 JSON 含有重复字段，请检查文件。');
+  if (error) throw new Error('文件中的 JSON 格式有误。');
   if (!hasExactFields(data, ['format', 'version', 'preferences']) || data.format !== FORMAT) {
     throw new Error('请选择 JSFerret 偏好备份。');
   }

@@ -1,4 +1,5 @@
 import { CATEGORIES, CONFIDENCE_RANK, confidenceAtLeast } from './findings.js';
+import { parseImportJson } from './json-limits.js';
 
 export const SUMMARY_MAX_BYTES = 32 * 1024;
 export const MAX_SUMMARIES = 30;
@@ -40,12 +41,8 @@ function validCounts(group, keys) {
 // 失败时丢弃原文，避免将文件内容或 JSON 解析异常带到页面。
 function decode(text) {
   if (typeof text !== 'string' || text.length > SUMMARY_MAX_BYTES ||
-      new TextEncoder().encode(text).length > SUMMARY_MAX_BYTES) return null;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
+      new TextEncoder().encode(text).length > SUMMARY_MAX_BYTES) return { error: 'invalid' };
+  return parseImportJson(text);
 }
 
 function validTimestamp(value) {
@@ -88,12 +85,13 @@ function validateSummary(summary, undated = false) {
 
 /** 单份接口用于会话取样，拒绝合集。 */
 export function parseSummary(text) {
-  return validateSummary(decode(text));
+  return validateSummary(decode(text).value);
 }
 
 /** 只返回通过校验的匿名摘要或固定原因。完整报告仅识别其外层结构。 */
 export function inspectSummaryFile(text) {
-  const file = decode(text);
+  const { value: file, error } = decode(text);
+  if (error === 'duplicate') return { error };
   if (file?.tool !== 'JSFerret') return { error: 'invalid' };
   const undated = file.format === 'sequence';
   if (!undated && file.format !== 'collection') {
