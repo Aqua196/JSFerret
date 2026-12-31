@@ -283,6 +283,65 @@ async function checkDraftMerge(opts, other, check, original) {
   }
 }
 
+async function checkDeferredNumbers(opts, check, original) {
+  const page = await opts.context().newPage();
+  const local = page.locator('[name="localOnly"]');
+  const chunks = page.locator('[name="fetchChunks"]');
+  const depth = page.locator('[name="chunkDepth"]');
+  const loaded = page.locator('[name="maxLoadedScripts"]');
+  const interval = page.locator('[name="requestIntervalMs"]');
+  const status = page.locator('#save-status');
+  try {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(opts.url());
+    await page.waitForSelector('#btn-save:enabled');
+    await depth.fill('11');
+    await chunks.uncheck();
+    check('设置草稿：关闭分包保留超限深度并提示沿用原值', await depth.isDisabled() &&
+      await depth.inputValue() === '11' && (await status.innerText()).includes('沿用原值'));
+    await loaded.fill('');
+    await loaded.pressSequentially('1e');
+    await interval.fill('');
+    await page.fill('[name="maxActiveFetches"]', '2.5');
+    await page.fill('[name="maxFileSizeMB"]', '8');
+    await local.check();
+    await page.click('#btn-backup-export');
+    check('设置草稿：仅本地处理保留未输完的数字，阻止导出无效偏好',
+      await local.isChecked() && await loaded.isDisabled() && await loaded.evaluate((field) => field.validity.badInput) &&
+      await page.isVisible('#backup-export-status.error'));
+    await page.click('#btn-save');
+    await status.filter({ hasText: '其他设置已保存' }).waitFor();
+    const saved = await page.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+    check('设置草稿：仅本地处理与有效修改可保存，空白、超限、小数及未完成项保留原存储值',
+      saved.localOnly && !saved.fetchChunks && saved.maxFileSizeMB === 8 &&
+      ['maxLoadedScripts', 'chunkDepth', 'requestIntervalMs', 'maxActiveFetches'].every((name) => saved[name] === original[name]) &&
+      await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))));
+    await page.click('#btn-reset');
+    check('设置草稿：重置前提示还原已停用的未完成数字', await page.isVisible('#btn-changes:focus') &&
+      (await status.innerText()).includes('查看修改'));
+    await page.keyboard.press('Enter');
+    check('设置草稿：窄屏逐项标出仅保留在本页的数字',
+      await page.locator('#change-list li').filter({ hasText: '仅保留在本页' }).count() === 4 &&
+      await page.locator('#changes').evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth &&
+        document.documentElement.scrollWidth <= innerWidth));
+    await page.keyboard.press('Escape');
+    await local.uncheck();
+    await chunks.check();
+    await loaded.press('2');
+    check('设置草稿：重新启用后可接着输入，其他临时值仍在',
+      await loaded.inputValue() === '1e2' && await interval.inputValue() === '' && await depth.inputValue() === '11' &&
+      await page.inputValue('[name="maxActiveFetches"]') === '2.5');
+    await page.click('#btn-changes');
+    await page.getByRole('button', { name: '还原仅本地处理' }).click();
+    check('设置草稿：单独还原开关时保留关联项草稿', await local.isChecked() &&
+      await depth.isDisabled() && await depth.inputValue() === '11' && await interval.inputValue() === '');
+  } finally {
+    await page.close();
+    await opts.evaluate((settings) => chrome.storage.local.set({ settings }), original);
+    await opts.waitForFunction(() => !document.querySelector('[name="localOnly"]').checked);
+  }
+}
+
 async function checkDraftProtection(opts, check, original, file) {
   const other = await opts.context().newPage();
   const guarded = () => opts.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
@@ -360,6 +419,28 @@ async function checkDraftProtection(opts, check, original, file) {
     await saveElsewhere(original.minConfidence);
     await opts.waitForFunction((value) => document.querySelector('[name="minConfidence"]').value === value, original.minConfidence);
     check('设置同步：未编辑的页面跟随另一页保存的值', await opts.isHidden('#btn-reload') && !await guarded());
+    await retention.selectOption('60');
+    await saveElsewhere(changed);
+    await opts.waitForSelector('#btn-merge');
+    await retention.focus();
+    await retention.selectOption(String(original.retentionMinutes));
+    await opts.waitForSelector('#btn-save:enabled');
+    check('设置冲突：手动选回载入值时同步另一页保存的修改', !await guarded() && await opts.isHidden('#btn-merge') &&
+      await opts.inputValue('[name="minConfidence"]') === changed &&
+      await retention.evaluate((field) => document.activeElement === field));
+    await number.fill('');
+    await saveElsewhere(original.minConfidence);
+    await opts.waitForSelector('#btn-merge');
+    await number.pressSequentially(String(original.maxSourcemapSizeMB) + '0');
+    check('设置冲突：输入途经原值时可连续键入，保留手动合并入口',
+      await number.inputValue() === String(original.maxSourcemapSizeMB) + '0' && await opts.isVisible('#btn-merge'));
+    await number.fill(String(original.maxSourcemapSizeMB));
+    const toggle = opts.locator('[name="accumulateAcrossPages"]');
+    await toggle.click();
+    await toggle.click();
+    await opts.waitForSelector('#btn-save:enabled');
+    check('设置冲突：手动切回原开关后解除冲突', !await guarded() && await opts.isHidden('#btn-reload') &&
+      await opts.inputValue('[name="minConfidence"]') === original.minConfidence);
     await retention.selectOption('60');
     await number.fill('48');
     await opts.click('#btn-changes');
@@ -455,6 +536,7 @@ export async function checkPreferences({ opts, check }) {
   await checkSettingsNavigation(opts, check);
   await checkDraftChanges(opts, check, original);
   await checkBackupSelection(opts, check, file);
+  await checkDeferredNumbers(opts, check, original);
   await checkDraftProtection(opts, check, original, file);
   await checkLegacyScope(opts, check, original);
 }

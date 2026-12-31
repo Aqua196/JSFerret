@@ -31,6 +31,11 @@ export function fieldTitle(field) {
   return field.closest('label').querySelector('span').firstChild.textContent.trim();
 }
 
+// 数字框停用后不参与表单校验，连 required 的空值也可能被视为有效。
+export function isDeferredNumber(field) {
+  return field.type === 'number' && field.disabled && (!Number.isInteger(field.valueAsNumber) || !field.validity.valid);
+}
+
 function fieldRow(form, name, previous, current) {
   if (name === 'scopeMode') {
     return { name, label: '运行范围模式', field: form.querySelector('[name="scopeMode"]:checked') };
@@ -40,7 +45,8 @@ function fieldRow(form, name, previous, current) {
   // 名单和自定义规则的原文只留在对应输入框中。
   if (field.type === 'textarea') return { name, label, field };
   const value = field.validity.badInput ? '未输入完整' : displayValue(field, current);
-  return { name, label, field, detail: `${displayValue(field, previous)} → ${value}` };
+  const hint = isDeferredNumber(field) ? '（仅保留在本页）' : '';
+  return { name, label, field, detail: `${displayValue(field, previous)} → ${value}${hint}` };
 }
 
 function locate(field) {
@@ -106,11 +112,7 @@ export function setupChanges(form, restore, afterLastRestore) {
   });
 
   function restoreRow(change, index) {
-    const message = restore(change);
-    if (message) {
-      status.textContent = message;
-      return;
-    }
+    restore(change);
     if (count) {
       status.textContent = `已还原${change.label}，还剩 ${count} 项修改。`;
       list.children[Math.min(index, count - 1)].querySelector('.restore').focus();

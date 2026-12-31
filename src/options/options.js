@@ -10,7 +10,7 @@ import { parseCustomRules } from '../core/rules.js';
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
 import { setupBackup } from './backup.js';
-import { fieldTitle, setupChanges } from './changes.js';
+import { fieldTitle, isDeferredNumber, setupChanges } from './changes.js';
 import { NETWORK_LIMITS, planMerge, showMerge } from './merge.js';
 import { setupNavigation } from './navigation.js';
 
@@ -205,6 +205,11 @@ function updatePreview(typedCharacter = false) {
   showPreview(result.reason);
 }
 
+// 让临时输入留在原控件内，保存其他改动时沿用上次存储的数字。
+function deferredNumbers() {
+  return NUM_FIELDS.filter((name) => isDeferredNumber(form.elements[name]));
+}
+
 /** 从表单读出设置；同时返回校验错误。 */
 function read() {
   const errors = {};
@@ -218,11 +223,9 @@ function read() {
     disabledRules: [...disabledRules],
   };
   for (const k of BOOL_FIELDS) raw[k] = form.elements[k].checked;
-  for (const k of NUM_FIELDS) {
-    const input = form.elements[k];
-    raw[k] = input.disabled && !input.value ? baseline[k] : input.value;
-  }
-  return { settings: normalizeSettings(raw), errors };
+  const keep = new Set(deferredNumbers());
+  for (const k of NUM_FIELDS) raw[k] = keep.has(k) ? baseline[k] : form.elements[k].value;
+  return { settings: normalizeSettings(raw), errors, keep };
 }
 
 function showErrors(id, messages) {
@@ -268,14 +271,7 @@ function syncDependent() {
   document.getElementById('local-hint').hidden = !local;
   document.getElementById('local-only-warning').hidden = !local || fields.analyzeInline.checked;
   for (const name of [...NETWORK_LIMITS, 'chunkDepth']) {
-    const disabled = local || (name === 'chunkDepth' && !fields.fetchChunks.checked);
-    const input = fields[name];
-    // 避免禁用输入后跳过浏览器校验，把无效的临时值误存为新的联网限制。
-    if (disabled && !input.disabled && !input.validity.valid) {
-      input.value = baseline[name];
-      resetBackup();
-    }
-    input.disabled = disabled;
+    fields[name].disabled = local || (name === 'chunkDepth' && !fields.fetchChunks.checked);
   }
 }
 
@@ -352,7 +348,7 @@ function setDirty(value) {
   else window.removeEventListener('beforeunload', warnOnLeave);
 }
 
-function markDirty() {
+function markDirty(message) {
   const count = refreshChanges(savedDraft, draftValues());
   setDirty(!!beforeReset || count > 0);
   if (conflict) {
@@ -360,9 +356,11 @@ function markDirty() {
   } else if (beforeReset && !count) {
     setStatus('当前值与已保存的内容一致。仍可撤销重置。', 'dirty');
   } else if (dirty) {
-    setStatus('有未保存的修改', 'dirty');
+    const pending = deferredNumbers().length;
+    const hint = pending ? `${pending} 个停用项的数字无效，草稿仅保留在本页，保存时沿用原值。` : '';
+    setStatus((message ?? '有未保存的修改。') + hint, 'dirty');
   } else {
-    setStatus('当前设置与已保存的内容一致。', 'ok');
+    setStatus(message ?? '当前设置与已保存的内容一致。', 'ok');
   }
 }
 
@@ -379,12 +377,6 @@ function restoreChange({ name, id, field }) {
   }
 
   const value = savedDraft[name];
-  // 若还原开关会禁用尚未填好的数字框，先保留原文，避免连带撤销第二项。
-  if ((name === 'localOnly' && value) || (name === 'fetchChunks' && !value)) {
-    const affected = name === 'localOnly' ? [...NETWORK_LIMITS, 'chunkDepth'] : ['chunkDepth'];
-    const invalid = affected.map((key) => form.elements[key]).find((input) => !input.disabled && !input.validity.valid);
-    if (invalid) return `请先修正或还原「${fieldTitle(invalid)}」，避免同时清除该项输入。`;
-  }
   if (PATTERN_FIELDS.includes(name)) patternSources[name] = baseline[name];
   if (field.type === 'checkbox') field.checked = value;
   else form.elements[name].value = Array.isArray(value) ? value.join('\n') : value;
@@ -417,9 +409,7 @@ function useSettings(settings, message, keep = new Set()) {
   }
   savedDraft = draftFromSettings(settings);
   fill({ ...savedDraft, disabledRules: settings.disabledRules }, keep);
-  markDirty();
-  if (dirty) setStatus('已合并草稿。请核对修改，点击保存生效。', 'dirty');
-  else setStatus(message, 'ok');
+  markDirty(message);
   syncActions();
 }
 
@@ -473,7 +463,8 @@ function mergeDraft(latest, decision) {
     }
     keep = plan.keep;
   }
-  useSettings(latest, '草稿与最新设置一致。', keep);
+  const message = keep.size ? '已合并草稿。请核对修改，点击保存生效。' : '草稿与最新设置一致。';
+  useSettings(latest, message, keep);
 }
 
 async function updateSettings({ draft, merge, reloadMessage = '' } = {}) {
@@ -486,8 +477,9 @@ async function updateSettings({ draft, merge, reloadMessage = '' } = {}) {
   setStatus(draft ? '正在保存…' : '正在读取设置…');
   try {
     if (draft) {
-      const saved = await saveSettings(draft, { expected: baseline });
-      useSettings(saved, saved.enabled ? '已保存。刷新页面或重新扫描可启用新功能。' : '已保存。插件已停用。');
+      const saved = await saveSettings(draft.settings, { expected: baseline });
+      const message = draft.keep.size ? '其他设置已保存。' : '已保存。刷新页面或重新扫描可启用新功能。';
+      useSettings(saved, saved.enabled ? message : '已保存。插件已停用。', draft.keep);
     } else if (merge) {
       const latest = await loadSettings();
       if (!pendingChange || sameSettings(latest, pendingChange)) {
@@ -530,6 +522,11 @@ form.addEventListener('input', (e) => {
   markDirty();
 });
 
+// 手动切换选项后再同步。逐项还原仅派发 input，等弹窗关闭后自行同步。
+form.addEventListener('change', (event) => {
+  if (event.target.matches('select, input[type="radio"], input[type="checkbox"]')) syncAfterRestore();
+});
+
 preview.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing) e.preventDefault();
 });
@@ -538,8 +535,8 @@ preview.addEventListener('blur', () => updatePreview());
 form.addEventListener('submit', (e) => {
   e.preventDefault();
   if (saveButton.disabled) return;
-  const { settings, errors } = read();
-  if (validate(errors)) updateSettings({ draft: settings });
+  const draft = read();
+  if (validate(draft.errors)) updateSettings({ draft });
 });
 
 mergeButton.addEventListener('click', () => updateSettings({ merge: {} }));
@@ -554,6 +551,11 @@ resetButton.addEventListener('click', () => {
   // 原生数字框不会暴露未输完的值（如 1e），覆盖后无法通过快照恢复。
   const incomplete = NUM_FIELDS.map((name) => form.elements[name]).find((field) => field.validity.badInput);
   if (incomplete) {
+    if (incomplete.disabled) {
+      setStatus(`请先在「查看修改」中还原「${fieldTitle(incomplete)}」，再恢复默认。`, 'failed');
+      document.getElementById('btn-changes').focus();
+      return;
+    }
     incomplete.reportValidity();
     setStatus('请先补全或清空未输入完的数字，再恢复默认。', 'failed');
     return;
@@ -580,9 +582,9 @@ undoButton.addEventListener('click', () => {
   Object.assign(patternSources, beforeReset.patternSources);
   fill(beforeReset.draft);
   beforeReset = null;
-  markDirty();
+  markDirty('已恢复重置前的草稿，点击保存生效。');
   syncActions();
-  if (!conflict) setStatus(dirty ? '已恢复重置前的草稿，点击保存生效。' : '已撤销重置。', dirty ? 'dirty' : 'ok');
+  if (!conflict && !dirty) setStatus('已撤销重置。', 'ok');
   if (conflict && !dirty) {
     saveStatus.focus();
     syncAfterRestore();
