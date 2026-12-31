@@ -9,6 +9,9 @@
 // node tools/anonymize.mjs --html --output reports.html --collection a.json b.json
 // node tools/anonymize.mjs --compare-html --changes-only --output diff.html < pair.json
 // node tools/anonymize.mjs --html --metric files.total --output trend.html < summaries.json
+// node tools/anonymize.mjs --markdown --output summary.md < report.json
+// node tools/anonymize.mjs --compare-markdown --changes-only --output diff.md < pair.json
+// node tools/anonymize.mjs --overview-markdown --output overview.md --collection a.json b.json
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fsyncSync, linkSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -17,20 +20,27 @@ import { MAX_REPORT_BYTES, readReportFile, STRUCTURE_LIMIT_MESSAGE } from '../sr
 import { exportSummaryFile, MAX_SUMMARIES } from '../src/core/summary.js';
 import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV } from '../src/shared/report-csv.js';
 import { exportComparisonHTML, exportReportHTML, exportTrendMetricHTML } from '../src/shared/report-html.js';
+import { exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown } from '../src/shared/report-markdown.js';
 import { REPORT_METRICS, trendMetricLabel } from '../src/shared/report-metrics.js';
 
 const tooLarge = '报告超过 16 MiB。';
 const regularFile = '请选择本地常规文件。';
 const remotePath = /^([/\\]{2}|[a-z][a-z\d+.-]*:\/\/)/i;
 const tooMany = `展开后摘要总数超过 ${MAX_SUMMARIES} 份，请减少输入。`;
-const formats = ['--csv', '--compare', '--html', '--compare-html'];
+const comparisons = {
+  '--compare': exportComparisonCSV,
+  '--compare-html': exportComparisonHTML,
+  '--compare-markdown': exportComparisonMarkdown,
+};
+const comparisonChoices = Object.keys(comparisons).join(' 或 ');
+const formats = ['--csv', '--compare', '--html', '--compare-html', '--markdown', '--compare-markdown', '--overview-markdown'];
 const outputFlags = [...formats, '--hide-time', '--changes-only', '--metric', '--output'];
 const metricIds = REPORT_METRICS.map(({ group, key }) => group + '.' + key);
 const usage = `用法
   node tools/anonymize.mjs --help
   node tools/anonymize.mjs --list-metrics
-  node tools/anonymize.mjs [--csv | --compare | --html | --compare-html] [输出选项] < report.json
-  node tools/anonymize.mjs [--csv | --compare | --html | --compare-html] [输出选项] --collection first.json second.json ...
+  node tools/anonymize.mjs [输出格式] [输出选项] < report.json
+  node tools/anonymize.mjs [输出格式] [输出选项] --collection first.json second.json ...
 
 可输入完整报告、匿名摘要、合集或无时间序列。用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
 完整报告每份最多 16 MiB，其余文件每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
@@ -38,11 +48,20 @@ const usage = `用法
 命令行始终按输入顺序处理。对比页和趋势页导入带时间的合集时会按时间升序排列。
 要在页面保留输入顺序，请用 --hide-time 生成无时间序列 JSON 再导入。
 输出选项请放在 --collection 之前。输入文件与选项同名或输出文件名以短横线开头时，请在文件名前加 ./。
-  --csv          按输入顺序输出全部指标的 CSV，每份摘要一行。
-  --compare      展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
-  --html         按输入顺序将 1 至 ${MAX_SUMMARIES} 份摘要导出为可离线阅读的静态 HTML，始终省略时间。
-  --compare-html 将 2 份摘要按输入顺序导出为对比 HTML，始终省略时间。
-  --changes-only 搭配 --compare 或 --compare-html，只保留有变化或未知的指标，以及两份报告的元数据。
+
+输出格式（最多选择一种）
+  ${formats.join(' | ')}
+
+  --csv                按输入顺序输出全部指标的 CSV，每份摘要一行。
+  --compare            展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
+  --html               按输入顺序将 1 至 ${MAX_SUMMARIES} 份摘要导出为可离线阅读的静态 HTML，始终省略时间。
+  --compare-html       将 2 份摘要按输入顺序导出为对比 HTML，始终省略时间。
+  --markdown           展开后须恰好 1 份摘要，输出 Markdown 统计表，始终省略时间。
+  --compare-markdown   展开后须恰好 2 份摘要，按输入顺序输出 Markdown 对比（B−A），始终省略时间。
+  --overview-markdown  按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的 Markdown 指标概览，始终省略时间。
+
+输出选项
+  --changes-only 搭配 ${comparisonChoices}，只保留有变化或未知的指标，以及两份报告的元数据。
   --metric ID    搭配 --csv 或 --html，按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的单项趋势，始终省略时间。
                  例如 --html --metric files.total。单独运行 --list-metrics 可查看全部指标名。
   --hide-time    省略导出时间。JSON 保存为无时间序列（sequence），--csv 首列改为从 1 开始的序号。
@@ -140,8 +159,8 @@ function parseOptions(args) {
   const [format] = selectedFormats;
   const changesOnly = flags.has('--changes-only');
   const metric = flags.get('--metric');
-  if (changesOnly && format !== '--compare' && format !== '--compare-html') {
-    return { error: '--changes-only 请搭配 --compare 或 --compare-html 使用。' };
+  if (changesOnly && !comparisons[format]) {
+    return { error: `--changes-only 请搭配 ${comparisonChoices} 使用。` };
   }
   if (metric && format !== '--csv' && format !== '--html') return { error: '--metric 请搭配 --csv 或 --html 使用。' };
   if (metric && !metricIds.includes(metric)) return { error: '未知指标，请用 --list-metrics 查看可用的指标名。' };
@@ -154,10 +173,18 @@ function serialize(summaries, { format, changesOnly, metric, hideTime }) {
     const render = format === '--csv' ? exportTrendMetricCSV : exportTrendMetricHTML;
     return { output: render(summaries, metric) };
   }
-  if (format === '--compare' || format === '--compare-html') {
+  const compare = comparisons[format];
+  if (compare) {
     if (summaries.length !== 2) return { error: `${format} 需要恰好 2 份摘要，展开后共 ${summaries.length} 份。` };
-    const compare = format === '--compare' ? exportComparisonCSV : exportComparisonHTML;
     return { output: compare(summaries[0], summaries[1], { hideTime, changesOnly }) };
+  }
+  if (format === '--markdown') {
+    if (summaries.length !== 1) return { error: `--markdown 需要恰好 1 份摘要，展开后共 ${summaries.length} 份。` };
+    return { output: exportSummaryMarkdown(summaries[0]) };
+  }
+  if (format === '--overview-markdown') {
+    if (summaries.length < 2) return { error: '--overview-markdown 至少需要 2 份摘要。' };
+    return { output: exportOverviewMarkdown(summaries) };
   }
   if (format === '--html') return { output: exportReportHTML(summaries) };
   if (format === '--csv') return { output: exportTrendsCSV(summaries, { hideTime }) };

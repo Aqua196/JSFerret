@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { exportSummary } from '../../src/core/export.js';
+import { MAX_SUMMARIES, parseSummary } from '../../src/core/summary.js';
+import {
+  exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown,
+} from '../../src/shared/report-markdown.js';
+import { REPORT_METRICS } from '../../src/shared/report-metrics.js';
+
+const first = parseSummary(exportSummary({}, { now: new Date('2026-01-02T03:04:05Z'), minConfidence: 'low' }));
+const peak = {
+  ...first, minConfidence: 'high', counts: { ...first.counts, url: Number.MAX_SAFE_INTEGER },
+  confidence: { ...first.confidence, high: Number.MAX_SAFE_INTEGER },
+};
+const old = {
+  ...first, version: 0, frozen: null, slim: null, incomplete: true,
+  truncatedFiles: null, droppedFindings: null, droppedFiles: null,
+};
+
+function checkTable(markdown, columns, rows) {
+  assert.doesNotMatch(markdown, /2026|03:04|exportedAt|https?:|file:|<|\r/);
+  assert.ok(markdown.endsWith('\n'));
+  const lines = markdown.split('\n').filter((line) => line.startsWith('|'));
+  assert.equal(lines.length, rows + 2);
+  for (const line of lines) assert.equal(line.split('|').length, columns + 2);
+  assert.ok(lines[1].includes(':---') && lines[1].includes('---:'));
+}
+
+test('匿名 Markdown 复核整批输入，拒绝外部文字和不一致计数', () => {
+  for (const item of [null, { ...first, page: 'private' }, { ...first, minConfidence: 'private' },
+    { ...first, counts: peak.counts }, { ...first, exportedAt: 'private' }]) {
+    assert.equal(exportSummaryMarkdown(item), null);
+    assert.equal(exportComparisonMarkdown(first, item), null);
+    assert.equal(exportOverviewMarkdown([first, item, peak]), null);
+  }
+  assert.equal(exportOverviewMarkdown([first]), null);
+  assert.equal(exportOverviewMarkdown(Array(MAX_SUMMARIES + 1).fill(first)), null);
+});
+
+test('单份 Markdown 全部 21 项按固定顺序输出，未知计数与零分开', () => {
+  const result = exportSummaryMarkdown(old);
+  checkTable(result, 2, 21);
+  for (const { heading } of REPORT_METRICS) assert.ok(result.includes('| ' + heading + ' |'));
+  assert.match(result, /完整性未知 · 旧版/);
+  assert.match(result, /丢弃文件 \| —/);
+  assert.match(result, /发现总数 \| 0/);
+  assert.equal(result, exportSummaryMarkdown({ ...old, exportedAt: null }));
+});
+
+test('对比 Markdown 保留有符号差值和缺失，过滤后没有相同计数', () => {
+  const filtered = { changesOnly: true };
+  const diff = exportComparisonMarkdown(old, peak, filtered);
+  checkTable(diff, 4, 6);
+  assert.match(diff, /最低置信度不同/);
+  assert.match(diff, /发现总数 \| 0 \| 9007199254740991 \| \+9007199254740991/);
+  assert.match(diff, /丢弃文件 \| — \| 0 \| —/);
+  assert.doesNotMatch(diff, /文件总数|个人信息/);
+  const reverse = exportComparisonMarkdown(peak, old);
+  checkTable(reverse, 4, 21);
+  assert.match(reverse, /-9007199254740991/);
+  assert.match(exportComparisonMarkdown(first, first, filtered), /全部指标均无变化/);
+});
+
+test('概览 Markdown 写出首尾持平的波动，按已知值统计极值，保留缺失份数和阈值', () => {
+  const result = exportOverviewMarkdown([first, peak, old, first]);
+  checkTable(result, 6, 6);
+  assert.match(result, /最低置信度 · 低 3 份，高 1 份/);
+  assert.match(result, /完整性未知 · 旧版 1 份/);
+  assert.match(result, /发现总数 \| 0 \| 9007199254740991 \| 0 \| 0 \| 0/);
+  assert.match(result, /丢弃文件 \| 0 \| 0 \| 0 \| 0 \| 1/);
+  assert.doesNotMatch(result, /文件总数|个人信息/);
+  assert.match(exportOverviewMarkdown([first, old]), /丢弃文件 \| 0 \| 0 \| — \| — \| 1/);
+  assert.match(exportOverviewMarkdown([old, old]), /丢弃文件 \| — \| — \| — \| — \| 2/);
+  assert.match(exportOverviewMarkdown(Array(MAX_SUMMARIES).fill(first)), /21 项指标均保持不变/);
+});

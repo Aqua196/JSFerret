@@ -17,6 +17,7 @@ import {
 } from '../../src/core/summary.js';
 import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
 import { exportComparisonHTML, exportReportHTML, exportTrendMetricHTML } from '../../src/shared/report-html.js';
+import { exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown } from '../../src/shared/report-markdown.js';
 import { REPORT_METRICS, trendMetricLabel } from '../../src/shared/report-metrics.js';
 
 const cli = fileURLToPath(new URL('../../tools/anonymize.mjs', import.meta.url));
@@ -106,6 +107,7 @@ test('无法读取标准输入或写入标准输出时安全失败', (t) => {
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }), /写入/);
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }, ['--csv']), /写入/);
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }, ['--html']), /写入/);
+  checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }, ['--markdown']), /写入/);
   checkFailure(run({ stdio: ['pipe', readOnly, 'pipe'] }, ['--help']), /无法写入标准输出/);
   checkFailure(run({ stdio: ['pipe', readOnly, 'pipe'] }, ['--list-metrics']), /无法写入标准输出/);
 });
@@ -130,7 +132,7 @@ test('重复 JSON 字段提示省略输入内容和路径，批量校验失败�
   assert.deepEqual(readdirSync(directory).sort(), [basename(valid), basename(other)].sort());
 });
 
-test('--output 写入的 JSON、CSV 和 HTML 与标准输出逐字节一致，成功时保持静默', (t) => {
+test('--output 写入的 JSON、CSV、HTML 和 Markdown 与标准输出逐字节一致，成功时保持静默', (t) => {
   const { directory, valid, other } = fixture(t);
   writeFileSync(other, old);
   const batch = ['--collection', valid, other];
@@ -142,6 +144,9 @@ test('--output 写入的 JSON、CSV 和 HTML 与标准输出逐字节一致，�
     [['--html'], batch, '离线统计.html'],
     [['--metric', 'files.total'], ['--html', ...batch], '单项趋势.html'],
     [['--compare-html'], ['--changes-only', ...batch], '变化.html'],
+    [['--markdown'], [], '单份 摘要.md'],
+    [['--compare-markdown'], ['--changes-only', ...batch], '变化.md'],
+    [['--overview-markdown'], batch, '多份概览.md'],
   ];
   for (const [before, after, filename] of cases) {
     const expected = run({ input: current }, [...before, ...after]);
@@ -307,6 +312,10 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /--compare.*2 份.*B−A/);
   assert.match(help.stdout, /--csv \| --compare \| --html/);
   assert.match(help.stdout, /--html.*1 至 30 份.*离线.*始终省略时间/);
+  assert.match(help.stdout, /--markdown.*恰好 1 份.*Markdown.*始终省略时间/);
+  assert.match(help.stdout, /--compare-markdown.*恰好 2 份.*B−A.*始终省略时间/);
+  assert.match(help.stdout, /--overview-markdown.*2 至 30 份.*概览.*始终省略时间/);
+  assert.match(help.stdout, /--changes-only.*--compare-markdown/);
   assert.match(help.stdout, /--hide-time.*JSON.*sequence.*序号/);
   assert.match(help.stdout, /--output FILE.*拒绝覆盖/);
   assert.match(help.stdout, />.*校验前.*清空.*--output/);
@@ -319,7 +328,10 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
 
 test('批量命令在读取前指出放错位置的选项，错误信息省略文件路径', (t) => {
   const { directory, valid, other } = fixture(t);
-  for (const flag of ['--csv', '--compare', '--html', '--compare-html', '--metric', '--changes-only', '--hide-time', '--output']) {
+  for (const flag of [
+    '--csv', '--compare', '--html', '--compare-html', '--markdown', '--compare-markdown', '--overview-markdown',
+    '--metric', '--changes-only', '--hide-time', '--output',
+  ]) {
     const result = run({}, ['--collection', other, valid, flag, other]);
     checkFailure(result, /输出选项.*放在 --collection 之前.*同名/);
     assert.ok(result.stderr.includes(flag));
@@ -378,6 +390,53 @@ test('HTML 按顺序展开混合输入，错误或超限时不生成部分文件
   assert.equal(result.stderr, '');
   assert.equal(readFileSync(output, 'utf8'), exportReportHTML([summary, ...parseSummaryFile(sequence)]));
   checkFailure(run({}, args), /输出文件已存在/);
+});
+
+test('Markdown 支持完整报告、无时间序列和乱序合集，始终按输入顺序省略时间', () => {
+  const a = anonymizeReport(current);
+  const b = anonymizeReport(old.replace(exportedAt, '2025-01-01T00:00:00.000Z'));
+  b.counts.api = b.confidence.high = 4;
+  const pair = exportSummaryCollection([a, b]);
+  const sequence = exportSummaryFile([b], { hideTime: true });
+  const batch = [a, ...Array(MAX_SUMMARIES - 1).fill(b)];
+  for (const [input, args, expected] of [
+    [current, ['--markdown'], exportSummaryMarkdown(a)],
+    [sequence, ['--markdown'], exportSummaryMarkdown(b)],
+    [pair, ['--compare-markdown'], exportComparisonMarkdown(a, b)],
+    [pair, ['--changes-only', '--compare-markdown'], exportComparisonMarkdown(a, b, { changesOnly: true })],
+    [exportSummaryCollection(batch), ['--overview-markdown'], exportOverviewMarkdown(batch)],
+  ]) {
+    const { status, stdout, stderr } = run({ input }, args);
+    assert.equal(status, 0);
+    assert.equal(stderr, '');
+    assert.equal(stdout, expected);
+    assert.match(stdout, /[^\n]\n$/);
+    assert.doesNotMatch(stdout, /\r|\uFEFF|2025-|2026-|UTC|exportedAt|private-cli-marker/);
+    assert.equal(run({ input }, ['--hide-time', ...args]).stdout, stdout);
+  }
+});
+
+test('Markdown 在展开输入后检查份数，保留混合输入的顺序和重复项，失败不创建或覆盖文件', (t) => {
+  const { directory, valid, other } = fixture(t);
+  const output = join(directory, 'overview.md');
+  const args = ['--output', output, '--collection', valid, other];
+  const a = anonymizeReport(current);
+  const b = anonymizeReport(old);
+  b.counts.api = b.confidence.high = 4;
+  writeFileSync(other, marker);
+  checkFailure(run({}, ['--overview-markdown', ...args]), /第 2 份报告/);
+  writeFileSync(other, exportSummaryCollection(Array(MAX_SUMMARIES).fill(a)));
+  checkFailure(run({}, ['--overview-markdown', ...args]), /展开后摘要总数超过 30 份/);
+  writeFileSync(other, exportSummaryFile([b, b], { hideTime: true }));
+  checkFailure(run({}, ['--markdown', ...args]), /恰好 1 份.*共 3 份/);
+  checkFailure(run({}, ['--compare-markdown', ...args]), /恰好 2 份.*共 3 份/);
+  assert.deepEqual(readdirSync(directory).sort(), [basename(valid), basename(other)].sort());
+  const saved = run({}, ['--overview-markdown', ...args]);
+  assert.equal(saved.status, 0);
+  assert.equal(saved.stderr + saved.stdout, '');
+  checkFailure(run({ input: current }, ['--markdown', '--output', output]), /输出文件已存在/);
+  assert.equal(readFileSync(output, 'utf8'), exportOverviewMarkdown([a, b, b]));
+  assert.equal(readdirSync(directory).length, 3);
 });
 
 test('隐藏时间的 CSV 从 1 开始编号，保留混合输入的顺序和重复项', (t) => {
@@ -555,6 +614,13 @@ test('导出选项冲突、指标错误或摘要不足时不产生目标文件�
     [['--html', '--metric', marker], /未知指标.*--list-metrics/],
     [['--csv', '--metric', 'files.total'], /至少需要 2 份/],
     [['--compare-html'], /恰好 2 份/],
+    [['--compare-markdown'], /恰好 2 份.*共 1 份/],
+    [['--overview-markdown'], /至少需要 2 份/],
+    [['--markdown', '--changes-only'], /搭配 .*--compare-markdown/],
+    [['--overview-markdown', '--changes-only'], /搭配 .*--compare-markdown/],
+    [['--compare-markdown', '--metric', marker], /搭配 --csv 或 --html/],
+    [['--markdown', '--metric', 'files.total'], /搭配 --csv 或 --html/],
+    [['--overview-markdown', '--metric', 'files.total'], /搭配 --csv 或 --html/],
     [['--metric', 'files.total'], /搭配 --csv 或 --html/],
     [['--compare', '--metric', 'files.total'], /搭配 --csv 或 --html/],
     [['--csv', '--changes-only'], /搭配 --compare 或 --compare-html/],
@@ -566,10 +632,12 @@ test('导出选项冲突、指标错误或摘要不足时不产生目标文件�
   assert.deepEqual(readdirSync(directory), [basename(valid)]);
 });
 
-test('对比、趋势和 HTML 输出互斥，输出选项不可重复', () => {
+test('对比、趋势、HTML 和 Markdown 输出互斥，输出选项不可重复', () => {
   for (const args of [
     ['--csv', '--compare'], ['--html', '--csv'], ['--compare', '--html'],
     ['--html', '--html'], ['--compare', '--compare'], ['--hide-time', '--hide-time'],
+    ['--markdown', '--markdown'], ['--markdown', '--csv'], ['--compare-html', '--compare-markdown'],
+    ['--overview-markdown', '--compare-markdown'], ['--html', '--overview-markdown'],
   ]) {
     checkFailure(run({ input: current }, args), /用法/);
   }

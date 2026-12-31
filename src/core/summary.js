@@ -162,6 +162,12 @@ export function exportSummaryFile(summaries, { hideTime = false } = {}) {
   return exportGroup('sequence', items);
 }
 
+/** 分享模板只接收从无时间序列重新解析的数字、布尔值和固定枚举。 */
+export function validatedUndatedSummaries(summaries) {
+  const text = exportSummaryFile(summaries, { hideTime: true });
+  return text ? parseSummaryFile(text) : null;
+}
+
 /** 已校验的摘要按四组取值。截断是独立计数，不能重复计入文件总数。 */
 export function summaryMetrics(summary) {
   return {

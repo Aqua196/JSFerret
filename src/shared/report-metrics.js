@@ -5,7 +5,7 @@ import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from './format.js';
 export const LOSS_LABELS = { truncatedFiles: '截断文件', droppedFiles: '丢弃文件', droppedFindings: '丢弃发现' };
 const fileLabels = Object.fromEntries(SUMMARY_FILE_STATUSES.map((key) => [key, FILE_STATUS_TEXT[key]]));
 
-// 统计预览、对比、CSV 和静态报告统一使用此处的组别、顺序和标题。
+// 统计预览、对比与各类导出统一使用此处的组别、顺序和标题。
 export const REPORT_GROUPS = [
   ['counts', '发现类别', { total: '发现总数', ...CATEGORY_LABELS }],
   ['files', '文件状态', { total: '文件总数', ...fileLabels }],
@@ -26,6 +26,11 @@ export function trendMetricLabel(id) {
   if (!metric) throw new RangeError('未知趋势指标');
   if (metric.group === 'files' && metric.key !== 'total') return '文件 · ' + metric.label;
   return metric.heading;
+}
+
+export function signedChange(value) {
+  if (value === null) return '—';
+  return value > 0 ? '+' + value : String(value);
 }
 
 const completenessLabels = { complete: '完整', incomplete: '不完整', unknown: '完整性未知' };

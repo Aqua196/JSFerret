@@ -1,7 +1,7 @@
-import { compareSummaries, exportSummaryFile, parseSummaryFile, summaryCompleteness, summaryMetrics } from '../core/summary.js';
+import { compareSummaries, summaryCompleteness, summaryMetrics, validatedUndatedSummaries } from '../core/summary.js';
 import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT } from './format.js';
-import { REPORT_GROUPS, reportStatus, trendMetricLabel } from './report-metrics.js';
+import { REPORT_GROUPS, reportStatus, signedChange, trendMetricLabel } from './report-metrics.js';
 
 // 分享件仅使用本地内联样式和页内锚点，阅读、跳转和打印均无需脚本。
 const styles = `
@@ -221,12 +221,6 @@ function article({ summary, number, values }, count) {
   </article>`;
 }
 
-// 模板仅从重新校验的无时间序列读取数字和固定枚举，拒绝整批中的任一无效项。
-function validated(summaries) {
-  const text = exportSummaryFile(summaries, { hideTime: true });
-  return text ? parseSummaryFile(text) : null;
-}
-
 function documentHTML(title, body) {
   return `<!doctype html>
 <html lang="zh-CN">
@@ -252,7 +246,7 @@ function documentHTML(title, body) {
 }
 
 export function exportReportHTML(summaries) {
-  const items = validated(summaries);
+  const items = validatedUndatedSummaries(summaries);
   if (!items) return null;
   const entries = items.map((summary, index) => ({
     summary, number: index + 1, values: summaryMetrics(summary),
@@ -260,11 +254,6 @@ export function exportReportHTML(summaries) {
   const sections = entries.map((entry) => article(entry, entries.length));
   if (entries.length > 1) sections.unshift(overview(entries));
   return documentHTML('匿名统计报告', sections.join('\n  '));
-}
-
-function signed(delta) {
-  if (delta === null) return '—';
-  return delta > 0 ? '+' + delta : String(delta);
 }
 
 function cell(label, value, className = '') {
@@ -282,7 +271,7 @@ function warnings(mismatch, incomplete, missing) {
 
 /** 筛选时从文件中省略相同项，保留无法比较的未知项。 */
 export function exportComparisonHTML(a, b, { changesOnly = false } = {}) {
-  const items = validated([a, b]);
+  const items = validatedUndatedSummaries([a, b]);
   if (!items) return null;
   const [left, right] = items;
   const diff = compareSummaries(left, right);
@@ -292,7 +281,7 @@ export function exportComparisonHTML(a, b, { changesOnly = false } = {}) {
     for (const [key, { a, b, delta }] of Object.entries(diff[group])) {
       if (changesOnly && delta === 0) continue;
       const label = key === 'total' ? '合计' : labels[key];
-      const change = cell('差值', signed(delta), delta ? 'change' : '');
+      const change = cell('差值', signedChange(delta), delta ? 'change' : '');
       rows.push(`<tr><th scope="row">${label}</th>${cell('基准 A', a)}${cell('对比 B', b)}${change}</tr>`);
     }
     if (rows.length) tables.push(`<table class="pair" aria-label="${title}">
@@ -313,14 +302,14 @@ export function exportComparisonHTML(a, b, { changesOnly = false } = {}) {
 
 /** 从所选范围的第一份重新编号，图表和表格只输出当前一项指标。 */
 export function exportTrendMetricHTML(summaries, metric) {
-  const items = validated(summaries);
+  const items = validatedUndatedSummaries(summaries);
   if (!items || items.length < 2) return null;
   const label = trendMetricLabel(metric);
   const trend = summaryTrend(items, metric);
   const rows = trend.points.map(({ summary, value, delta }, index) => {
     const bar = value === null ? '' : `<meter min="0" max="${trend.peak || 1}" value="${value}" aria-hidden="true"></meter>`;
     const measurement = cell('数量', value === null ? '—' : value + bar, 'measurement');
-    const change = index ? signed(delta) : '首份';
+    const change = index ? signedChange(delta) : '首份';
     return `<tr><th scope="row">${index + 1}</th>
       ${measurement}${cell('较上一份', change, delta ? 'change' : '')}
       ${cell('最低置信度', CONFIDENCE_TEXT[summary.minConfidence])}${cell('状态', reportStatus(summary), 'status')}
@@ -328,7 +317,7 @@ export function exportTrendMetricHTML(summaries, metric) {
   });
   return documentHTML('单项指标趋势', `<section class="records" aria-labelledby="metric">
     <h2 id="metric">${label} · ${items.length} 份摘要</h2>
-    <p class="meta">最小值 ${trend.minimum ?? '—'} · 最大值 ${trend.peak ?? '—'} · 末份较首份 ${signed(trend.change)}</p>
+    <p class="meta">最小值 ${trend.minimum ?? '—'} · 最大值 ${trend.peak ?? '—'} · 末份较首份 ${signedChange(trend.change)}</p>
     ${warnings(trend.thresholdMismatch, trend.incompleteCount, trend.missingCount)}
     <table aria-label="${label}">
       <thead><tr><th scope="col">序号</th><th scope="col">数量</th><th scope="col">较上一份</th><th scope="col">最低置信度</th><th scope="col" class="status">报告状态</th></tr></thead>
