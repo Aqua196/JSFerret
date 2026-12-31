@@ -24,7 +24,7 @@ const importErrors = {
   invalid: '损坏或格式不符，请从 JSFerret 重新导出匿名摘要 JSON。',
   report: '是完整报告，请先用「报告脱敏」生成摘要。',
   limit: `包含超过 ${MAX_SUMMARIES} 份摘要，请选择较小的合集或序列。`,
-  collection: '包含多份摘要，请在下方 A 或 B 单独导入合集或序列。',
+  collection: '包含多份摘要，请单独导入这份合集或序列。',
 };
 
 function sortIfDated(items) {
@@ -133,8 +133,8 @@ function render(pairError = '') {
   const loading = pendingPair || entries.a?.loading || entries.b?.loading;
   const ready = Boolean(a && b) && !loading;
   if (ready && $('comparison').hidden) $('pair-guide').open = false;
-  $('pick-pair').textContent = a || b ? '更换两份摘要' : '同时导入两份摘要';
-  $('pair-hint').textContent = a || b ? '拖入两份替换 A、B' : '可拖入两个单份摘要 JSON';
+  $('pick-pair').textContent = a || b ? '同时更换' : '同时导入';
+  $('pair-hint').textContent = a || b ? '拖入文件替换 A、B' : '拖入两份摘要、一个合集或无时间序列';
   $('btn-swap').disabled = !ready;
   $('btn-csv').disabled = !ready;
   $('btn-html').disabled = !ready;
@@ -222,25 +222,29 @@ async function readPair(files, keyboard) {
     entries[side] = entry?.summary ? { summary: entry.summary, collection: entry.collection } : null;
   }
   const retained = entries.a || entries.b ? ' 已保留原摘要。' : '';
-  if (files.length !== 2) return render('请一次选择两个单独的摘要 JSON 文件。' + retained);
+  if (files.length > 2) return render('一次可选两个单份摘要文件。合集或无时间序列请单独导入。' + retained);
   const request = Promise.all(Array.from(files, readSummaryFile));
   pendingPair = request;
   render();
   const results = await request;
-  // 读取期间清空、重新选择任意一侧或再次双选，都应放弃这次整组替换。
+  // 读取期间清空、重新选择任意一侧或再次导入，都应放弃这次整组替换。
   if (pendingPair !== request) return;
   pendingPair = null;
-  const pair = [];
+  const singleFile = results.length === 1;
+  const items = [];
   for (const [index, result] of results.entries()) {
-    if (result.summaries?.length !== 1) {
+    if (!result.summaries || (!singleFile && result.summaries.length !== 1)) {
       const reason = importErrors[result.error || 'collection'];
       return render(`第 ${index + 1} 个文件${reason}${retained}`);
     }
-    pair.push(result.summaries[0]);
+    items.push(...result.summaries);
   }
-  sortIfDated(pair);
-  entries.a = { summary: pair[0] };
-  entries.b = { summary: pair[1] };
+  if (items.length < 2) return render('文件只有一份摘要，请在下方 A 或 B 单独导入。' + retained);
+  sortIfDated(items);
+  // 单文件的两侧共享候选列表，各自保存当前选择。
+  const collection = singleFile ? items : null;
+  entries.a = { summary: items[0], collection };
+  entries.b = { summary: items.at(-1), collection };
   changesOnly.checked = false;
   render();
   if (keyboard) focusComparison($('pick-pair'));

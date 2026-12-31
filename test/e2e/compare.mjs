@@ -62,6 +62,12 @@ export async function checkComparison({ context, popup, original, report, shots,
     protectedText(await page.content()) && !(await page.content()).includes('localhost'));
   await page.setInputFiles('#file-a', file(original));
   await page.waitForSelector('#meta-a time');
+  await page.setInputFiles('#file-pair', file(next));
+  await page.waitForSelector('#error-pair:not(:empty)');
+  check('同时导入：只选单份摘要时提示单侧导入并保留基准',
+    /只有一份摘要.*单独导入.*已保留原摘要/.test(await page.innerText('#error-pair')) &&
+    await page.getAttribute('#meta-a time', 'datetime') === JSON.parse(original).exportedAt &&
+    !await page.textContent('#meta-b') && await page.isHidden('#comparison'));
   check('摘要对比：单份摘要时隐藏并禁用保存合集',
     await page.isHidden('#btn-collection') && await page.isDisabled('#btn-collection'));
   await page.emulateMedia({ media: 'print' });
@@ -325,9 +331,47 @@ export async function checkComparison({ context, popup, original, report, shots,
     await page.isVisible('#changes-only:focus') &&
     Number(await value()) === delta && !await page.inputValue('#file-pair') && protectedText(await page.content()) &&
     !await page.locator('.source option').count() && !requests.length);
-  await page.setInputFiles('#file-pair', [file(JSON.stringify({ ...last, exportedAt: first.exportedAt })), pair[1]]);
+  const sameTime = [file(JSON.stringify({ ...last, exportedAt: first.exportedAt })), pair[1]];
+  await page.setInputFiles('#file-pair', sameTime);
   await page.waitForSelector('#comparison');
   check('同时导入：时间相同按文件顺序对比', Number(await value()) === -delta);
+  const [group] = await Promise.all([page.waitForEvent('filechooser'), page.press('#pick-pair', 'Enter')]);
+  await group.setFiles(file(collection));
+  await page.waitForSelector('#collection-b');
+  check('同时导入：键盘选择一个合集即可替换两侧，默认按时间对比首尾',
+    await page.isVisible('#changes-only:focus') && await sources.locator('option').count() === 6 &&
+    await selected('a') === first.exportedAt && await selected('b') === last.exportedAt &&
+    Number(await value()) === delta && !await page.inputValue('#file-pair'));
+  await page.selectOption('#collection-a', '1');
+  await page.selectOption('#collection-b', '0');
+  await filter.check();
+  await page.setInputFiles('#file-pair', single);
+  await page.waitForSelector('#error-pair:not(:empty)');
+  check('同时导入：单项无时间序列无法覆盖已独立改选的两侧、筛选或隐私设置',
+    await page.inputValue('#collection-a') === '1' && await page.inputValue('#collection-b') === '0' &&
+    await filter.isChecked() && !await hideTime.isChecked() && Number(await value()) === -delta &&
+    await savedPairMatches(middle, first));
+  await page.focus('#pick-b');
+  await page.locator('#pair-hint').evaluate((hint, text) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([text], 'private-query-marker.json', { type: 'application/json' }));
+    hint.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+  }, exportSummaryFile([last, middle, first], { hideTime: true }));
+  await page.waitForSelector('#undated-hint');
+  check('同时导入：拖入无时间序列保留文件顺序和原焦点，两侧只显示编号',
+    await timeLocked() && await page.inputValue('#collection-a') === '0' && await page.inputValue('#collection-b') === '2' &&
+    await page.isVisible('#pick-b:focus') && !await filter.isChecked() && Number(await value()) === -delta &&
+    protectedText(await page.content()));
+  await delayFiles(page, [file(collection)]);
+  check('同时导入：等待新合集时锁定两侧选择和下载',
+    await page.isDisabled('#collection-a') && await page.isDisabled('#collection-b') && await page.isDisabled('#btn-collection'));
+  await page.setInputFiles('#file-pair', sameTime);
+  await page.waitForSelector('#comparison');
+  await page.evaluate(() => window.finishReads());
+  check('同时导入：新双选完成后先前合集的迟到结果无法覆盖两侧',
+    !await sources.locator('option').count() && await hideTime.isEnabled() && await hideTime.isChecked() &&
+    Number(await value()) === -delta);
+  await hideTime.uncheck();
   await delayFiles(page, pair);
   await page.setInputFiles('#file-b', file(JSON.stringify(middle)));
   await page.waitForSelector('#comparison');

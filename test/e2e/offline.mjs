@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { chromium, firefox, webkit } from 'playwright';
 import { buildReports } from '../../tools/build-reports.mjs';
@@ -38,8 +39,23 @@ async function drop(page, selector, ...texts) {
   assert.equal(accepted, true);
 }
 
+// Chromium 会忽略同一页面一秒内的第 11 次下载。只在密集导出时等待，
+// 从实际的下载事件计时，仍由浏览器的真实点击或键盘操作写出每份文件。
+const recentDownloads = new WeakMap();
+async function downloadFile(page, trigger) {
+  const times = recentDownloads.get(page) ?? [];
+  if (times.length === 10) {
+    const remaining = times.shift() + 1050 - performance.now();
+    if (remaining > 0) await delay(remaining);
+  }
+  const [download] = await Promise.all([page.waitForEvent('download'), trigger()]);
+  times.push(performance.now());
+  recentDownloads.set(page, times);
+  return download;
+}
+
 async function downloadCsv(page, name, button = '#btn-csv') {
-  const [download] = await Promise.all([page.waitForEvent('download'), page.click(button)]);
+  const download = await downloadFile(page, () => page.click(button));
   assert.equal(download.suggestedFilename(), 'jsferret-' + name + '.csv');
   const text = await readFile(await download.path(), 'utf8');
   assert.equal(text.includes(marker), false);
@@ -48,7 +64,7 @@ async function downloadCsv(page, name, button = '#btn-csv') {
 }
 
 async function getCollection(page) {
-  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-collection')]);
+  const download = await downloadFile(page, () => page.click('#btn-collection'));
   assert.equal(download.suggestedFilename(), 'jsferret-collection.json');
   const text = await readFile(await download.path(), 'utf8');
   assert.ok(!text.includes(marker));
@@ -56,7 +72,7 @@ async function getCollection(page) {
 }
 
 async function getSequence(page, button = '#btn-collection') {
-  const [download] = await Promise.all([page.waitForEvent('download'), page.press(button, 'Enter')]);
+  const download = await downloadFile(page, () => page.press(button, 'Enter'));
   assert.equal(download.suggestedFilename(), 'jsferret-sequence.json');
   const text = await readFile(await download.path(), 'utf8');
   assert.doesNotMatch(text, /exportedAt|UTC|2026[-/]|private-report-marker/);
@@ -172,7 +188,7 @@ async function choose(page, selector) {
 }
 
 async function downloadHtml(page, name) {
-  const [download] = await Promise.all([page.waitForEvent('download'), page.press('#btn-html', 'Enter')]);
+  const download = await downloadFile(page, () => page.press('#btn-html', 'Enter'));
   assert.equal(download.suggestedFilename(), 'jsferret-' + name + '.html');
   const source = await readFile(await download.path(), 'utf8');
   assert.doesNotMatch(source, /<script|<time\b|exportedAt|2026[-/]|UTC|private-report-marker|https?:|file:/i);
@@ -404,10 +420,17 @@ async function checkExample(page, collection) {
   await page.uncheck('#hide-time');
   await page.click('#btn-range');
   await page.selectOption('#range-start', '2');
+  await page.selectOption('#filter-completeness', 'incomplete');
+  assert.deepEqual(await page.locator('#points .value').allTextContents(), ['27']);
+  assert.ok(await page.isHidden('#btn-compare'));
+  assert.ok(await page.isDisabled('#btn-print'));
+  await page.selectOption('#filter-completeness', 'complete');
+  assert.deepEqual(await page.locator('#points .value').allTextContents(), ['38', '31', '22', '18']);
+  assert.doesNotMatch(await page.innerText('#range-note'), /下载/);
   await page.press('#btn-compare', 'Enter');
   await checkNavigation(page, 'compare');
   await checkExampleIsolation(page, '.source:first-child', collection);
-  assert.equal(await page.locator('#collection-a option').count(), 5);
+  assert.equal(await page.locator('#collection-a option').count(), 4);
   assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-20');
   await page.focus('#btn-swap');
   await page.keyboard.down('Enter');
@@ -524,7 +547,7 @@ test('单文件离线工具', async (t) => {
       await page.selectOption('#summary', '1');
       assert.equal(await page.getAttribute('#meta time', 'datetime'), now.toISOString());
       await checkPage(page);
-      const [download] = await Promise.all([page.waitForEvent('download'), page.click('#btn-download')]);
+      const download = await downloadFile(page, () => page.click('#btn-download'));
       const saved = await readFile(await download.path(), 'utf8');
       assert.equal(parseSummary(saved)?.counts.api, 1);
       assert.equal((download.suggestedFilename() + saved).includes(marker), false);
@@ -625,6 +648,14 @@ test('单文件离线工具', async (t) => {
       await page.waitForFunction(() => document.getElementById('error-pair').textContent.includes('合集'));
       assert.match(await page.innerText('#error-pair'), /第 1 .*合集/);
       assert.equal(await getCollection(page), reversed);
+      await drop(page, '#pair', collection);
+      await page.waitForSelector('#collection-b');
+      assert.equal(await page.locator('.source option').count(), 4);
+      assert.equal(await getCollection(page), collection);
+      await page.selectOption('#collection-a', '1');
+      await page.selectOption('#collection-b', '0');
+      assert.deepEqual(parseSummaryFile(await getCollection(page)), parseSummaryFile(collection).reverse());
+      assert.equal(await page.textContent('[data-metric="counts.total"] .delta'), '-1');
       await checkPage(page);
 
       await page.click('[data-view=trends]');
