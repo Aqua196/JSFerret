@@ -63,12 +63,11 @@ th:first-child, .status { text-align: left; }
 .records table { margin-top: 12px; }
 .records a { display: inline-block; padding-block: 4px; }
 .records .status { padding-left: 22px; width: 28%; }
-.records td:not(.status), .grid td { white-space: nowrap; }
 .records td span { display: none; }
 .records th:first-child { width: 4em; }
 .records .change { color: var(--accent); font-weight: 650; }
 .records .pair { table-layout: fixed; }
-.records .pair th:first-child { width: 24%; }
+.records .pair th:first-child { width: 22%; }
 .records .pair thead th { border-bottom: 2px solid var(--ink); }
 .records .pair + .pair { margin-top: 22px; }
 .records meter {
@@ -91,12 +90,16 @@ meter::-moz-meter-bar { background: var(--accent); }
 .grid thead th { border-bottom: 2px solid var(--ink); }
 .grid th:first-child { padding-left: 0; }
 .total > * { color: var(--accent); font-weight: 700; }
-@media screen and (max-width: 800px) {
+@media screen {
+  .records, article { container-type: inline-size; }
+}
+/* 同时考虑可用宽度和字号，文字放大后也优先让整组数字独占一行。 */
+@container (max-width: 706px) or (max-width: 47em) {
   .records thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .records table, .records tbody { display: block; }
   .records tr {
     display: grid;
-    grid-template-columns: 30px minmax(0, 1fr);
+    grid-template-columns: max(30px, 2.25ch) minmax(0, 1fr);
     gap: 4px 8px;
     border-top: 1px solid var(--line);
     padding-block: 12px;
@@ -110,11 +113,37 @@ meter::-moz-meter-bar { background: var(--accent); }
   .records .pair thead th:not(:first-child) { position: absolute; clip-path: inset(50%); }
   .records .pair th:first-child { width: 100%; }
   .records .pair tbody th { grid-row: auto; font-weight: 700; }
-  .records td.measurement { display: grid; grid-template-columns: auto 1fr; }
-  .records meter { grid-column: 1 / -1; }
+  .records .measurement { min-width: 0; }
+  .records meter { flex-basis: 100%; }
   .records a { display: block; padding: 4px 0; text-align: center; background: var(--page); border-radius: 5px; }
-  .records td { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; text-align: right; }
-  .records td span { display: inline; color: var(--muted); white-space: nowrap; font-weight: 400; }
+  .records td {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: baseline;
+    gap: 4px;
+    text-align: right;
+  }
+  .records td span { display: inline; margin-right: auto; color: var(--muted); font-weight: 400; }
+}
+@container (max-width: 39em) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 16em) {
+  .records tr { grid-template-columns: minmax(0, 1fr); }
+  .records tbody th { grid-row: auto; }
+  .records a { width: 2.25ch; }
+  .grid table, .grid thead, .grid tbody { display: block; }
+  .grid tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    padding-block: 7px;
+    border-bottom: 1px solid var(--line);
+  }
+  .grid thead tr { border-bottom: 2px solid var(--ink); }
+  .grid th, .grid td, .grid thead th { border: 0; padding-block: 0; }
+  .grid td, .grid th:last-child { margin-left: auto; }
 }
 @media screen and (max-width: 680px) {
   body { padding: 18px 10px; font-size: 14px; }
@@ -123,9 +152,6 @@ meter::-moz-meter-bar { background: var(--accent); }
   section, article { padding: 14px; margin-top: 14px; }
   .grid { grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 12px; }
   .grid th, .grid td { padding-inline: 2px; }
-}
-@media screen and (max-width: 319px) {
-  .records td.change { flex-wrap: wrap; }
 }
 @page {
   margin: 14mm;
@@ -141,6 +167,7 @@ meter::-moz-meter-bar { background: var(--accent); }
   .screen { display: none; }
   .records a { color: inherit; text-decoration: none; padding: 0; }
   .records th, .records td { padding-block: .6mm; }
+  .records td:not(.status), .grid td { white-space: nowrap; }
   .records .pair + .pair { margin-top: 2mm; }
   .records meter { display: none; }
   .grid table, tr, .pair { break-inside: avoid; }
