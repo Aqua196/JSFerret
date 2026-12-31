@@ -116,9 +116,11 @@ async function readSelection(items, signal, hideTime) {
     const reply = await chrome.runtime.sendMessage({ type: MSG.SESSION_SUMMARY, tabId, documentId, reportId });
     if (signal.aborted) return null;
     // 后台标签页的到期定时器可能被浏览器推迟。交付前也要核对时间和存储状态。
-    const now = Date.now();
-    if (selectable.some((item) => selected.has(item.tabId) && (item.cleanupFailed || item.storageError ||
-        (item.expiresAt && item.expiresAt <= now)))) return null;
+    if (removeExpired()) {
+      refresh();
+      if (signal.aborted) return null;
+    }
+    if (selectable.some((item) => selected.has(item.tabId) && (item.cleanupFailed || item.storageError))) return null;
     const summary = reply?.ok && parseSummary(reply.summary);
     if (!summary) return null;
     summaries.push(summary);
@@ -224,7 +226,7 @@ function row(session, query) {
     onclick(event) {
       // 首次清空后下一行会移到原位置，忽略双击或连击的后续点击。
       if (event.detail > 1) return;
-      clearResults([clearMessage(session)]);
+      clearResults([clearMessage(session)], { keepSelection: true });
     },
   }, '清空');
   return h('tr', { dataset: { tabId } },
@@ -306,7 +308,10 @@ function renderRows() {
   const filtering = $('filters').contains(active);
   const now = Date.now();
   clearTimeout(expiryTimer);
+  const previousCount = sessions.length;
   sessions = sessions.filter((item) => !item.expiresAt || item.expiresAt > now);
+  // 后台清理可能尚未完成，旧用量仍包含这些到期记录。
+  if (sessions.length !== previousCount) clearUsage();
   const next = sessions.reduce((at, item) => Math.min(at, item.expiresAt || Infinity), Infinity);
   if (Number.isFinite(next)) {
     expiryTimer = setTimeout(checkExpiry, Math.min(next - now, 2147483647));
@@ -347,12 +352,21 @@ function renderRows() {
   }
 }
 
-// 浏览器可能延后后台闹钟。先移除到期记录，再向后台核对存储占用。
-function checkExpiry() {
-  if (sessions.some((item) => item.expiresAt && item.expiresAt <= Date.now())) {
-    clearUsage();
-    renderRows();
+// 到期计时器和取样回包共享同一逻辑。刷新列表会取消包含到期报告的整次取样。
+function removeExpired() {
+  const now = Date.now();
+  if (!sessions.some((item) => item.expiresAt && item.expiresAt <= now)) return false;
+  const sampling = exporting;
+  renderRows();
+  if (sampling && !exporting) {
+    summaryStatus.textContent = '所选报告中有已到期的项目，已取消本次取样。';
+    if (document.activeElement === document.body) (selectable.length ? selectVisible : refreshButton).focus();
   }
+  return true;
+}
+
+function checkExpiry() {
+  removeExpired();
   refresh();
 }
 
@@ -399,7 +413,7 @@ async function refresh({ manual = false } = {}) {
   }
 }
 
-async function clearResults(messages) {
+async function clearResults(messages, { keepSelection = false } = {}) {
   if (clearing || !messages.length) return;
   const trigger = document.activeElement;
   const follow = visibleFocus(trigger);
@@ -408,7 +422,8 @@ async function clearResults(messages) {
   summaryStatus.textContent = '';
   revision++;
   showConfirmation(null);
-  selected.clear();
+  // 行内清空后由 reconcileSelection 按报告标识移除失效项，保留其余勾选的原顺序。
+  if (!keepSelection) selected.clear();
   updateSelection();
   clearAllButton.disabled = true;
   list.inert = true;

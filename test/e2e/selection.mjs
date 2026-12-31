@@ -316,6 +316,7 @@ async function checkSummaryDownload({ sessions, visible, hidden, master, selecte
       const reply = await send(message);
       if (message.type === types.SESSIONS) {
         for (const item of reply.sessions) item.expiresAt = deadline;
+        if (window.restoreSessionClock) window.recheckedUsage = true;
       }
       if (message.type === types.SESSION_SUMMARY) {
         const now = Date.now;
@@ -330,13 +331,18 @@ async function checkSummaryDownload({ sessions, visible, hidden, master, selecte
   }, MSG);
   await sessions.click('#btn-refresh');
   await sessions.locator('.expires').first().waitFor();
-  await action.click();
-  await sessions.waitForFunction(() => !!window.restoreSessionClock);
-  await status.filter({ hasText: '已变化' }).waitFor();
+  await action.press('Enter');
+  await status.filter({ hasText: '已到期' }).waitFor();
+  await sessions.waitForFunction(() => window.recheckedUsage);
+  check('会话导出：回包时报告到期，停止下载并移除过期记录、旧用量和勾选',
+    !extra && await action.isDisabled() && !await selected.count() && await sessions.isVisible('#empty') &&
+    !await sessions.locator('#session-list tr').count() && !await sessions.textContent('#usage') &&
+    await sessions.isHidden('#meter') && await sessions.isVisible('#btn-refresh:focus'));
   await sessions.evaluate(() => window.restoreSessionClock());
-  check('会话导出：收到回复时恰好过期的记录无法下载', !extra && await action.isEnabled());
   sessions.off('download', record);
 
+  await sessions.click('#btn-refresh');
+  await box(first).waitFor();
   await omitTime.check();
   await masking.check();
   await sessions.click('#btn-refresh');
@@ -502,9 +508,51 @@ async function checkStatusFilters({ context, extension, check }) {
     await removeReport(5);
     await page.waitForSelector('#empty');
     check('会话刷新：清空全部按钮停用后焦点回到刷新', await visibleFocus('btn-refresh'));
+    await checkRowClear(page, lastReport, check);
   } finally {
     await page.close();
   }
+}
+
+async function checkRowClear(page, report, check) {
+  // 复用独立会话页的模拟列表，避免清理真实标签页。先手动按 3、1、2 的顺序选择。
+  await page.evaluate(({ report, type }) => {
+    window.reports = [1, 2, 3, 4].map((tabId) => ({
+      ...report, tabId, documentId: 'doc-' + tabId, reportId: 'report-' + tabId,
+    }));
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async (message) => {
+      if (message.type !== type) return send(message);
+      chrome.runtime.sendMessage = send;
+      await new Promise((resolve) => { window.resumeSample = resolve; });
+      return { ok: false };
+    };
+  }, { report, type: MSG.SESSION_SUMMARY });
+  await page.press('#btn-refresh', 'Enter');
+  const row = (tabId) => page.locator(`[data-tab-id="${tabId}"]`);
+  for (const tabId of [3, 1, 2]) await row(tabId).locator('input').press('Space');
+  await page.press('#btn-summary', 'Enter');
+  await page.waitForFunction(() => !!window.resumeSample);
+  await row(4).locator('.clear-session').press('Enter');
+  await row(4).waitFor({ state: 'detached' });
+  await page.evaluate(() => window.resumeSample());
+  const order = () => page.locator('.order:visible').evaluateAll((badges) =>
+    badges.sort((a, b) => Number(a.textContent) - Number(b.textContent)).map((el) => el.closest('tr').dataset.tabId).join());
+  check('单页清理：清空未选项保留原勾选顺序，迟到的取样回复不能重写反馈',
+    await order() === '3,1,2' && await page.isChecked('#select-visible') && await page.isEnabled('#btn-summary') &&
+    !await page.textContent('#summary-status') && (await page.innerText('#feedback')).includes('已清空 1 个'));
+  await row(1).locator('.clear-session').press('Enter');
+  await row(1).waitFor({ state: 'detached' });
+  check('单页清理：清空选中项仅移除对应报告，其余编号依次前移',
+    await order() === '3,2' && await row(3).locator('.order').textContent() === '1' &&
+    await row(2).locator('.order').textContent() === '2' && await page.isEnabled('#btn-trends-selected'));
+  await page.evaluate(() => {
+    window.reports.find((item) => item.tabId === 2).reportId = 'new-report';
+  });
+  await row(3).locator('.clear-session').press('Enter');
+  await row(3).waitFor({ state: 'detached' });
+  check('单页清理：其他标签页已替换的报告不会继承原来的勾选',
+    !await row(2).locator('input').isChecked() && !await order() && await page.isDisabled('#btn-summary'));
 }
 
 export async function checkSelection({ context, extension, check, waitUntil }) {
