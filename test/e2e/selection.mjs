@@ -361,7 +361,102 @@ async function checkSummaryDownload({ sessions, visible, hidden, master, selecte
   await search.fill(visible);
 }
 
+async function checkStatusFilters({ context, extension, check }) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ width: 320, height: 340 });
+    // 在独立的会话页提供固定概览，只记录该页的清理请求。
+    await page.addInitScript((types) => {
+      const now = Date.now();
+      const flags = [
+        { pending: true, incomplete: true, expiresAt: now + 120000 },
+        { frozen: true, slim: true, incomplete: true },
+        { storageError: true, incomplete: true, expiresAt: now + 60000 },
+        { cleanupFailed: true, incomplete: true },
+        { frozen: true },
+      ];
+      window.reports = flags.map((state, index) => ({
+        tabId: index + 1, documentId: 'doc-' + index, reportId: 'report-' + index, updatedAt: now - index,
+        bytes: (index + 1) * 1024, origin: index < 3 ? 'https://one.invalid' : 'https://two.invalid', ...state,
+      }));
+      window.cleared = [];
+      chrome.runtime.sendMessage = async ({ type, tabId }) => {
+        if (type === types.SESSIONS) return { ok: true, sessions: structuredClone(window.reports), totalBytes: 15360 };
+        if (type !== types.CLEAR) throw new Error('意外请求');
+        window.cleared.push(tabId);
+        window.reports = window.reports.filter((item) => item.tabId !== tabId);
+        return { ok: true };
+      };
+    }, MSG);
+    await page.goto(extension + '/src/sessions/sessions.html');
+    await page.locator('#session-list tr').first().waitFor();
+    const ids = () => page.locator('#session-list tr').evaluateAll((rows) => rows.map((row) => row.dataset.tabId).join());
+    const toggle = (key) => page.press(`#status-filters input[value="${key}"]`, 'Space');
+    const clear = page.locator('#btn-clear-selected');
+    const selected = page.locator('#selected-count');
+    await page.focus('#omit-time');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Space');
+    check('状态筛选：窄屏勾选后展开批量操作，键盘焦点仍在视口内', await page.evaluate(() => {
+      const input = document.activeElement;
+      const rect = input.getBoundingClientRect();
+      return input.matches('.select-session:checked') && rect.top >= 0 && rect.bottom <= innerHeight;
+    }));
+    await page.press('[data-tab-id="3"] input', 'Space');
+    await page.selectOption('#sort-order', 'expires');
+    check('状态筛选：先列出最早到期的会话，无期限排在后面，所选占用和编号保留',
+      await ids() === '3,1,2,4,5' && (await selected.innerText()).includes('4.0 KB') &&
+      await page.textContent('[data-tab-id="1"] .order') === '1' && await page.textContent('[data-tab-id="3"] .order') === '2');
+    await clear.press('Enter');
+    await toggle('pending');
+    check('状态筛选：切换状态撤销清空确认和原勾选', await ids() === '1' &&
+      await page.isHidden('#confirm') && await clear.isDisabled() && !await selected.textContent());
+    await toggle('slim');
+    await page.fill('#site-search', 'two');
+    check('状态筛选：来源和状态须同时匹配，空结果可继续筛选',
+      await page.isVisible('#empty') && await page.isHidden('#selection') &&
+      (await page.innerText('#session-count')).includes('0 / 5'));
+    await toggle('frozen');
+    check('状态筛选：多项状态匹配其一即可', await ids() === '5');
+    await page.press('#btn-reset-filters', 'Enter');
+    check('状态筛选：一键清除来源和状态，保留到期排序，焦点回到搜索',
+      await ids() === '3,1,2,4,5' && await page.evaluate(() => document.activeElement.id === 'site-search'));
+    await toggle('incomplete');
+    check('状态筛选：不完整覆盖仍在处理或已精简的会话', await ids() === '3,1,2,4');
+    await toggle('incomplete');
+    await toggle('storageError');
+    await toggle('cleanupFailed');
+    await page.check('#hide-origins');
+    await page.press('#select-visible', 'Space');
+    check('状态筛选：隐藏来源后可选中两类故障，允许清理，禁止取样，窄屏无溢出',
+      await ids() === '3,4' && !(await page.content()).includes('.invalid') && (await selected.innerText()).includes('7.0 KB') &&
+      await clear.isEnabled() && await page.isDisabled('#btn-summary') &&
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await clear.press('Enter');
+    await page.evaluate(() => {
+      window.reports[2].storageError = false;
+      window.reports[3].bytes = 8192;
+    });
+    await page.click('#btn-refresh');
+    await page.locator('#confirm').waitFor({ state: 'hidden' });
+    check('状态筛选：刷新后排除已恢复的会话，撤销确认并重新计算剩余占用',
+      await ids() === '4' && (await selected.innerText()).includes('已选 1 项，占用 8.0 KB') &&
+      (await page.innerText('#feedback')).includes('重新确认'));
+    await clear.press('Enter');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#empty');
+    await page.press('#btn-reset-filters', 'Enter');
+    check('状态筛选：重新确认后只清理仍符合条件的会话，隐藏来源时重置焦点可见',
+      await ids() === '3,1,2,5' && await page.evaluate(() => window.cleared.join() === '4' &&
+        document.activeElement === document.querySelector('#status-filters input')));
+  } finally {
+    await page.close();
+  }
+}
+
 export async function checkSelection({ context, extension, check, waitUntil }) {
+  await checkStatusFilters({ context, extension, check });
   const sessions = await context.newPage();
   const popup = await context.newPage();
   const targets = [];

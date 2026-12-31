@@ -20,6 +20,8 @@ const hideOrigins = $('hide-origins');
 const omitTime = $('omit-time');
 const selectVisible = $('select-visible');
 const search = $('site-search');
+const statusFilters = [...$('status-filters').querySelectorAll('input')];
+const resetFilters = $('btn-reset-filters');
 const sortOrder = $('sort-order');
 const REPORTS_CHANGED = '报告列表已变化，请核对最新列表后重新确认。';
 const dates = new Intl.DateTimeFormat('zh-CN', {
@@ -38,13 +40,13 @@ let clearing = false;
 let exporting = null;
 
 function status(session) {
-  if (session.cleanupFailed) return h('span', { class: 'chip high' }, '清理失败');
-  if (session.storageError) return h('span', { class: 'chip high' }, '存储不足');
   const flags = [];
+  if (session.cleanupFailed) flags.push(h('span', { class: 'chip high' }, '清理失败'));
+  if (session.storageError) flags.push(h('span', { class: 'chip high' }, '存储不足'));
   if (session.frozen) flags.push(h('span', { class: 'chip accent' }, '只读'));
   if (session.slim) flags.push(h('span', { class: 'chip medium' }, '已精简'));
   if (session.pending) flags.push(h('span', { class: 'chip accent' }, '处理中'));
-  else if (session.incomplete && !session.slim) flags.push(h('span', { class: 'chip medium' }, '不完整'));
+  if (session.incomplete) flags.push(h('span', { class: 'chip medium' }, '不完整'));
   return flags.length ? flags : h('span', { class: 'chip ok' }, '已保存');
 }
 
@@ -83,12 +85,14 @@ function showOrder() {
 
 function updateSelection() {
   const count = selected.size;
+  const items = selectable.filter((item) => selected.has(item.tabId));
+  const usage = formatBytes(items.reduce((sum, item) => sum + item.bytes, 0));
   selectVisible.checked = count > 0 && count === selectable.length;
   selectVisible.indeterminate = count > 0 && count < selectable.length;
   $('selection').hidden = !selectable.length;
-  $('selected-count').textContent = count ? `已选 ${count} 项` : '';
+  $('selected-count').textContent = count ? `已选 ${count} 项，占用 ${usage || '未知'}` : '';
   clearSelectedButton.disabled = clearing || !count;
-  const unavailable = selectable.some((item) => selected.has(item.tabId) && (item.storageError || item.cleanupFailed));
+  const unavailable = items.some((item) => item.storageError || item.cleanupFailed);
   const tooMany = count > MAX_SUMMARIES;
   $('summary-help').hidden = !count;
   const help = count > 1
@@ -96,7 +100,7 @@ function updateSelection() {
     : '预览可打印或下载 CSV。选择两份以上可查看趋势。';
   const timing = omitTime.checked ? '导出和转交均省略时间。' : '导出和转交均含本次取样时间。';
   $('summary-help').textContent = tooMany ? '一次最多取样 30 份摘要。'
-    : unavailable ? '请先取消勾选存储或清理失败的会话。'
+    : unavailable ? '可清空所选会话。取样前请取消勾选存储不足或清理失败的会话。'
     : help + '按已保存的最低置信度统计。' + timing;
   summaryButton.disabled = !!exporting || clearing || !count || tooMany || unavailable;
   previewButton.disabled = summaryButton.disabled;
@@ -199,12 +203,14 @@ function row(session, query) {
     type: 'checkbox', class: 'select-session', disabled, checked: selected.has(tabId),
     'aria-label': `选择 ${accessibleName} 的结果`,
     onchange(event) {
+      const follow = visibleFocus(event.target);
       showConfirmation(null);
       selectionChanged();
       if (event.target.checked) selected.set(tabId, clearMessage(session));
       else selected.delete(tabId);
       updateSelection();
       showOrder();
+      if (follow) event.target.scrollIntoView({ block: 'nearest' });
     },
   });
   const button = h('button', {
@@ -270,6 +276,21 @@ function visibleFocus(control) {
   return bottom > 0 && top < innerHeight;
 }
 
+function compareSessions(a, b) {
+  if (sortOrder.value === 'expires') {
+    const first = a.expiresAt || Infinity;
+    const second = b.expiresAt || Infinity;
+    if (first !== second) return first - second;
+  }
+  const field = sortOrder.value === 'bytes' ? 'bytes' : 'updatedAt';
+  return b[field] - a[field] || a.tabId - b.tabId;
+}
+
+function clearFilters() {
+  search.value = '';
+  for (const input of statusFilters) input.checked = false;
+}
+
 function renderRows() {
   const active = document.activeElement;
   const focused = active.closest('[data-tab-id]')?.dataset.tabId;
@@ -283,19 +304,23 @@ function renderRows() {
     expiryTimer = setTimeout(checkExpiry, Math.min(next - now, 2147483647));
   }
 
-  if (!sessions.length || hideOrigins.checked) search.value = '';
+  if (!sessions.length) clearFilters();
+  else if (hideOrigins.checked) search.value = '';
   search.hidden = hideOrigins.checked;
   const query = search.value.trim().toLowerCase();
-  const field = sortOrder.value === 'bytes' ? 'bytes' : 'updatedAt';
-  const visible = sessions.filter((item) => item.origin.toLowerCase().includes(query));
-  visible.sort((a, b) => b[field] - a[field] || a.tabId - b.tabId);
+  const states = statusFilters.filter((input) => input.checked).map((input) => input.value);
+  const filtered = !!query || states.length > 0;
+  const visible = sessions.filter((item) => item.origin.toLowerCase().includes(query) &&
+    (!states.length || states.some((key) => item[key])));
+  visible.sort(compareSessions);
   clearAllButton.disabled = clearing || !sessions.length;
   reconcileSelection(visible);
-  const count = query ? `${visible.length} / ${sessions.length}` : sessions.length;
+  const count = filtered ? `${visible.length} / ${sessions.length}` : sessions.length;
   $('session-count').textContent = `标签页结果（${count}）`;
-  $('filters').hidden = !sessions.length || (sessions.length < 2 && !query && !filtering);
+  $('filters').hidden = !sessions.length;
+  resetFilters.disabled = !search.value && !states.length;
   $('empty').hidden = !!visible.length;
-  $('empty').textContent = query ? '没有匹配的站点' : '本次会话暂无分析结果';
+  $('empty').textContent = filtered ? '没有符合筛选条件的会话。请调整或清除筛选。' : '本次会话暂无分析结果';
   $('results').hidden = !visible.length;
   list.replaceChildren(...visible.map((item) => row(item, query)));
   showOrder();
@@ -469,6 +494,12 @@ selectVisible.addEventListener('change', () => {
   renderRows();
 });
 search.addEventListener('input', resetSelection);
+$('status-filters').addEventListener('change', resetSelection);
+resetFilters.addEventListener('click', () => {
+  clearFilters();
+  resetSelection();
+  (search.hidden ? statusFilters[0] : search).focus();
+});
 sortOrder.addEventListener('change', renderRows);
 $('btn-cancel').addEventListener('click', cancel);
 $('btn-confirm').addEventListener('click', () => {

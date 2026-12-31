@@ -31,17 +31,29 @@
       <div class="heading">
         <h2 id="session-count" aria-live="polite">标签页结果</h2>
         <label class="privacy" title="此标签页的会话列表和对比选择器都会隐藏站点"><input id="hide-origins" type="checkbox" autocomplete="off" aria-controls="session-list" aria-describedby="privacy-hint">隐藏来源</label>
-        <div id="filters" hidden>
-          <input id="site-search" type="search" aria-label="查找来源站点" placeholder="查找来源站点" autocomplete="off" spellcheck="false" aria-controls="session-list">
-          <select id="sort-order" aria-label="排序方式" aria-controls="session-list">
-            <option value="updated">最近更新优先</option>
-            <option value="bytes">占用最大优先</option>
-          </select>
-        </div>
         <button id="btn-refresh" type="button">刷新</button>
         <button id="btn-clear-all" class="danger" type="button" aria-controls="confirm" aria-expanded="false" disabled>清空全部</button>
       </div>
+      <p id="feedback" role="status" aria-atomic="true"></p>
       <p id="privacy-hint" class="hint" role="status" hidden></p>
+      <div id="filters" hidden>
+        <input id="site-search" type="search" aria-label="查找来源站点" placeholder="查找来源站点" autocomplete="off" spellcheck="false" aria-controls="session-list">
+        <select id="sort-order" aria-label="排序方式" aria-controls="session-list">
+          <option value="updated">最近更新优先</option>
+          <option value="bytes">占用最大优先</option>
+          <option value="expires">最早到期优先</option>
+        </select>
+        <button id="btn-reset-filters" type="button" aria-controls="site-search status-filters" disabled>清除筛选</button>
+        <div id="status-filters" role="group" aria-labelledby="status-label" aria-controls="session-list">
+          <span id="status-label">符合任一勾选状态</span>
+          <label><input type="checkbox" value="pending" autocomplete="off">处理中</label>
+          <label><input type="checkbox" value="incomplete" autocomplete="off">不完整</label>
+          <label><input type="checkbox" value="frozen" autocomplete="off">只读</label>
+          <label><input type="checkbox" value="slim" autocomplete="off">已精简</label>
+          <label><input type="checkbox" value="storageError" autocomplete="off">存储不足</label>
+          <label><input type="checkbox" value="cleanupFailed" autocomplete="off">清理失败</label>
+        </div>
+      </div>
       <div id="selection" hidden>
         <label><input id="select-visible" type="checkbox" aria-controls="session-list">全选当前结果</label>
         <span id="selected-count" role="status" aria-atomic="true"></span>
@@ -63,7 +75,6 @@
         <button type="button" id="btn-confirm" class="danger"></button>
       </div>
       <p id="loading" role="status">正在读取会话…</p>
-      <p id="feedback" role="status" aria-atomic="true"></p>
       <p id="error" role="alert"></p>
       <p id="empty" hidden>本次会话暂无分析结果</p>
       <table id="results" aria-labelledby="session-count" hidden>
