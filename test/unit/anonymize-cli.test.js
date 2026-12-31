@@ -100,6 +100,7 @@ test('无法读取标准输入或写入标准输出时安全失败', (t) => {
   checkFailure(run({ stdio: [writeOnly, 'pipe', 'pipe'] }), /读取/);
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }), /写入/);
   checkFailure(run({ input: current, stdio: ['pipe', readOnly, 'pipe'] }, ['--csv']), /写入/);
+  checkFailure(run({ stdio: ['pipe', readOnly, 'pipe'] }, ['--help']), /无法写入标准输出/);
 });
 
 function fixture(t) {
@@ -156,7 +157,7 @@ test('--output 参数、输入或输出目录有误时不创建结果', (t) => {
   const { directory, valid, other } = fixture(t);
   for (const args of [
     ['--output'], ['--output', ''], ['--output', '--csv'], ['--output', other, '--output', valid],
-    ['--output', '--collection', valid, valid], ['--collection', valid, valid, '--output', other],
+    ['--output', '--collection', valid, valid],
   ]) {
     checkFailure(run({ input: current }, args), /用法/);
   }
@@ -261,9 +262,33 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /--compare.*2 份.*B−A/);
   assert.match(help.stdout, /--hide-time.*JSON.*sequence.*序号/);
   assert.match(help.stdout, /--output FILE.*拒绝覆盖/);
+  assert.match(help.stdout, /输出选项.*--collection 之前.*同名/);
+  assert.match(help.stdout, /退出状态为 0.*退出状态为 1.*标准错误/);
   assert.match(help.stdout, /32 KiB/);
   assert.ok(!help.stdout.includes(marker));
   checkFailure(run({ input: current }, ['--help', marker]), /用法/);
+});
+
+test('批量命令在读取前指出放错位置的输出选项，错误信息省略文件路径', (t) => {
+  const { directory, valid, other } = fixture(t);
+  for (const flag of ['--csv', '--compare', '--hide-time', '--output']) {
+    const result = run({}, ['--collection', other, valid, flag, other]);
+    checkFailure(result, /输出选项.*放在 --collection 之前.*同名/);
+    assert.ok(result.stderr.includes(flag));
+  }
+  checkFailure(run({}, ['--output', other, '--collection', valid, '--hide-time', valid]), /--hide-time.*--collection 之前/);
+  assert.deepEqual(readdirSync(directory), [basename(valid)]);
+});
+
+test('批量命令接受短横线开头的文件名，选项同名文件可用显式相对路径', (t) => {
+  const { directory } = fixture(t);
+  const names = ['-a.json', '--csv.json', '--hide-time', '--output'];
+  for (const name of names) writeFileSync(join(directory, name), current);
+  const paths = ['-a.json', '--csv.json', './--hide-time', './--output'];
+  const result = run({ cwd: directory }, ['--collection', ...paths]);
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, '');
+  assert.deepEqual(parseSummaryFile(result.stdout), Array(names.length).fill(anonymizeReport(current)));
 });
 
 test('隐藏时间的 CSV 从 1 开始编号，保留混合输入的顺序和重复项', (t) => {

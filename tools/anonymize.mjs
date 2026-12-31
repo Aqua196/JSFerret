@@ -17,19 +17,22 @@ const tooLarge = '报告超过 16 MiB。';
 const regularFile = '请选择本地常规文件。';
 const remotePath = /^([/\\]{2}|[a-z][a-z\d+.-]*:\/\/)/i;
 const tooMany = `展开后摘要总数超过 ${MAX_SUMMARIES} 份，请减少输入。`;
+const outputFlags = ['--csv', '--compare', '--hide-time'];
 const usage = `用法
+  node tools/anonymize.mjs --help
   node tools/anonymize.mjs [--csv | --compare] [--hide-time] [--output FILE] < report.json
   node tools/anonymize.mjs [--csv | --compare] [--hide-time] [--output FILE] --collection first.json second.json ...
 
 可输入完整报告、匿名摘要、合集或无时间序列。用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
 完整报告每份最多 16 MiB，其余文件每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
 默认输出匿名 JSON。含无时间序列时，整批 JSON 和 CSV 都自动省略时间，否则保留原导出时间。
-输出选项请放在 --collection 之前。
+输出选项请放在 --collection 之前。输入文件与输出选项同名时，请在文件名前加 ./。
   --csv          按输入顺序输出全部指标的 CSV，每份摘要一行。
   --compare      展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
   --hide-time    省略导出时间。JSON 保存为无时间序列（sequence），--csv 首列改为从 1 开始的序号。
   --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。目录需支持硬链接。
-                 省略此选项时写入标准输出。`;
+                 省略此选项时写入标准输出。
+成功时退出状态为 0。出错时退出状态为 1，错误信息写入标准错误流。`;
 
 async function readReport(stream) {
   try {
@@ -88,16 +91,22 @@ function saveNewFile(path, output) {
   }
 }
 
+function writeStandardOutput(text) {
+  try {
+    writeFileSync(1, text);
+  } catch {
+    return '无法写入标准输出。';
+  }
+}
+
 async function run() {
   const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] === '--help') {
-    console.log(usage);
-    return;
-  }
+  if (args.length === 1 && args[0] === '--help') return writeStandardOutput(usage + '\n');
   const collection = args.indexOf('--collection');
   const options = collection < 0 ? args : args.slice(0, collection);
   const paths = collection < 0 ? null : args.slice(collection + 1);
-  if (paths?.includes('--output')) return usage;
+  const misplaced = paths?.find((path) => path === '--output' || outputFlags.includes(path));
+  if (misplaced) return `请将输出选项 ${misplaced} 放在 --collection 之前。输入文件与选项同名时，请在文件名前加 ./。`;
   const outputIndex = options.indexOf('--output');
   let outputPath;
   if (outputIndex !== -1) {
@@ -107,7 +116,7 @@ async function run() {
     options.splice(outputIndex, 2);
   }
   if (new Set(options).size !== options.length) return usage;
-  if (options.some((flag) => !['--csv', '--compare', '--hide-time'].includes(flag))) return usage;
+  if (options.some((flag) => !outputFlags.includes(flag))) return usage;
   const csv = options.includes('--csv');
   const compare = options.includes('--compare');
   const hideTime = options.includes('--hide-time');
@@ -141,13 +150,12 @@ async function run() {
     if (!json) return '无法生成匿名统计摘要。';
     output = json + '\n';
   }
+  if (!outputPath) return writeStandardOutput(output);
   try {
-    if (outputPath) saveNewFile(outputPath, output);
-    else writeFileSync(1, output);
+    saveNewFile(outputPath, output);
   } catch (error) {
-    if (outputPath && error.code === 'EEXIST') return '输出文件已存在，请选择新的文件名。';
-    if (outputPath) return '无法写入匿名统计摘要。请确认目标目录可写并支持硬链接。';
-    return '无法写入匿名统计摘要。';
+    if (error.code === 'EEXIST') return '输出文件已存在，请选择新的文件名。';
+    return '无法写入匿名统计摘要。请确认目标目录可写并支持硬链接。';
   }
 }
 
