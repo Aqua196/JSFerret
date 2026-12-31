@@ -48,13 +48,19 @@ function makePanel(view) {
     }
   });
   // 即使控件在刷新后重新启用，也禁止把示例下载成可混入其他批次的文件。
-  for (const button of panel.querySelectorAll('#btn-download, #btn-collection, #btn-csv, #btn-metric-csv, #btn-html')) {
+  for (const button of panel.querySelectorAll('#btn-download, #btn-collection, #btn-csv, #btn-current-csv, #btn-metric-csv, #btn-html')) {
     button.classList.add('download');
     button.addEventListener('click', (event) => {
       if (!exampleNote.hidden) event.stopImmediatePropagation();
     }, true);
   }
-  if (view === 'redact') panel.querySelector('#next span').textContent = '直接使用匿名摘要';
+  if (view === 'redact') {
+    panel.querySelector('#next span').textContent = '直接使用匿名摘要';
+    const note = document.createElement('span');
+    note.id = 'example-single';
+    note.textContent = '对比和趋势至少需要 2 份示例，可撤销整理或重置示例。';
+    panel.querySelector('#organized-status').after(note);
+  }
   if (view === 'trends') {
     panel.querySelector('#btn-compare').title = '将当前区间转入摘要对比，离开后清空时间线';
   }

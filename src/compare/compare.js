@@ -137,6 +137,7 @@ function render(pairError = '') {
   $('pair-hint').textContent = a || b ? '拖入文件替换 A、B' : '拖入两份摘要、一个合集或无时间序列';
   $('btn-swap').disabled = !ready;
   $('btn-csv').disabled = !ready;
+  $('btn-current-csv').disabled = !ready;
   $('btn-html').disabled = !ready;
   $('btn-print').disabled = !ready;
   $('comparison').hidden = !ready;
@@ -290,6 +291,10 @@ function download(filename, type, serialize) {
 }
 $('btn-csv').addEventListener('click', () => {
   download('jsferret-compare.csv', 'text/csv', (a, b) => exportComparisonCSV(a, b, { hideTime: hideTime.checked }));
+});
+$('btn-current-csv').addEventListener('click', () => {
+  download('jsferret-compare-current.csv', 'text/csv', (a, b) =>
+    exportComparisonCSV(a, b, { hideTime: true, changesOnly: changesOnly.checked }));
 });
 $('btn-html').addEventListener('click', () => {
   download('jsferret-compare.html', 'text/html', (a, b) => exportComparisonHTML(a, b, { changesOnly: changesOnly.checked }));

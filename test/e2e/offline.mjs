@@ -378,6 +378,11 @@ async function checkExample(page, collection) {
   await page.locator('#organize-list input').last().check();
   await page.press('#organize-apply', 'Enter');
   assert.ok(await page.isHidden('#preview'));
+  assert.ok(await page.isHidden('#btn-compare'));
+  assert.ok(await page.isVisible('#example-single'));
+  await page.press('#btn-undo-organize', 'Enter');
+  assert.ok(await page.isVisible('#btn-compare'));
+  assert.ok(await page.isHidden('#example-single'));
   await page.press('#reset-example', 'Enter');
   assert.equal(await page.locator('#summary option').count(), 6);
   assert.ok(await page.isHidden('#organized'));
@@ -607,6 +612,10 @@ test('单文件离线工具', async (t) => {
       assert.equal(sharedPair.source.match(/<th scope="row">/g).length, 5);
       assert.match(sharedPair.source, /差值<\/span>\+1/);
       assert.doesNotMatch(sharedPair.source, /个人信息|截断文件/);
+      const changed = await downloadCsv(page, 'compare-current', '#btn-current-csv');
+      assert.equal(changed.length, 8);
+      assert.ok(changed.includes('发现类别,合计,0,1,1'));
+      assert.doesNotMatch(changed.join(''), /时间|UTC|2026|个人信息|截断文件/);
       await page.setInputFiles('#file-b', input(duplicate));
       await page.waitForFunction(() => document.getElementById('error-b').textContent.includes('重复'));
       assert.equal(await page.inputValue('#collection-b'), '1');
@@ -769,6 +778,8 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.locator('#summary option').count(), 0);
       await drop(page, '#source', saved);
       await page.waitForSelector('#result');
+      assert.ok(await page.isVisible('#btn-compare'));
+      assert.ok(await page.isHidden('#example-single'));
       await drop(page, '#source', '{}');
       await page.waitForSelector('#btn-restore');
       await page.goForward();

@@ -80,6 +80,16 @@ th:first-child { width: 34%; }
 #changes-only { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
 #change-summary { color: var(--fg-2); }
 #tables:empty { display: none; }
+@media screen {
+  .current-exports { display: flex; gap: 8px; }
+}
+@media screen and (max-width: 800px) {
+  .current-exports { flex-basis: 100%; }
+  .current-exports button { flex: 1; padding-inline: 4px; }
+}
+@media screen and (max-width: 480px) {
+  .current-exports span { display: block; }
+}
 
 /* 在小屏幕上逐行呈现长整数，避免在数字中间折行或让用户横向滚动。 */
 @media screen and (max-width: 680px) {
@@ -98,7 +108,6 @@ th:first-child { width: 34%; }
 }
 @media screen and (max-width: 560px) {
   #source-title { flex-basis: 80px; }
-  #btn-html { flex-basis: 100%; }
 }
 @media screen and (max-width: 400px) {
   .source:has(.extension-only) h3 { flex-basis: 100%; }
@@ -111,7 +120,8 @@ th:first-child { width: 34%; }
   .filter { margin-inline-start: auto; }
 }
 @media print {
-  #session-picker[open], #session-picker::backdrop, #source-title, #pair, #save-pair, .source select, .filter, p[role="alert"] { display: none; }
+  #session-picker[open], #session-picker::backdrop, #source-title, #pair, #save-pair,
+  .source select, .filter, .current-exports, p[role="alert"] { display: none; }
   section + section { margin-top: 4mm; }
   .sources { margin: 0; gap: 6mm; }
   .source { padding: 2mm 0; border-top: 1pt solid var(--fg); border-radius: 0; }

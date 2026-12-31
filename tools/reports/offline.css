@@ -41,10 +41,13 @@ header nav a[aria-current] {
   border-radius: 9px;
 }
 #example-tip { flex: 1 1 220px; }
+#example-single { display: none; }
 @media screen {
   #example-note:not([hidden]) ~ div :is(#btn-pick, #btn-append, #btn-clear, #hint, #pair,
     #pair ~ .hint, .source button, #save-pair, .download, #source:has(#file) #feedback, #next span) { display: none; }
   #example-note:not([hidden]) ~ div #btn-print { grid-column: 1 / -1; }
+  #example-note:not([hidden]) ~ div #next:has(#btn-trends[hidden]) { display: none; }
+  #example-note:not([hidden]) ~ div #result:has(#btn-trends[hidden]) #example-single { display: inline; }
 }
 @media screen and (max-width: 600px) {
   header nav { flex-basis: 100%; }

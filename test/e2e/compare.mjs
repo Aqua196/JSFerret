@@ -55,6 +55,12 @@ export async function checkComparison({ context, popup, original, report, shots,
     const { filename, text } = await savePair();
     return filename === 'jsferret-collection.json' && text === exportSummaryCollection([a, b]) && protectedText(text);
   };
+  const currentCsv = page.getByRole('button', { name: '下载当前对比 CSV（无时间）' });
+  const saveCurrent = async () => {
+    const [download] = await Promise.all([page.waitForEvent('download'), currentCsv.press('Enter')]);
+    const text = await readFile(await download.path(), 'utf8');
+    return { filename: download.suggestedFilename(), text, rows: text.trimEnd().split('\r\n') };
+  };
   await page.setInputFiles('#file-a', file(report));
   await page.waitForSelector('#error-a:not(:empty)');
   check('摘要对比：完整报告提示先脱敏，页面不显示文件名及报告内容', await page.isHidden('#comparison') &&
@@ -87,6 +93,13 @@ export async function checkComparison({ context, popup, original, report, shots,
   check('摘要对比：交换顺序后差值反转', Number(await value()) === -delta);
   await page.emulateMedia({ colorScheme: 'dark' });
   await captureComparison(page, path.join(shots, 'compare-dark.png'), 320);
+  await page.setViewportSize({ width: 280, height: 640 });
+  check('摘要对比：280 像素宽时两种当前对比下载并排显示，文字完整',
+    await page.locator('.current-exports').evaluate((group) => {
+      const [csv, html] = group.querySelectorAll('button');
+      return document.documentElement.scrollWidth <= innerWidth && csv.offsetTop === html.offsetTop &&
+        csv.scrollWidth <= csv.clientWidth && html.scrollWidth <= html.clientWidth;
+    }));
   await page.setViewportSize({ width: 320, height: 740 });
   check('摘要对比：窄屏布局可读，文件比较在本地完成', !requests.length &&
     await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -148,9 +161,12 @@ export async function checkComparison({ context, popup, original, report, shots,
     (await page.textContent('#change-summary')).includes(`${changed} 项有变化`) &&
     await page.evaluate(() => document.activeElement.id === 'changes-only' && document.documentElement.scrollWidth <= innerWidth));
   await page.selectOption('#collection-b', '0');
+  const empty = await saveCurrent();
   check('摘要对比：相同摘要显示无变化提示并收起所有空表',
     await filter.isChecked() && !await page.locator('#tables table').count() &&
     (await page.textContent('#change-summary')).includes('均无变化'));
+  check('当前对比 CSV：空筛选只包含表头、阈值和报告状态',
+    empty.rows.length === 3 && empty.rows[1].startsWith('摘要,最低置信度,') && empty.rows[2].startsWith('摘要,报告状态,'));
   await page.selectOption('#collection-b', '1');
   await page.click('#btn-swap');
   check('摘要合集：切换和交换时两侧选择独立，差值随之更新',
@@ -176,6 +192,15 @@ export async function checkComparison({ context, popup, original, report, shots,
   check('摘要对比：交换和筛选后按 A、B 顺序仅保存当前两份摘要', await savedPairMatches(middle, first));
   const [csv] = await Promise.all([page.waitForEvent('download'), page.click('#btn-csv')]);
   const contents = await readFile(await csv.path(), 'utf8');
+  await filter.press('Tab');
+  check('当前对比 CSV：键盘从筛选直接进入下载，读屏关联筛选结果',
+    await page.isVisible('#btn-current-csv:focus') && await currentCsv.getAttribute('aria-describedby') === 'change-summary');
+  const current = await saveCurrent();
+  const allRows = contents.trimEnd().split('\r\n');
+  check('当前对比 CSV：跟随交换和筛选，保留报告状态及阈值，始终省略时间',
+    current.filename === 'jsferret-compare-current.csv' && current.rows.length === changed + 3 &&
+    current.rows.join('\r\n') === allRows.filter((row, index) => index !== 1 && !row.endsWith(',0')).join('\r\n') &&
+    !/导出时间|UTC|2026[-/]/.test(current.text) && protectedText(current.text));
   await page.emulateMedia({ media: 'print' });
   check('摘要对比：筛选后 CSV 仍含全部指标，打印保留筛选范围及变化项',
     (await page.textContent('#btn-csv')).includes('全部指标') && contents.trimEnd().split('\r\n').length === total + 4 &&
@@ -238,6 +263,10 @@ export async function checkComparison({ context, popup, original, report, shots,
     (await page.locator('#tables .delta').allTextContents()).every((text) => text === '—') &&
     (await page.textContent('#change-summary')).includes('0 项有变化，3 项无法比较') &&
     (await page.textContent('#warnings')).includes('旧版报告缺少部分统计'));
+  const missing = await saveCurrent();
+  check('当前对比 CSV：保留旧版三项未知计数，差值留空',
+    missing.rows.length === 6 && missing.rows[2].includes('旧版') &&
+    missing.rows.slice(3).every((row) => row.startsWith('截断与丢弃,') && row.endsWith(',,')));
   await hideTime.check();
   const legacySequence = await savePair();
   await page.click('#btn-clear');
@@ -364,7 +393,8 @@ export async function checkComparison({ context, popup, original, report, shots,
     protectedText(await page.content()));
   await delayFiles(page, [file(collection)]);
   check('同时导入：等待新合集时锁定两侧选择和下载',
-    await page.isDisabled('#collection-a') && await page.isDisabled('#collection-b') && await page.isDisabled('#btn-collection'));
+    await page.isDisabled('#collection-a') && await page.isDisabled('#collection-b') &&
+    await page.isDisabled('#btn-collection') && await page.isDisabled('#btn-current-csv'));
   await page.setInputFiles('#file-pair', sameTime);
   await page.waitForSelector('#comparison');
   await page.evaluate(() => window.finishReads());
