@@ -42,11 +42,22 @@ function draw(canvas, series, peak, { width, height }, scale, reference) {
   if (!ctx) return [];
   ctx.scale(canvas.width / width, canvas.height / height);
   const style = getComputedStyle(canvas);
+  return drawSeries(ctx, series, peak, { width, height }, reference, {
+    fontFamily: style.fontFamily,
+    color: style.color,
+    border: style.getPropertyValue('--border'),
+    accent: style.getPropertyValue('--accent'),
+    background: style.getPropertyValue('--bg'),
+  });
+}
+
+// 交互图、打印图和无时间图片共用坐标、缺失断点和基准线的绘制逻辑。
+export function drawSeries(ctx, series, peak, { width, height }, reference, style) {
   ctx.font = `12px ${style.fontFamily}`;
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';
   ctx.fillStyle = style.color;
-  ctx.strokeStyle = style.getPropertyValue('--border');
+  ctx.strokeStyle = style.border;
   const ticks = [...new Set([0, Math.round(peak / 2), peak])];
   const labelWidth = Math.max(...ticks.map((tick) => ctx.measureText(counts.format(tick)).width));
   const left = Math.ceil(labelWidth) + 12;
@@ -79,7 +90,7 @@ function draw(canvas, series, peak, { width, height }, scale, reference) {
     y: value === null ? null : y(value),
   }));
   drawLabels(ctx, points, height - 8);
-  ctx.strokeStyle = style.getPropertyValue('--accent');
+  ctx.strokeStyle = style.accent;
   ctx.lineWidth = 2;
   ctx.lineJoin = 'round';
   ctx.beginPath();
@@ -91,7 +102,7 @@ function draw(canvas, series, peak, { width, height }, scale, reference) {
     else ctx.lineTo(point.x, point.y);
   });
   ctx.stroke();
-  ctx.fillStyle = style.getPropertyValue('--bg');
+  ctx.fillStyle = style.background;
   for (const point of points) {
     if (point.y === null) continue;
     ctx.beginPath();

@@ -223,6 +223,46 @@ async function downloadHtml(page, name) {
   return { download, source };
 }
 
+async function checkTrendImage(page) {
+  const button = page.locator('#btn-png');
+  // 卡住一次编码，切换基准后再放行。旧图不能触发下载。
+  const received = [];
+  const count = (file) => received.push(file.suggestedFilename());
+  page.on('download', count);
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (done) {
+      HTMLCanvasElement.prototype.toBlob = encode;
+      window.finishImage = () => encode.call(this, done, 'image/png');
+    };
+  });
+  await button.press('Enter');
+  assert.ok(await button.isDisabled());
+  await page.selectOption('#baseline', 'previous');
+  await page.evaluate(() => window.finishImage());
+  // 浏览器在重负载时可能返回占位图。错误可重试，明确禁止下载错误尺寸。
+  await page.evaluate(() => {
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (done) {
+      HTMLCanvasElement.prototype.toBlob = encode;
+      const pixel = document.createElement('canvas');
+      pixel.width = pixel.height = 1;
+      pixel.toBlob(done, 'image/png');
+    };
+  });
+  await button.press('Enter');
+  await page.waitForSelector('#error:not(:empty)');
+  assert.match(await page.innerText('#error'), /图表保存失败/);
+  assert.ok(await button.isEnabled());
+  const file = await downloadFile(page, () => button.press('Enter'));
+  const image = await readFile(await file.path());
+  assert.deepEqual(received, ['jsferret-trend.png']);
+  page.off('download', count);
+  assert.equal(image.readUInt32BE(16), 1600);
+  assert.equal(image.readUInt32BE(20), 900);
+  assert.ok(await page.isHidden('#error'));
+}
+
 async function checkMetricSelection(page, dialog, table, original) {
   const chooseMetrics = dialog.getByRole('button', { name: '选择指标' });
   const preview = dialog.locator('textarea');
@@ -850,7 +890,7 @@ test('单文件离线工具', async (t) => {
       const firstHtml = await downloadHtml(page, 'trend-metric');
       assert.match(firstHtml.source, /较首份<\/span>0/);
       assert.doesNotMatch(firstHtml.source, /较上一份/);
-      await page.selectOption('#baseline', 'previous');
+      await checkTrendImage(page);
       await page.click('#btn-range');
       await page.selectOption('#range-start', '2');
       assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0']);

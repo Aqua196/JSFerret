@@ -94,6 +94,8 @@
           <select id="point-index" aria-controls="point-detail results" aria-keyshortcuts="ArrowLeft ArrowRight Home End"
             title="左右方向键逐份查看，Home 和 End 跳到区间首尾" autocomplete="off"></select>
           <div id="point-detail" role="status" aria-atomic="true"></div>
+          <button type="button" id="btn-png" aria-describedby="metric-title delta-title" disabled
+            title="按当前顺序从 1 开始等距绘制，只保存当前指标">保存无时间图表 PNG</button>
         </div>
       </div>
       <canvas id="trend-print-chart" role="img" aria-details="results" aria-describedby="reference" width="0" hidden></canvas>

@@ -1,7 +1,7 @@
 import { CATEGORY_LABELS } from '../core/findings.js';
 import { exportSummaryFile, hasUndatedSummary, inspectSummaryFile, summaryCompleteness } from '../core/summary.js';
 import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, trendRange } from '../core/trends.js';
-import { downloadText, h } from '../shared/dom.js';
+import { downloadBlob, downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
 import { bindMarkdown } from '../shared/markdown-dialog.js';
@@ -12,6 +12,7 @@ import { LOSS_LABELS, reportStatus, signedChange, trendDeltaLabel, trendMetricLa
 import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { createTrendChart } from './chart.js';
+import { trendImage } from './image.js';
 
 const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
@@ -29,6 +30,7 @@ const rangeEnd = $('range-end');
 const threshold = $('filter-threshold');
 const completeness = $('filter-completeness');
 const chart = createTrendChart($('timeline'));
+const saveImage = $('btn-png');
 const addOneMore = '再追加一份即可查看趋势。';
 const importErrors = {
   read: '读取失败，请重新选择文件。',
@@ -42,6 +44,7 @@ const importErrors = {
 let summaries = [];
 let pending = null;
 let removed = null;
+let imageRequest = null;
 let rangeScope = new AbortController();
 const closeMarkdown = bindMarkdown($('btn-markdown'), {
   title: '区间指标概览', filename: 'jsferret-overview.md',
@@ -189,6 +192,7 @@ function cancelTransfer() {
 }
 
 function controls(selected = selectedSummaries()) {
+  cancelImage();
   closeMarkdown();
   pick.disabled = !!pending || summaries.length === MAX_TREND_SUMMARIES;
   pick.textContent = summaries.length ? '追加摘要' : '导入摘要';
@@ -244,7 +248,7 @@ function renderRange(count) {
   }
   if (filtered && count >= 2 && hideTime.checked) {
     rangeNote += input.disabled ? '对比从 1 开始编号，打印保留原序号。'
-      : 'HTML、CSV、JSON 和对比从 1 开始编号，打印保留原序号。';
+      : '下载和对比从 1 开始编号，打印保留原序号。';
   }
   if ($('range-note').textContent !== rangeNote) $('range-note').textContent = rangeNote;
   $('print-range').textContent = count >= 2 ? printNote : '';
@@ -266,6 +270,7 @@ function render() {
 }
 
 function renderMetric(selected) {
+  cancelImage();
   for (const button of metricList.querySelectorAll('button')) {
     if (button.value === metric.value) button.setAttribute('aria-current', 'true');
     else button.removeAttribute('aria-current');
@@ -294,6 +299,7 @@ function renderMetric(selected) {
   const ordinals = selected.map((summary) => summaries.indexOf(summary) + 1);
   $('points').replaceChildren(...trend.points.map((point, index) => row(point, ordinals[index] - 1, trend.peak)));
   chart.render(trend, label, ordinals, hideTime.checked);
+  saveImage.disabled = input.disabled || $('trend-inspector').hidden;
 }
 
 export function clear() {
@@ -487,6 +493,30 @@ $('btn-metric-csv').addEventListener('click', () => {
 $('btn-html').addEventListener('click', () => {
   download('jsferret-trend-metric.html', 'text/html', (selected) =>
     exportTrendMetricHTML(selected, metric.value, { baseline: baseline.value }));
+});
+
+function cancelImage() {
+  imageRequest = null;
+  saveImage.removeAttribute('aria-disabled');
+}
+
+saveImage.addEventListener('click', async () => {
+  if (pending || imageRequest || input.disabled || saveImage.disabled) return;
+  const request = trendImage(selectedSummaries(), metric.value, baseline.value);
+  imageRequest = request;
+  saveImage.setAttribute('aria-disabled', 'true');
+  try {
+    const blob = await request;
+    // 清空、改选指标、变更基准或范围时舍弃仍在编码的旧图。
+    if (request !== imageRequest) return;
+    if (!blob) throw new Error();
+    downloadBlob('jsferret-trend.png', blob);
+    $('error').textContent = '';
+  } catch {
+    if (request === imageRequest) $('error').textContent = '图表保存失败，请重试或下载当前指标 HTML。';
+  } finally {
+    if (request === imageRequest) cancelImage();
+  }
 });
 $('btn-print').addEventListener('click', () => {
   if (!$('btn-print').disabled) window.print();

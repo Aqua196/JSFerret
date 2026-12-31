@@ -18,9 +18,19 @@ async function captureTimeline(page, filename) {
   await page.setViewportSize(viewport);
 }
 
-async function downloadFile(page, selector) {
+async function downloadByKeyboard(page, selector) {
   const [download] = await Promise.all([page.waitForEvent('download'), page.press(selector, 'Enter')]);
+  return download;
+}
+
+async function downloadFile(page, selector) {
+  const download = await downloadByKeyboard(page, selector);
   return { name: download.suggestedFilename(), text: await readFile(await download.path(), 'utf8') };
+}
+
+async function downloadPng(page) {
+  const download = await downloadByKeyboard(page, '#btn-png');
+  return { name: download.suggestedFilename(), bytes: await readFile(await download.path()) };
 }
 
 async function downloadText(page, selector) {
@@ -165,7 +175,15 @@ async function checkHiddenTime(page, importFiles, check, shots) {
   check('隐藏时间：可按数字选择起点，表格、图表和控件采用原序号',
     await ordinals() === '第 2 份,第 3 份,第 4 份' && await noTime() &&
     await page.getByRole('img', { name: /按摘要序号排列，第 2 至 4 份/ }).isVisible() &&
-    (await page.innerText('#range-note')).includes('CSV、JSON 和对比从 1 开始编号，打印保留原序号'));
+    (await page.innerText('#range-note')).includes('下载和对比从 1 开始编号，打印保留原序号'));
+  await page.press('#point-index', 'Tab');
+  check('趋势 PNG：从逐点查看可直接用 Tab 到达保存按钮',
+    await page.getByRole('button', { name: '保存无时间图表 PNG' }).evaluate((button) => button === document.activeElement));
+  const png = await downloadPng(page);
+  check('趋势 PNG：用回车保存 1600 × 900 的无时间图表',
+    png.name === 'jsferret-trend.png' && png.bytes.length >= 24 &&
+    png.bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+    png.bytes.readUInt32BE(16) === 1600 && png.bytes.readUInt32BE(20) === 900);
   const csv = (await downloadText(page, '#btn-csv')).trim().split('\r\n');
   const metric = (await downloadText(page, '#btn-metric-csv')).trim().split('\r\n');
   check('隐藏时间：两种 CSV 均从区间序号 1 起，保留计数与相邻差值', csv.length === 4 && metric.length === 4 &&
@@ -212,6 +230,9 @@ async function checkHiddenTime(page, importFiles, check, shots) {
     dated.name === 'jsferret-collection.json' && JSON.parse(dated.text).format === 'collection' &&
     parseSummaryFile(dated.text)?.every((item) => item.exportedAt) && await page.isVisible('#btn-compare') &&
     (await downloadText(page, '#btn-csv')).includes('2026-05-01T06:30:00.910Z'));
+  check('趋势 PNG：页面恢复时间后下载内容逐字节相同', png.bytes.equals((await downloadPng(page)).bytes));
+  await page.selectOption('#baseline', 'first');
+  check('趋势 PNG：切换差值基准后重新绘制图表', !png.bytes.equals((await downloadPng(page)).bytes));
   const transferringCollection = await startTransfer();
   await toggle.press('Space');
   check('隐藏时间：已有选区切换后撤销交接，清除时间节点和读屏字段',
@@ -224,6 +245,9 @@ async function checkHiddenTime(page, importFiles, check, shots) {
   const spaced = await images();
   check('隐藏时间：相同计数、不同时间间隔生成相同的屏幕图和打印图',
     spaced.length === 2 && spaced.every((image, index) => image.length > 1000 && image === charts[index]));
+  await page.locator('#points button').first().press('Enter');
+  check('趋势 PNG：换用不同时间间隔、从第 1 份开始的同一组统计时，图片逐字节相同',
+    await values() === '4,11,1' && png.bytes.equals((await downloadPng(page)).bytes));
   await page.click('#btn-clear');
 
   await importFiles([sample(21, 4), sample(20, 3)]);
@@ -276,8 +300,9 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     const choices = metrics.locator('button');
     const metricsCleared = () => metrics.evaluate((panel) => panel.hidden && !panel.open &&
       !panel.querySelector('#metric-counts').textContent && !panel.querySelector('#metric-list').textContent);
-    const chartsCleared = () => page.locator('#timeline canvas').evaluateAll((charts) =>
-      charts.every((canvas) => canvas.hidden && !canvas.width && !canvas.hasAttribute('aria-label')));
+    const chartsCleared = async () => await page.isHidden('#trend-inspector') && await page.isHidden('#btn-png') &&
+      page.locator('#timeline canvas').evaluateAll((charts) =>
+        charts.every((canvas) => canvas.hidden && !canvas.width && !canvas.hasAttribute('aria-label')));
     const overview = () => page.locator('#overview dd').allTextContents();
     const values = () => page.locator('#points .value').allTextContents();
     const deltas = () => page.locator('#points .delta').allTextContents();
