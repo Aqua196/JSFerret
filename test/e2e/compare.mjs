@@ -56,6 +56,14 @@ export async function checkComparison({ context, popup, original, report, shots,
     return filename === 'jsferret-collection.json' && text === exportSummaryCollection([a, b]) && protectedText(text);
   };
   const currentCsv = page.getByRole('button', { name: '下载当前对比 CSV（无时间）' });
+  const datedDownloads = async () =>
+    await page.getByRole('button', { name: /下载全部指标 CSV\s*（含 UTC 时间）/ }).isVisible() &&
+    await page.getByRole('button', { name: /保存匿名合集 JSON\s*（含 UTC 时间）/ }).isVisible() &&
+    await currentCsv.isVisible();
+  const undatedDownloads = async () =>
+    await page.getByRole('button', { name: /下载全部指标 CSV\s*（无时间）/ }).isVisible() &&
+    await page.getByRole('button', { name: /保存序列 JSON\s*（无时间）/ }).isVisible() &&
+    await currentCsv.isVisible();
   const saveCurrent = async () => {
     const [download] = await Promise.all([page.waitForEvent('download'), currentCsv.press('Enter')]);
     const text = await readFile(await download.path(), 'utf8');
@@ -84,6 +92,7 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.waitForSelector('#comparison');
   const value = () => page.textContent('[data-metric="counts.api"] .delta');
   check('摘要对比：读取两份真实导出，按 B 减 A 显示计数差值', delta !== 0 && Number(await value()) === delta);
+  check('摘要对比：全部指标 CSV 和合集 JSON 提示含 UTC 时间，当前对比 CSV 提示无时间', await datedDownloads());
   check('摘要对比：键盘保存两份独立摘要，保留原始导出时间和计数',
     await savedPairMatches(JSON.parse(original), JSON.parse(next)));
   const warnings = await page.textContent('#warnings');
@@ -94,6 +103,11 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.emulateMedia({ colorScheme: 'dark' });
   await captureComparison(page, path.join(shots, 'compare-dark.png'), 320);
   await page.setViewportSize({ width: 280, height: 640 });
+  check('摘要对比：280 像素宽时导出按钮与时间说明完整可见',
+    await page.evaluate(() => ['btn-csv', 'btn-print', 'btn-collection'].every((id) => {
+      const button = document.getElementById(id);
+      return button.scrollWidth <= button.clientWidth;
+    })));
   check('摘要对比：280 像素宽时两种当前对比下载并排显示，文字完整',
     await page.locator('.current-exports').evaluate((group) => {
       const [csv, html] = group.querySelectorAll('button');
@@ -219,6 +233,7 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.emulateMedia({ media: 'screen' });
   const hideTime = page.getByRole('checkbox', { name: '隐藏导出时间' });
   await hideTime.press('Space');
+  check('摘要对比：手动隐藏时间后两种 CSV 和序列 JSON 均提示无时间', await undatedDownloads());
   const sources = page.locator('.sources');
   check('摘要对比：隐藏导出时间后页面、选项和辅助文字仅保留编号及统计',
     await hideTime.isChecked() && await page.isEnabled('#btn-collection') && await page.isVisible('#btn-collection') &&
@@ -312,7 +327,7 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.click('#btn-swap');
   const mixed = await savePair();
   check('混合双选：交换后两份摘要均省略导出时间',
-    await timeLocked() && mixed.filename === 'jsferret-sequence.json' && !mixed.text.includes('exportedAt') &&
+    await timeLocked() && await undatedDownloads() && mixed.filename === 'jsferret-sequence.json' && !mixed.text.includes('exportedAt') &&
     mixed.text === exportSummaryFile([first, last], { hideTime: true }) && protectedText(mixed.text));
   await page.setInputFiles('#file-a', file('{'));
   await page.waitForSelector('#error-a:not(:empty)');
@@ -320,10 +335,12 @@ export async function checkComparison({ context, popup, original, report, shots,
   await page.setInputFiles('#file-a', pair[1]);
   await page.waitForSelector('#comparison');
   check('混合双选：补齐时间后解锁，用户主动取消前仍隐藏导出时间',
-    await hideTime.isEnabled() && await hideTime.isChecked() && !await page.locator('time, #undated-hint').count());
+    await hideTime.isEnabled() && await hideTime.isChecked() && await undatedDownloads() &&
+    !await page.locator('time, #undated-hint').count());
   await hideTime.uncheck();
   check('混合双选：恢复原始时间后仍可保存普通合集',
-    await selected('a') === first.exportedAt && await selected('b') === last.exportedAt && await savedPairMatches(first, last));
+    await datedDownloads() && await selected('a') === first.exportedAt && await selected('b') === last.exportedAt &&
+    await savedPairMatches(first, last));
   await page.setInputFiles('#file-b', single);
   await page.waitForSelector('#comparison');
   check('混合对比：单侧换成无时间摘要也会重新锁定', await timeLocked());

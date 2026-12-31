@@ -6,7 +6,7 @@ import { downloadText, h } from '../shared/dom.js';
 import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { readSummaryFile } from '../shared/summary-input.js';
-import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
+import { reportTimeParts, setDownloadLabel, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { exportComparisonCSV } from '../shared/report-csv.js';
 import { exportComparisonHTML } from '../shared/report-html.js';
 import { comparisonPreview } from '../shared/report-markdown.js';
@@ -124,9 +124,10 @@ function renderSources() {
     !$('error-pair').textContent && !$('error').textContent;
   $('btn-collection').disabled = $('comparison').hidden;
   $('save-pair').hidden = $('comparison').hidden;
-  $('btn-collection').textContent = hidden ? '保存无时间序列 JSON' : '保存匿名合集 JSON';
+  setDownloadLabel($('btn-csv'), '下载全部指标 CSV', hidden);
+  setDownloadLabel($('btn-collection'), hidden ? '保存序列 JSON' : '保存匿名合集 JSON', hidden);
   $('collection-hint').textContent = hidden
-    ? '省略时间，再次导入保留 A、B 顺序。'
+    ? '再次导入保留 A、B 顺序。'
     : '保存当前 A、B，再次导入按时间排序。';
 }
 

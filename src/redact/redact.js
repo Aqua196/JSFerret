@@ -11,7 +11,7 @@ import { exportTrendsCSV } from '../shared/report-csv.js';
 import { exportReportHTML } from '../shared/report-html.js';
 import { summaryPreview } from '../shared/report-markdown.js';
 import { REPORT_GROUPS } from '../shared/report-metrics.js';
-import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
+import { reportTimeParts, setDownloadLabel, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { createOrganizer } from './organize.js';
 
 const page = document.querySelector('main');
@@ -109,11 +109,12 @@ function renderPreview(selectedIndex) {
   const hidden = setTimePrivacy(hideTime, hasUndatedSummary(summaries));
   preview.replaceChildren(...summaryOptions(summaries, hidden));
   preview.selectedIndex = selectedIndex;
-  const singleLabel = summaries.length > 1 ? '下载本份' : '下载摘要';
-  $('btn-download').textContent = singleLabel + (hidden ? '无时间 JSON' : ' JSON');
-  $('btn-collection').textContent = hidden ? '下载全部无时间 JSON' : '下载合集 JSON';
+  const batch = summaries.length > 1;
+  setDownloadLabel($('btn-csv'), batch ? '下载全部 CSV' : '下载 CSV', hidden);
+  setDownloadLabel($('btn-download'), batch ? '下载本份 JSON' : '下载摘要 JSON', hidden);
+  setDownloadLabel($('btn-collection'), hidden ? '下载全部 JSON' : '下载合集 JSON', hidden);
   const order = hidden ? '按当前顺序转交。' : '接收页按原导出时间排序。';
-  $('next-order').textContent = (summaries.length > 1 ? order : '') + '离开本页会清空预览。';
+  $('next-order').textContent = (batch ? order : '') + '离开本页会清空预览。';
   renderSummary();
   renderPrintBatch();
 }
@@ -142,7 +143,6 @@ function showResults(results, selectedIndex, undo = null) {
   $('btn-download').classList.toggle('primary', !batch);
   $('btn-download').disabled = false;
   $('btn-csv').disabled = false;
-  $('btn-csv').textContent = batch ? '下载全部 CSV' : '下载 CSV';
   $('btn-html').disabled = false;
   $('btn-markdown').disabled = false;
   $('btn-html').textContent = batch ? `下载 ${summaries.length} 份无时间 HTML` : '下载无时间 HTML';

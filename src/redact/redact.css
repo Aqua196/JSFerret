@@ -74,6 +74,8 @@
 @media screen {
   #meta .print-position { display: none; }
   #preview:not([hidden]) ~ .summary-heading .full-time { display: none; }
+  #result > .heading { align-items: stretch; }
+  #result-title { align-self: center; }
 }
 @media screen and (max-width: 640px), screen and (max-height: 420px) {
   #organize-help:has(#organize-matches:not([hidden])) > :first-child { display: none; }

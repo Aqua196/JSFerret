@@ -19,6 +19,8 @@ header a:hover { text-decoration: underline; }
 button, select { min-height: 34px; }
 button { padding: 5px 12px; }
 button.primary { font-weight: 600; }
+.export-time { display: block; font-size: 12px; font-weight: 400; }
+button:not(.primary) .export-time { color: var(--fg-2); }
 main {
   background: var(--bg);
   border: 1px solid var(--border);

@@ -13,6 +13,7 @@
 #pair-hint { padding-block: 4px; cursor: pointer; }
 #pair-hint:hover, #pair.dragging #pair-hint { color: var(--accent); }
 #collection-hint { flex: 1 1 240px; margin: 0; }
+#pair-exports { align-items: stretch; }
 #save-pair { margin-top: 12px; column-gap: 12px; }
 #pick-pair { color: var(--accent); background: var(--accent-bg); font-weight: 600; }
 #pick-pair:hover { border-color: var(--accent); }
@@ -113,6 +114,9 @@
 }
 @media screen and (max-width: 560px) {
   #source-title { flex-basis: 80px; }
+  #pair-exports { flex-basis: 100%; }
+  #pair-exports button { flex: 1; min-width: 0; padding-inline: 4px; white-space: normal; }
+  #pair-exports #btn-csv { flex-grow: 1.2; }
 }
 @media screen and (max-width: 400px) {
   .source:has(.extension-only) h3 { flex-basis: 100%; }

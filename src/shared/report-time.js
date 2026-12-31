@@ -44,6 +44,11 @@ export function summaryOptions(items, hidden) {
   });
 }
 
+export function setDownloadLabel(button, label, hidden) {
+  const time = hidden ? '（无时间）' : '（含 UTC 时间）';
+  button.replaceChildren(label, h('span', { class: 'export-time' }, time));
+}
+
 // 同一批次含无时间摘要时，整批只使用序号。解除限制后仍由用户决定何时显示时间。
 export function setTimePrivacy(toggle, undated) {
   if (undated) toggle.checked = true;

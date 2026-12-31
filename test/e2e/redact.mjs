@@ -83,6 +83,9 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     check('报告预览：可用键盘展开文件要求', await page.isVisible('#hint p') &&
       (await page.innerText('#hint p')).includes('16 MiB'));
     const saved = await save();
+    check('报告预览：单份 CSV 与摘要 JSON 的下载按钮标明含 UTC 时间',
+      await page.getByRole('button', { name: /下载 CSV\s*（含 UTC 时间）/ }).isVisible() &&
+      await page.getByRole('button', { name: /下载摘要 JSON\s*（含 UTC 时间）/ }).isVisible());
     check('报告脱敏：完整报告在本地转换，匿名下载保留原时间、阈值、发现和文件计数',
       saved.summary?.version === 1 && saved.summary.exportedAt === current.exportedAt &&
       saved.summary.minConfidence === current.minConfidence && saved.summary.counts.api === current.counts.api &&
@@ -130,6 +133,10 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       !await page.inputValue('#append-files') && !await page.isVisible('#btn-restore'));
     await page.check('#print-all');
     await page.press('#hide-time', 'Space');
+    check('报告预览：隐藏时间后区分本份与整批下载，CSV 和 JSON 均提示无时间',
+      await page.getByRole('button', { name: /下载全部 CSV\s*（无时间）/ }).isVisible() &&
+      await page.getByRole('button', { name: /下载本份 JSON\s*（无时间）/ }).isVisible() &&
+      await page.getByRole('button', { name: /下载全部 JSON\s*（无时间）/ }).isVisible());
     check('报告预览：切换隐藏时间同步清除选择器、元数据和批量打印中的时间',
       await page.isEnabled('#btn-download') && await page.isEnabled('#btn-collection') &&
       await page.isVisible('#btn-compare') && await page.isVisible('#btn-trends') &&
@@ -172,6 +179,10 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       await page.isChecked('#hide-time') && !await page.locator('time').count() &&
       anonymous === exportTrendsCSV([saved.summary, later, saved.summary], { hideTime: true }));
     await page.press('#hide-time', 'Space');
+    check('报告预览：恢复显示后整批 CSV、本份 JSON 和合集 JSON 均标明含 UTC 时间',
+      await page.getByRole('button', { name: /下载全部 CSV\s*（含 UTC 时间）/ }).isVisible() &&
+      await page.getByRole('button', { name: /下载本份 JSON\s*（含 UTC 时间）/ }).isVisible() &&
+      await page.getByRole('button', { name: /下载合集 JSON\s*（含 UTC 时间）/ }).isVisible());
     check('报告预览：连续失败后仅恢复已通过校验的匿名统计，保留预览位置和键盘焦点',
       await page.locator('#summary option').count() === 3 && await page.inputValue('#summary') === '1' &&
       restoredFocus && !await page.isChecked('#print-all') &&
@@ -430,7 +441,9 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       await page.emulateMedia({ colorScheme });
       await page.setViewportSize({ width: 320, height: 760 });
       check(`报告脱敏：320px ${name}下表格和操作栏宽度适配`,
-        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+          [...document.querySelectorAll('#result > .heading button')].every((button) =>
+            button.scrollWidth <= button.clientWidth)));
     }
     await page.screenshot({ path: path.join(shots, 'redact-dark.png'), fullPage: true });
     await page.evaluate(() => {
