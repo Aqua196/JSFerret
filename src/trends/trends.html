@@ -20,17 +20,18 @@
       <div class="heading">
         <h2 id="source-title">按时间查看统计变化</h2>
         <input id="files" type="file" accept=".json,application/json" multiple autocomplete="off" hidden>
-        <button id="btn-pick" type="button" class="primary" aria-describedby="hint">导入摘要</button>
+        <button id="btn-pick" type="button" class="primary" aria-describedby="hint error">导入摘要</button>
         <button id="btn-clear" type="button" disabled>清空</button>
         <div class="heading" id="exports" role="group" aria-label="导出所选范围" hidden>
-          <button id="btn-html" type="button" aria-describedby="metric-title delta-title" disabled>当前指标 HTML<span>（无时间）</span></button>
-          <button id="btn-metric-csv" type="button" aria-describedby="metric-title delta-title" disabled>当前指标 CSV<span>（无时间）</span></button>
-          <button id="btn-csv" type="button" disabled>全指标 CSV<span id="csv-time">（含 UTC 时间）</span></button>
-          <button id="btn-collection" type="button" disabled>下载合集 JSON</button>
+          <button id="btn-html" type="button" aria-describedby="metric-title delta-title export-error" disabled>当前指标 HTML<span>（无时间）</span></button>
+          <button id="btn-metric-csv" type="button" aria-describedby="metric-title delta-title export-error" disabled>当前指标 CSV<span>（无时间）</span></button>
+          <button id="btn-csv" type="button" aria-describedby="export-error" disabled>全指标 CSV<span id="csv-time">（含 UTC 时间）</span></button>
+          <button id="btn-collection" type="button" aria-describedby="export-error" disabled>下载合集 JSON</button>
           <button id="btn-markdown" type="button" aria-haspopup="dialog" aria-describedby="metric-counts" disabled>预览 Markdown<span>（指标概览）</span></button>
           <button id="btn-print" type="button" aria-describedby="print-hint" disabled>打印 / 保存 PDF</button>
         </div>
       </div>
+      <div id="export-error" role="alert" aria-atomic="true"></div>
       <p id="print-hint" class="hint">分享 PDF 前，请在打印设置中关闭“页眉和页脚”，避免附带本地路径或页面地址。</p>
       <p id="hint" class="hint"><span>拖入 JSFerret 摘要、合集或无时间序列 JSON，满 2 份可查看趋势。</span><br>默认按导出时间排序。含无时间摘要时，按导入顺序追加。最多 30 份，每个文件最多 32 KiB。离开本页时清空。</p>
       <div class="time-privacy">
@@ -94,9 +95,10 @@
           <select id="point-index" aria-controls="point-detail results" aria-keyshortcuts="ArrowLeft ArrowRight Home End"
             title="左右方向键逐份查看，Home 和 End 跳到区间首尾" autocomplete="off"></select>
           <div id="point-detail" role="status" aria-atomic="true"></div>
-          <button type="button" id="btn-png" aria-describedby="metric-title delta-title" disabled
+          <button type="button" id="btn-png" aria-describedby="metric-title delta-title png-error" disabled
             title="按当前顺序从 1 开始等距绘制，只保存当前指标">保存无时间图表 PNG</button>
         </div>
+        <div id="png-error" role="alert" aria-atomic="true"></div>
       </div>
       <canvas id="trend-print-chart" role="img" aria-details="results" aria-describedby="reference" width="0" hidden></canvas>
       <table id="results" aria-labelledby="timeline-title">

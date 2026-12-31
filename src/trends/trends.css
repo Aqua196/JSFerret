@@ -8,6 +8,11 @@
   flex-basis: 100%;
 }
 #exports span { display: block; color: var(--fg-2); font-size: 12px; }
+#export-error:not(:empty), #png-error:not(:empty) {
+  margin-top: 8px;
+  scroll-margin-block: 8px;
+  color: var(--high);
+}
 #metric { min-width: 0; max-width: 100%; }
 @media screen {
   #baseline-control { display: inline-flex; gap: 8px; align-items: center; }

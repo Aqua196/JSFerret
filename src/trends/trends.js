@@ -1,14 +1,13 @@
-import { CATEGORY_LABELS } from '../core/findings.js';
 import { exportSummaryFile, hasUndatedSummary, inspectSummaryFile, summaryCompleteness } from '../core/summary.js';
 import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, trendRange } from '../core/trends.js';
 import { downloadBlob, downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
-import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
+import { CONFIDENCE_TEXT } from '../shared/format.js';
 import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { exportTrendMetricCSV, exportTrendsCSV } from '../shared/report-csv.js';
 import { exportTrendMetricHTML } from '../shared/report-html.js';
 import { overviewPreview } from '../shared/report-markdown.js';
-import { LOSS_LABELS, reportStatus, signedChange, trendDeltaLabel, trendMetricLabel } from '../shared/report-metrics.js';
+import { REPORT_GROUPS, reportStatus, signedChange, trendDeltaLabel, trendMetricLabel } from '../shared/report-metrics.js';
 import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { createTrendChart } from './chart.js';
@@ -51,19 +50,13 @@ const closeMarkdown = bindMarkdown($('btn-markdown'), {
   render: () => overviewPreview(selectedSummaries()),
 });
 
-function metricGroup(group, label, keys) {
-  return h('optgroup', { label }, keys.map((key) => {
+for (const [group, label, labels] of REPORT_GROUPS) {
+  const options = Object.keys(labels).map((key) => {
     const value = `${group}.${key}`;
     return h('option', { value }, trendMetricLabel(value));
-  }));
+  });
+  metric.append(h('optgroup', { label }, options));
 }
-
-metric.append(
-  metricGroup('counts', '发现类别', ['total', ...Object.keys(CATEGORY_LABELS)]),
-  metricGroup('confidence', '置信度', Object.keys(CONFIDENCE_TEXT)),
-  metricGroup('files', '文件状态', ['total', ...Object.keys(FILE_STATUS_TEXT)]),
-  metricGroup('losses', '截断与丢弃', Object.keys(LOSS_LABELS)),
-);
 const metricLabels = new Map(Array.from(metric.options, (option) => [option.value, option.textContent]));
 
 function metricButton({ metric: key, changed, minimum, peak, change: delta, missingCount }) {
@@ -271,6 +264,8 @@ function render() {
 
 function renderMetric(selected) {
   cancelImage();
+  $('export-error').textContent = '';
+  $('png-error').textContent = '';
   for (const button of metricList.querySelectorAll('button')) {
     if (button.value === metric.value) button.setAttribute('aria-current', 'true');
     else button.removeAttribute('aria-current');
@@ -470,13 +465,15 @@ $('btn-clear').addEventListener('click', () => {
 function download(filename, type, serialize) {
   const selected = selectedSummaries();
   if (pending || selected.length < 2) return;
+  const error = $('export-error');
+  error.textContent = '';
   try {
     const text = serialize(selected);
     if (!text) throw new Error();
     downloadText(filename, text, type);
-    $('error').textContent = '';
   } catch {
-    $('error').textContent = '下载失败，请重试。';
+    error.textContent = '文件下载失败，请重试。';
+    if ($('exports').contains(document.activeElement)) error.scrollIntoView({ block: 'nearest' });
   }
 }
 $('btn-collection').addEventListener('click', () => {
@@ -502,6 +499,8 @@ function cancelImage() {
 
 saveImage.addEventListener('click', async () => {
   if (pending || imageRequest || input.disabled || saveImage.disabled) return;
+  const error = $('png-error');
+  error.textContent = '';
   const request = trendImage(selectedSummaries(), metric.value, baseline.value);
   imageRequest = request;
   saveImage.setAttribute('aria-disabled', 'true');
@@ -511,9 +510,10 @@ saveImage.addEventListener('click', async () => {
     if (request !== imageRequest) return;
     if (!blob) throw new Error();
     downloadBlob('jsferret-trend.png', blob);
-    $('error').textContent = '';
   } catch {
-    if (request === imageRequest) $('error').textContent = '图表保存失败，请重试或下载当前指标 HTML。';
+    if (request !== imageRequest) return;
+    error.textContent = '图表保存失败，请重试或下载当前指标 HTML。';
+    if (document.activeElement === saveImage) error.scrollIntoView({ block: 'nearest' });
   } finally {
     if (request === imageRequest) cancelImage();
   }

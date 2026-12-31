@@ -240,6 +240,11 @@ async function checkTrendImage(page) {
   assert.ok(await button.isDisabled());
   await page.selectOption('#baseline', 'previous');
   await page.evaluate(() => window.finishImage());
+  await drop(page, '#source', '{}');
+  await page.waitForSelector('#error:not(:empty)');
+  const importError = await page.innerText('#error');
+  assert.match(importError, /本批未导入/);
+  assert.equal(await page.textContent('#png-error'), '');
   // 浏览器在重负载时可能返回占位图。错误可重试，明确禁止下载错误尺寸。
   await page.evaluate(() => {
     const encode = HTMLCanvasElement.prototype.toBlob;
@@ -251,8 +256,11 @@ async function checkTrendImage(page) {
     };
   });
   await button.press('Enter');
-  await page.waitForSelector('#error:not(:empty)');
-  assert.match(await page.innerText('#error'), /图表保存失败/);
+  await page.waitForSelector('#png-error:not(:empty)');
+  assert.match(await page.innerText('#png-error'), /图表保存失败.*重试.*HTML/);
+  assert.equal(await page.innerText('#error'), importError);
+  assert.equal(await page.textContent('#export-error'), '');
+  assert.ok(await button.evaluate((element) => element === document.activeElement));
   assert.ok(await button.isEnabled());
   const file = await downloadFile(page, () => button.press('Enter'));
   const image = await readFile(await file.path());
@@ -260,7 +268,8 @@ async function checkTrendImage(page) {
   page.off('download', count);
   assert.equal(image.readUInt32BE(16), 1600);
   assert.equal(image.readUInt32BE(20), 900);
-  assert.ok(await page.isHidden('#error'));
+  assert.equal(await page.textContent('#png-error'), '');
+  assert.equal(await page.innerText('#error'), importError);
 }
 
 async function checkMetricSelection(page, dialog, table, original) {

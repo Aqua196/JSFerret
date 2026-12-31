@@ -1,7 +1,7 @@
 import { validatedUndatedSummaries } from '../core/summary.js';
 import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
-import { signedChange, trendDeltaLabel, trendMetricLabel } from '../shared/report-metrics.js';
+import { signedChange, trendMetricLabel } from '../shared/report-metrics.js';
 import { drawSeries } from './chart.js';
 
 const palette = {
@@ -12,8 +12,8 @@ const ink = '#15273e';
 const width = 1600;
 const height = 900;
 
-function drawHeader(ctx, trend, label, baseline) {
-  const { points, latest, minimum, peak } = trend;
+function drawHeader(ctx, trend, label) {
+  const { points, latest, change, minimum, peak } = trend;
   ctx.textBaseline = 'middle';
   ctx.fillStyle = ink;
   ctx.font = 'bold 26px ' + palette.fontFamily;
@@ -26,7 +26,7 @@ function drawHeader(ctx, trend, label, baseline) {
   ctx.fillRect(32, 70, 736, 1);
   ctx.textAlign = 'left';
   const metrics = [
-    ['末份值', latest], ['末份' + trendDeltaLabel(baseline), signedChange(points.at(-1).delta)],
+    ['末份值', latest], ['末份较首份', signedChange(change)],
     ['最小值', minimum], ['最大值', peak],
   ];
   for (const [index, [title, value]] of metrics.entries()) {
@@ -82,6 +82,9 @@ function drawNotes(ctx, trend, baseline) {
   if (baseline === 'first') {
     const first = points[0].value;
     coverage.push(first === null ? '首份基准未知' : '首份基准 ' + first);
+  } else {
+    const delta = points.at(-1).delta;
+    coverage.push(delta === null ? '末份较上一份未知' : '末份较上一份 ' + signedChange(delta));
   }
   ctx.fillStyle = '#f3f6fb';
   ctx.fillRect(0, 376, 800, 74);
@@ -106,7 +109,7 @@ export async function trendImage(summaries, metric, baseline) {
   ctx.scale(2, 2);
   ctx.fillStyle = palette.background;
   ctx.fillRect(0, 0, 800, 450);
-  drawHeader(ctx, trend, label, baseline);
+  drawHeader(ctx, trend, label);
   drawPlot(ctx, trend, baseline === 'first' ? trend.points[0].value : null);
   drawNotes(ctx, trend, baseline);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));

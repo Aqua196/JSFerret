@@ -2,6 +2,7 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
 import { parseSummaryFile, SUMMARY_MAX_BYTES } from '../../src/core/summary.js';
+import { REPORT_METRICS } from '../../src/shared/report-metrics.js';
 
 async function captureTimeline(page, filename) {
   const viewport = page.viewportSize();
@@ -387,6 +388,11 @@ export async function checkTrends({ context, extension, shots, check, protectedT
       await metrics.getByRole('button', { name: /丢弃发现.*已知值 0.*缺 1 份/ }).isVisible() &&
       await metrics.locator('[aria-current="true"]').getAttribute('value') === 'counts.total');
     await captureTimeline(page, path.join(shots, 'trends-overview.png'));
+    const order = REPORT_METRICS.map(({ group, key }) => group + '.' + key);
+    const offered = await page.locator('#metric option').evaluateAll((options) => options.map((item) => item.value));
+    const shown = await choices.evaluateAll((buttons) => buttons.map((button) => button.value));
+    check('趋势指标：菜单和概览均沿用报告与命令行的顺序',
+      offered.join() === order.join() && shown.join() === order.filter((key) => shown.includes(key)).join());
     await dropped.press('Enter');
     check('摘要趋势：概览选择后收起，聚焦指标并定位到对应趋势图',
       await page.inputValue('#metric') === 'losses.droppedFiles' && await choices.first().isHidden() &&
@@ -520,8 +526,33 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     check('摘要趋势：折叠面板及无效追加保留筛选，并标明实际下载范围',
       await page.isHidden('#range-panel') && await page.isVisible('#error') && await rows.count() === 4 &&
       (await page.innerText('#range-note')).includes('第 3 至 6 份'));
-    const collection = parseSummaryFile(await downloadText(page, '#btn-collection'));
+    const importError = await error();
+    await page.evaluate(() => {
+      const create = URL.createObjectURL;
+      URL.createObjectURL = () => {
+        URL.createObjectURL = create;
+        throw new Error('private-fragment-marker');
+      };
+      const encode = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (done) {
+        HTMLCanvasElement.prototype.toBlob = encode;
+        done(null);
+      };
+    });
+    await page.press('#btn-csv', 'Enter');
+    const exportError = await page.innerText('#export-error');
+    check('摘要趋势：文件下载失败保留追加提示和键盘焦点',
+      /下载失败.*重试/.test(exportError) && await error() === importError && protectedText(await page.content()) &&
+      await page.evaluate(() => document.activeElement.id === 'btn-csv'));
+    await page.press('#btn-png', 'Enter');
+    await page.waitForSelector('#png-error:not(:empty)');
+    const pngError = await page.innerText('#png-error');
+    check('摘要趋势：保存图表失败独立提示，保留导入和下载错误',
+      /图表保存失败/.test(pngError) && await page.innerText('#export-error') === exportError && await error() === importError);
     const csv = (await downloadText(page, '#btn-csv')).trim().split('\r\n').slice(1);
+    check('摘要趋势：重试 CSV 成功只清除文件下载错误',
+      !await page.textContent('#export-error') && await page.innerText('#png-error') === pngError && await error() === importError);
+    const collection = parseSummaryFile(await downloadText(page, '#btn-collection'));
     check('摘要趋势：CSV 和匿名合集只含范围内的有序记录',
       collection?.map((item) => item.counts.api).join() === '35,60,75,59' && csv.length === 4 &&
       csv.every((row, i) => row.split(',')[0] === collection[i].exportedAt && Number(row.split(',')[3]) === collection[i].counts.api));
@@ -540,6 +571,8 @@ export async function checkTrends({ context, extension, shots, check, protectedT
     await page.emulateMedia({ media: 'screen' });
     await page.press('#btn-range', 'Enter');
     await page.press('#btn-range-clear', 'Enter');
+    check('摘要趋势：切换范围清除旧图表的错误，保留追加提示',
+      !await page.textContent('#png-error') && await error() === importError);
     check('摘要趋势：显示全部后恢复完整序列并聚焦起点', (await values()).join() === amounts.join() &&
       await page.isDisabled('#btn-range-clear') && await page.evaluate(() => document.activeElement.id === 'range-start'));
     await page.selectOption('#metric', 'losses.droppedFiles');
