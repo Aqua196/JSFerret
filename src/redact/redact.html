@@ -76,10 +76,13 @@
     </section>
     <div id="print-batch"></div>
     <dialog id="organize" aria-labelledby="organize-title" aria-describedby="organize-help">
-      <h2 id="organize-title">整理摘要</h2>
+      <div class="heading">
+        <h2 id="organize-title">整理摘要</h2>
+        <button id="organize-first" type="button" aria-controls="organize-list" aria-describedby="organize-matches" hidden>每组保留首份</button>
+      </div>
       <p id="organize-help" class="hint">
         <span>按勾选和序号更新预览、下载和打印。</span>
-        <span id="organize-matches" hidden>同组统计、阈值和状态相同，忽略导出时间。内容可能不同，请勾选要保留的摘要。</span>
+        <span id="organize-matches" hidden>同组统计、阈值和状态相同，忽略导出时间，内容可能不同。首份指组内当前首个勾选项。</span>
       </p>
       <div class="heading organize-actions">
         <label><input id="organize-all" type="checkbox" aria-controls="organize-list" autofocus>全选</label>

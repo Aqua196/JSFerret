@@ -208,7 +208,8 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await load(exportSummaryCollection(changed));
     await page.press('#btn-organize', 'Enter');
     check('整理摘要：总数相同但明细计数、阈值、状态或旧版缺失值不同，省略分组提示',
-      await page.isHidden('#organize-matches') && !await page.locator('.organize-group').count());
+      await page.isHidden('#organize-matches') && await page.isHidden('#organize-first') &&
+      !await page.locator('.organize-group').count());
     await page.keyboard.press('Escape');
     const reverseKeys = (item) => Object.fromEntries(Object.entries(item).reverse());
     const reordered = reverseKeys({
@@ -217,11 +218,24 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     });
     await load(exportSummaryCollection([common, legacyCounts, reordered, ...changed.slice(2), legacyCounts]));
     const matches = page.locator('#organize-list .organize-group');
+    const keepFirst = page.getByRole('button', { name: '每组保留首份' });
+    const checked = page.locator('#organize-list input:checked');
     await page.press('#btn-organize', 'Enter');
     check('整理摘要：导出时间不同或字段顺序不同，仍按统计和状态分组',
       (await matches.allTextContents()).join() === 'A 组,B 组,A 组,B 组' &&
-      await page.locator('#organize-list time').count() === changed.length + 2);
+      await page.locator('#organize-list time').count() === changed.length + 2 &&
+      await keepFirst.getAttribute('aria-describedby') === 'organize-matches');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    check('整理摘要：键盘保留每组勾选首份后焦点稳定，反馈取消数量，未分组项保持勾选',
+      await page.isVisible('#organize-first:focus') && await keepFirst.isDisabled() &&
+      await checked.count() === changed.length && await page.isChecked('#organize-list li:first-child input') &&
+      await page.isChecked('#organize-list li:nth-child(2) input') &&
+      (await page.textContent('#organize-status')).includes('已取消勾选 2 份'));
     await page.keyboard.press('Escape');
+    check('整理摘要：取消批量勾选操作后整批保留，焦点返回整理按钮',
+      await page.isVisible('#btn-organize:focus') && await page.isHidden('#organized') &&
+      await page.locator('#summary option').count() === changed.length + 2);
     await page.check('#hide-time');
     await page.press('#btn-organize', 'Enter');
     check('整理摘要：隐藏时间后分组可由读屏识别，默认保留所有摘要',
@@ -231,9 +245,26 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       /忽略导出时间.*内容可能不同/.test(await page.innerText('#organize-matches')));
     await page.press('#organize-reverse', 'Enter');
     await page.press('#organize-list li:first-child input', 'Space');
+    await page.press('#organize-list li:nth-child(2) input', 'Space');
     check('整理摘要：倒序并手动调整勾选时分组跟随原摘要',
       (await matches.allTextContents()).join() === 'B 组,A 组,B 组,A 组');
+    await keepFirst.press('Enter');
+    check('整理摘要：按倒序保留各组首个已勾选项，手动取消的同组项和独立项均不重选',
+      await checked.count() === changed.length - 1 && await keepFirst.isDisabled() &&
+      await page.locator('#organize-all').evaluate((box) => box.indeterminate) &&
+      await page.locator('#organize-list li').evaluateAll((rows) => rows.every((row, index) =>
+        Number(row.dataset.index) === rows.length - index - 1 &&
+        row.querySelector('input').checked === (index >= 2 && index < rows.length - 1))) &&
+      (await page.textContent('#organize-status')).includes('已取消勾选 1 份') &&
+      !await page.locator('time, [datetime]').count());
+    await page.press('#organize-list li:last-child input', 'Space');
+    check('整理摘要：可以手动重选并再次按组整理', await keepFirst.isEnabled() &&
+      await checked.count() === changed.length);
+    await keepFirst.press('Enter');
     await page.press('#organize-apply', 'Enter');
+    check('整理摘要：仅在应用后更新预览，保持隐藏时间',
+      await page.locator('#summary option').count() === changed.length - 1 &&
+      await page.isChecked('#hide-time') && !await page.locator('time, [datetime]').count());
     await page.keyboard.press('Control+z');
     await page.uncheck('#hide-time');
     const firstTime = await page.getAttribute('#meta time', 'datetime');
@@ -265,6 +296,14 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await page.press('#organize-apply', 'Enter');
     check('整理摘要：30 份相同统计在移动后仍独立保留', await page.locator('#summary option').count() === 30 &&
       await page.isVisible('#btn-undo-organize') && await page.isHidden('#btn-append'));
+    await page.press('#btn-organize', 'Enter');
+    await keepFirst.press('Enter');
+    check('整理摘要：短窗中 30 份同组可一次保留首份，状态与应用按钮可见',
+      await checked.count() === 1 && await page.isChecked('#organize-list li:first-child input') &&
+      (await page.textContent('#organize-status')).includes('已取消勾选 29 份') &&
+      await page.locator('#organize').evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth &&
+        dialog.scrollHeight <= dialog.clientHeight));
+    await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 980, height: 920 });
     await page.setInputFiles('#file', [file(full), file(saved.text)]);
     await page.waitForSelector('#error:not(:empty)');

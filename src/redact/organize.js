@@ -29,11 +29,11 @@ function groupRows(summaries) {
   return { rows, groupCount };
 }
 
-function makeRow({ summary, index, metrics, group }, current, hideTime) {
+function makeRow({ summary, index, metrics, group = '' }, current, hideTime) {
   const name = `原第 ${index + 1} 份`;
   const counts = `发现 ${metrics.counts.total} · 文件 ${metrics.files.total}`;
   const status = `最低置信度为${CONFIDENCE_TEXT[summary.minConfidence]} · ${reportStatus(summary)}`;
-  return h('li', { dataset: { index } },
+  return h('li', { dataset: { index, group } },
     h('label', {},
       h('input', { type: 'checkbox', checked: true, autocomplete: 'off' }),
       h('span', { class: 'organize-details' },
@@ -47,11 +47,24 @@ function makeRow({ summary, index, metrics, group }, current, hideTime) {
   );
 }
 
+function laterInGroup(rows) {
+  const seen = new Set();
+  const later = [];
+  for (const row of rows) {
+    const { group } = row.dataset;
+    if (!group) continue;
+    if (seen.has(group)) later.push(row);
+    else seen.add(group);
+  }
+  return later;
+}
+
 // 草稿中只移动行和切换勾选。即使计数、时间完全相同，也按原下标区分两份摘要。
 export function createOrganizer(dialog, onApply) {
   const $ = (name) => dialog.querySelector('#organize-' + name);
   const list = $('list');
   const all = $('all');
+  const first = $('first');
   const apply = $('apply');
 
   function selected() {
@@ -64,8 +77,11 @@ export function createOrganizer(dialog, onApply) {
     const total = list.childElementCount;
     all.checked = count === total;
     all.indeterminate = count > 0 && count < total;
+    // 操作后保留键盘焦点，重新勾选同组摘要时即可再次使用。
+    first.setAttribute('aria-disabled', String(!laterInGroup(kept).length));
     apply.disabled = !count || (count === total && kept.every((row, i) => Number(row.dataset.index) === i));
-    $('status').textContent = message + (count ? `保留 ${count} / ${total} 份` : '请至少保留一份摘要');
+    const status = count ? `保留 ${count} / ${total} 份` : '请至少保留一份摘要';
+    $('status').replaceChildren(message, h('span', {}, status));
     for (const row of list.children) {
       const field = row.querySelector('select');
       const index = kept.indexOf(row);
@@ -82,6 +98,12 @@ export function createOrganizer(dialog, onApply) {
   all.addEventListener('change', () => {
     for (const box of list.querySelectorAll('input')) box.checked = all.checked;
     update();
+  });
+  first.addEventListener('click', () => {
+    const later = laterInGroup(selected());
+    if (!later.length) return;
+    for (const row of later) row.querySelector('input').checked = false;
+    update(`已取消勾选 ${later.length} 份。`);
   });
   list.addEventListener('change', ({ target }) => {
     if (!target.matches('select')) return update();
@@ -114,6 +136,7 @@ export function createOrganizer(dialog, onApply) {
     dialog.close();
     list.replaceChildren();
     $('matches').hidden = true;
+    first.hidden = true;
     $('status').textContent = '';
     all.checked = false;
     all.indeterminate = false;
@@ -134,6 +157,7 @@ export function createOrganizer(dialog, onApply) {
     const { rows, groupCount } = groupRows(summaries);
     $('time').hidden = hideTime;
     $('matches').hidden = !groupCount;
+    first.hidden = !groupCount;
     list.replaceChildren(...rows.map((row) => makeRow(row, current === row.index, hideTime)));
     update();
     dialog.showModal();
