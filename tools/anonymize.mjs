@@ -3,26 +3,31 @@
 // node tools/anonymize.mjs --csv < report.json > summary.csv
 // node tools/anonymize.mjs --csv --hide-time --collection a.json b.json > summaries.csv
 // node tools/anonymize.mjs --compare < summaries.json > comparison.csv
-// node tools/anonymize.mjs --compare --hide-time --collection a.json b.json > comparison.csv
-import { constants, writeFileSync } from 'node:fs';
+// node tools/anonymize.mjs --compare --hide-time --output comparison.csv --collection a.json b.json
+import { randomUUID } from 'node:crypto';
+import { closeSync, constants, fsyncSync, linkSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { MAX_REPORT_BYTES, readReportFile, STRUCTURE_LIMIT_MESSAGE } from '../src/core/anonymize.js';
 import { exportSummaryFile, MAX_SUMMARIES } from '../src/core/summary.js';
 import { exportComparisonCSV, exportTrendsCSV } from '../src/shared/report-csv.js';
 
 const tooLarge = '报告超过 16 MiB。';
 const regularFile = '请选择本地常规文件。';
+const remotePath = /^([/\\]{2}|[a-z][a-z\d+.-]*:\/\/)/i;
 const tooMany = `展开后摘要总数超过 ${MAX_SUMMARIES} 份，请减少输入。`;
 const usage = `用法
-  node tools/anonymize.mjs [--csv | --compare] [--hide-time] < report.json
-  node tools/anonymize.mjs [--csv | --compare] [--hide-time] --collection first.json second.json ...
+  node tools/anonymize.mjs [--csv | --compare] [--hide-time] [--output FILE] < report.json
+  node tools/anonymize.mjs [--csv | --compare] [--hide-time] [--output FILE] --collection first.json second.json ...
 
 输入一份完整报告、匿名摘要或合集，或用 --collection 按顺序处理 2 至 ${MAX_SUMMARIES} 个本地文件。
 完整报告每份最多 16 MiB，摘要和合集每份最多 32 KiB，展开后合计最多 ${MAX_SUMMARIES} 份摘要。
 默认输出保留原导出时间的匿名 JSON。输出选项请放在 --collection 之前。
-  --csv        按输入顺序输出全部指标的 CSV，每份摘要一行。
-  --compare    展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
-  --hide-time  仅用于以上两种 CSV，省略默认的 UTC 时间。--csv 首列改为从 1 开始的序号。`;
+  --csv          按输入顺序输出全部指标的 CSV，每份摘要一行。
+  --compare      展开后须恰好 2 份摘要，依次作为 A 和 B，输出含差值（B−A）的对比 CSV。
+  --hide-time    仅用于以上两种 CSV，省略默认的 UTC 时间。--csv 首列改为从 1 开始的序号。
+  --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。目录需支持硬链接。
+                 省略此选项时写入标准输出。`;
 
 async function readReport(stream) {
   try {
@@ -46,7 +51,7 @@ async function readReport(stream) {
 }
 
 async function readLocal(path) {
-  if (/^([/\\]{2}|[a-z][a-z\d+.-]*:\/\/)/i.test(path)) return { error: regularFile };
+  if (remotePath.test(path)) return { error: regularFile };
   // 非阻塞打开避免等待管道写端。检查和读取使用同一描述符，读取时仍逐块计数。
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
@@ -59,6 +64,28 @@ async function readLocal(path) {
   }
 }
 
+function saveNewFile(path, output) {
+  const temporary = join(dirname(path), '.jsferret-' + randomUUID() + '.tmp');
+  const fd = openSync(temporary, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, output);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    // 完整写入后才创建目标名称。并发写入同一目标时，只有一个硬链接能创建成功。
+    linkSync(temporary, path);
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch (error) {
+      // 清理失败不能掩盖发布结果，尤其是已成功创建的目标文件。
+      if (error.code !== 'ENOENT') console.error('临时文件清理失败，请检查输出目录中的 .jsferret-*.tmp 文件。');
+    }
+  }
+}
+
 async function run() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--help') {
@@ -68,6 +95,15 @@ async function run() {
   const collection = args.indexOf('--collection');
   const options = collection < 0 ? args : args.slice(0, collection);
   const paths = collection < 0 ? null : args.slice(collection + 1);
+  if (paths?.includes('--output')) return usage;
+  const outputIndex = options.indexOf('--output');
+  let outputPath;
+  if (outputIndex !== -1) {
+    outputPath = options[outputIndex + 1];
+    if (!outputPath || outputPath.startsWith('-')) return usage;
+    if (remotePath.test(outputPath)) return '请选择本地输出文件。';
+    options.splice(outputIndex, 2);
+  }
   if (new Set(options).size !== options.length) return usage;
   if (options.some((flag) => !['--csv', '--compare', '--hide-time'].includes(flag))) return usage;
   const csv = options.includes('--csv');
@@ -105,8 +141,11 @@ async function run() {
     output = json + '\n';
   }
   try {
-    writeFileSync(1, output);
-  } catch {
+    if (outputPath) saveNewFile(outputPath, output);
+    else writeFileSync(1, output);
+  } catch (error) {
+    if (outputPath && error.code === 'EEXIST') return '输出文件已存在，请选择新的文件名。';
+    if (outputPath) return '无法写入匿名统计摘要。请确认目标目录可写并支持硬链接。';
     return '无法写入匿名统计摘要。';
   }
 }

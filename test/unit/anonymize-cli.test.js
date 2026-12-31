@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, mkdtempSync, openSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync,
+} from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -24,8 +26,8 @@ const current = JSON.stringify(report);
 const { tool, exportedAt, page, minConfidence, counts, findings, files } = report;
 const old = JSON.stringify({ tool, exportedAt, page, minConfidence, counts, findings, files });
 
-function run(options, args = []) {
-  const result = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 8000, ...options });
+function run(options, args = [], nodeArgs = []) {
+  const result = spawnSync(process.execPath, [...nodeArgs, cli, ...args], { encoding: 'utf8', timeout: 8000, ...options });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
   return result;
@@ -109,6 +111,122 @@ function fixture(t) {
   return { directory, valid, other };
 }
 
+test('--output 写入的 JSON、趋势和对比 CSV 与标准输出逐字节一致，成功时保持静默', (t) => {
+  const { directory, valid, other } = fixture(t);
+  writeFileSync(other, old);
+  const batch = ['--collection', valid, other];
+  const cases = [
+    [[], [], '单份 摘要.json'],
+    [[], batch, '合集.json'],
+    [['--csv'], ['--hide-time', ...batch], '趋势.csv'],
+    [['--compare', '--hide-time'], batch, '对比.csv'],
+  ];
+  for (const [before, after, filename] of cases) {
+    const expected = run({ input: current }, [...before, ...after]);
+    assert.equal(expected.status, 0);
+    const result = run({ input: current, cwd: directory }, [...before, '--output', filename, ...after]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, '');
+    const path = join(directory, filename);
+    assert.equal(readFileSync(path, 'utf8'), expected.stdout);
+    if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o077, 0);
+  }
+  assert.equal(readdirSync(directory).length, cases.length + 2);
+});
+
+test('--output 拒绝覆盖输入文件、已有结果和悬空符号链接，且不泄漏路径', (t) => {
+  const { directory, valid, other } = fixture(t);
+  const batch = ['--collection', valid, valid];
+  writeFileSync(other, marker);
+  for (const path of [valid, other]) {
+    checkFailure(run({}, ['--output', path, ...batch]), /输出文件已存在/);
+  }
+  assert.equal(readFileSync(valid, 'utf8'), '\uFEFF' + current);
+  assert.equal(readFileSync(other, 'utf8'), marker);
+  if (process.platform !== 'win32') {
+    const link = join(directory, 'link');
+    symlinkSync(join(directory, 'missing'), link);
+    checkFailure(run({ input: current }, ['--output', link]), /输出文件已存在/);
+    assert.deepEqual(readdirSync(directory).sort(), ['link', basename(valid), basename(other)].sort());
+  }
+});
+
+test('--output 参数、输入或输出目录有误时不创建结果', (t) => {
+  const { directory, valid, other } = fixture(t);
+  for (const args of [
+    ['--output'], ['--output', ''], ['--output', '--csv'], ['--output', other, '--output', valid],
+    ['--output', '--collection', valid, valid], ['--collection', valid, valid, '--output', other],
+  ]) {
+    checkFailure(run({ input: current }, args), /用法/);
+  }
+  checkFailure(run({ input: marker }, ['--output', other]), /完整报告/);
+  checkFailure(run({ input: current }, ['--compare', '--output', other]), /恰好 2 份/);
+  checkFailure(run({}, ['--output', other, '--collection', valid, other]), /第 2 份报告/);
+  checkFailure(run({ input: current }, ['--output', 'https://' + marker + '.test/']), /本地输出/);
+  checkFailure(run({ input: current }, ['--output', join(other, 'out.json')]), /无法写入/);
+  assert.deepEqual(readdirSync(directory), [basename(valid)]);
+});
+
+// 仅在子进程中模拟磁盘报错，不依赖系统可用空间或权限。
+function failFileOperation(method) {
+  const preload = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const write = fs.writeFileSync;
+    const method = '${method}';
+    fs[method] = (fd, data) => {
+      if (method === 'writeFileSync') write(fd, data.slice(0, 8));
+      throw new Error('${marker}');
+    };
+    syncBuiltinESMExports();
+  `;
+  return ['--import', 'data:text/javascript,' + encodeURIComponent(preload)];
+}
+
+test('--output 写入部分字节、同步或创建硬链接时出错均清理临时文件', (t) => {
+  const { directory, valid, other } = fixture(t);
+  for (const method of ['writeFileSync', 'fsyncSync', 'linkSync']) {
+    checkFailure(run({ input: current }, ['--output', other], failFileOperation(method)), /无法写入/);
+    assert.deepEqual(readdirSync(directory), [basename(valid)]);
+  }
+});
+
+test('--output 清理临时文件失败时给出匿名提示，保留目标文件的真实写入结果', (t) => {
+  const { other } = fixture(t);
+  const args = ['--output', other];
+  const preload = failFileOperation('unlinkSync');
+  const saved = run({ input: current }, args, preload);
+  assert.equal(saved.status, 0);
+  assert.equal(saved.stdout, '');
+  assert.match(saved.stderr, /临时文件清理失败/);
+  assert.ok(!saved.stderr.includes(marker));
+  const conflict = run({ input: old }, args, preload);
+  checkFailure(conflict, /输出文件已存在/);
+  assert.match(conflict.stderr, /临时文件清理失败/);
+  assert.equal(readFileSync(other, 'utf8'), run({ input: current }).stdout);
+});
+
+test('--output 并发写入同一目标时只有一个进程成功，结果完全来自获胜者', async (t) => {
+  const { directory, valid, other } = fixture(t);
+  const results = await Promise.all([current, old].map(async (input) => {
+    const child = spawn(process.execPath, [cli, '--output', other], { timeout: 8000 });
+    child.stdin.end(input);
+    const [[status, signal], stdout, stderr] = await Promise.all([
+      once(child, 'close'), text(child.stdout), text(child.stderr),
+    ]);
+    assert.equal(signal, null);
+    return { status, stdout, stderr, input };
+  }));
+  assert.deepEqual(results.map((item) => item.status).sort(), [0, 1]);
+  const winner = results.find((item) => item.status === 0);
+  assert.equal(winner.stdout, '');
+  assert.equal(winner.stderr, '');
+  checkFailure(results.find((item) => item !== winner), /输出文件已存在/);
+  assert.equal(readFileSync(other, 'utf8'), run({ input: winner.input }).stdout);
+  assert.deepEqual(readdirSync(directory).sort(), [basename(valid), basename(other)].sort());
+});
+
 test('批量脱敏按参数顺序保存 2 至 30 份新旧报告，保留重复项', (t) => {
   const { valid, other } = fixture(t);
   const earlier = old.replace(exportedAt, '2025-01-02T03:04:05.000Z');
@@ -142,6 +260,7 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /--collection/);
   assert.match(help.stdout, /--compare.*2 份.*B−A/);
   assert.match(help.stdout, /--hide-time.*序号/);
+  assert.match(help.stdout, /--output FILE.*拒绝覆盖/);
   assert.match(help.stdout, /32 KiB/);
   assert.ok(!help.stdout.includes(marker));
   checkFailure(run({ input: current }, ['--help', marker]), /用法/);
