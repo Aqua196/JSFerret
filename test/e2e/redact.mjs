@@ -178,6 +178,61 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
     await load(JSON.stringify(early));
     check('报告预览：无版本号摘要保留旧格式和未知计数', (await page.innerText('#warning')).includes('旧版摘要') &&
       (await save()).summary?.truncatedFiles === null && await page.locator('td').getByText('—').count() === 1);
+    const common = {
+      ...saved.summary, minConfidence: 'low', incomplete: true, frozen: false, slim: false,
+      truncatedFiles: 0, droppedFiles: 0, droppedFindings: 0,
+      counts: { api: 1, url: 0, domain: 0, ip: 0, secret: 0, pii: 0 },
+      confidence: { high: 1, medium: 0, low: 0 },
+      files: { ok: 1, cached: 0, queued: 0, running: 0, skipped: 0, blocked: 0, error: 0 },
+    };
+    const legacyCounts = {
+      ...early, minConfidence: common.minConfidence, incomplete: true,
+      droppedFiles: 0, droppedFindings: 0, counts: common.counts, confidence: common.confidence, files: common.files,
+    };
+    const changed = [
+      common, legacyCounts, { ...common, minConfidence: 'high' }, { ...common, incomplete: false },
+      { ...common, frozen: true }, { ...common, slim: true }, { ...common, droppedFiles: 1 },
+      { ...common, droppedFindings: 1 }, { ...common, truncatedFiles: 1 },
+      { ...common, counts: { ...common.counts, api: 0, url: 1 } },
+      { ...common, confidence: { ...common.confidence, high: 0, medium: 1 } },
+      { ...common, files: { ...common.files, ok: 0, cached: 1 } },
+    ];
+    await load(exportSummaryCollection(changed));
+    await page.press('#btn-organize', 'Enter');
+    check('整理摘要：总数相同但明细计数、阈值、状态或旧版缺失值不同，省略分组提示',
+      await page.isHidden('#organize-matches') && !await page.locator('.organize-group').count());
+    await page.keyboard.press('Escape');
+    const reverseKeys = (item) => Object.fromEntries(Object.entries(item).reverse());
+    const reordered = reverseKeys({
+      ...common, exportedAt: later.exportedAt, counts: reverseKeys(common.counts),
+      confidence: reverseKeys(common.confidence), files: reverseKeys(common.files),
+    });
+    await load(exportSummaryCollection([common, legacyCounts, reordered, ...changed.slice(2), legacyCounts]));
+    const matches = page.locator('#organize-list .organize-group');
+    await page.press('#btn-organize', 'Enter');
+    check('整理摘要：导出时间不同或字段顺序不同，仍按统计和状态分组',
+      (await matches.allTextContents()).join() === 'A 组,B 组,A 组,B 组' &&
+      await page.locator('#organize-list time').count() === changed.length + 2);
+    await page.keyboard.press('Escape');
+    await page.check('#hide-time');
+    await page.press('#btn-organize', 'Enter');
+    check('整理摘要：隐藏时间后分组可由读屏识别，默认保留所有摘要',
+      (await matches.allTextContents()).join() === 'A 组,B 组,A 组,B 组' &&
+      await page.getByRole('checkbox', { name: /A 组/ }).count() === 2 && await page.isChecked('#organize-all') &&
+      await page.isDisabled('#organize-apply') && !await page.locator('time, [datetime]').count() &&
+      /忽略导出时间.*内容可能不同/.test(await page.innerText('#organize-matches')));
+    await page.press('#organize-reverse', 'Enter');
+    await page.press('#organize-list li:first-child input', 'Space');
+    check('整理摘要：倒序并手动调整勾选时分组跟随原摘要',
+      (await matches.allTextContents()).join() === 'B 组,A 组,B 组,A 组');
+    await page.press('#organize-apply', 'Enter');
+    await page.keyboard.press('Control+z');
+    await page.uncheck('#hide-time');
+    const firstTime = await page.getAttribute('#meta time', 'datetime');
+    await page.selectOption('#summary', '2');
+    check('整理摘要：撤销后保留两份同组摘要各自的原时间',
+      await page.locator('#summary option').count() === changed.length + 2 && firstTime === common.exportedAt &&
+      await page.getAttribute('#meta time', 'datetime') === later.exportedAt);
     await load(saved.text.padEnd(32769));
     check('报告预览：摘要超过 32 KiB 时禁止下载', await cleared() && (await page.innerText('#error')).includes('32 KiB'));
     const full = exportSummaryCollection(Array(30).fill(saved.summary));
@@ -188,6 +243,9 @@ export async function checkRedaction({ context, popup, report, shots, check, pro
       await page.isEnabled('#btn-collection') && await page.isEnabled('#btn-pick'));
     await page.setViewportSize({ width: 320, height: 242 });
     await page.press('#btn-organize', 'Enter');
+    check('整理摘要：短窗中 30 份统计相同的摘要仍可分别勾选',
+      await matches.count() === 30 && await page.locator('#organize-list input:checked').count() === 30 &&
+      await page.locator('#organize').evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth));
     await page.locator('#organize-list select').last().selectOption('2');
     check('整理摘要：短窗中可将相同的第 30 份移动到第 2 份，焦点完整可见',
       await page.locator('#organize-list li:nth-child(2) select:focus').evaluate((field) => {

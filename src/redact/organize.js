@@ -1,21 +1,45 @@
+import { summaryCompleteness, summaryMetrics } from '../core/summary.js';
 import { h } from '../shared/dom.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
-import { reportStatus } from '../shared/report-metrics.js';
+import { REPORT_METRICS, reportStatus } from '../shared/report-metrics.js';
 import { formatReportTime } from '../shared/report-time.js';
 
-function sum(group) {
-  return Object.values(group).reduce((total, value) => total + value, 0);
+// 只按固定顺序读取统计和状态，保留旧版的未知值。组号跟随原始行，排序、取消勾选时不变。
+function groupRows(summaries) {
+  const groups = new Map();
+  const rows = summaries.map((summary, index) => {
+    const metrics = summaryMetrics(summary);
+    const signature = JSON.stringify([
+      summary.minConfidence, summaryCompleteness(summary), summary.frozen, summary.slim,
+      ...REPORT_METRICS.map(({ group, key }) => metrics[group][key]),
+    ]);
+    const row = { summary, index, metrics };
+    if (!groups.has(signature)) groups.set(signature, []);
+    groups.get(signature).push(row);
+    return row;
+  });
+  let groupCount = 0;
+  for (const matches of groups.values()) {
+    if (matches.length < 2) continue;
+    // 每批最多 30 份，至多 15 组。用字母与列表中的原序号和新序号区分。
+    const letter = String.fromCharCode('A'.charCodeAt(0) + groupCount);
+    for (const row of matches) row.group = letter;
+    groupCount++;
+  }
+  return { rows, groupCount };
 }
 
-function makeRow(summary, index, current, hideTime) {
+function makeRow({ summary, index, metrics, group }, current, hideTime) {
   const name = `原第 ${index + 1} 份`;
-  const counts = `发现 ${sum(summary.counts)} · 文件 ${sum(summary.files)}`;
+  const counts = `发现 ${metrics.counts.total} · 文件 ${metrics.files.total}`;
   const status = `最低置信度为${CONFIDENCE_TEXT[summary.minConfidence]} · ${reportStatus(summary)}`;
   return h('li', { dataset: { index } },
     h('label', {},
       h('input', { type: 'checkbox', checked: true, autocomplete: 'off' }),
       h('span', { class: 'organize-details' },
-        h('strong', {}, name, current && h('span', { class: 'chip accent' }, '当前预览')),
+        h('strong', {}, name,
+          group && h('span', { class: 'chip organize-group' }, `${group} 组`),
+          current && h('span', { class: 'chip accent' }, '当前预览')),
         h('span', {}, counts),
         !hideTime && h('time', { datetime: summary.exportedAt }, formatReportTime(summary.exportedAt)),
         h('span', { class: 'hint' }, status))),
@@ -89,6 +113,7 @@ export function createOrganizer(dialog, onApply) {
   function close() {
     dialog.close();
     list.replaceChildren();
+    $('matches').hidden = true;
     $('status').textContent = '';
     all.checked = false;
     all.indeterminate = false;
@@ -106,8 +131,10 @@ export function createOrganizer(dialog, onApply) {
   });
 
   function open(summaries, current, hideTime) {
+    const { rows, groupCount } = groupRows(summaries);
     $('time').hidden = hideTime;
-    list.replaceChildren(...summaries.map((item, index) => makeRow(item, index, current === index, hideTime)));
+    $('matches').hidden = !groupCount;
+    list.replaceChildren(...rows.map((row) => makeRow(row, current === row.index, hideTime)));
     update();
     dialog.showModal();
     list.scrollTop = 0;
