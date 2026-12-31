@@ -6,8 +6,10 @@ import {
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
+import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { exportTrendsCSV } from '../shared/report-csv.js';
 import { exportReportHTML } from '../shared/report-html.js';
+import { exportSummaryMarkdown } from '../shared/report-markdown.js';
 import { REPORT_GROUPS } from '../shared/report-metrics.js';
 import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { createOrganizer } from './organize.js';
@@ -30,6 +32,10 @@ let summaries = [];
 let previous = null;
 let beforeEdit = null;
 let resultScope = new AbortController();
+const closeMarkdown = bindMarkdown($('btn-markdown'), {
+  title: '当前摘要', filename: 'jsferret-summary.md',
+  render: () => exportSummaryMarkdown(summaries[preview.selectedIndex]),
+});
 
 function table(title, labels, counts) {
   const rows = Object.entries(labels).map(([key, label]) =>
@@ -68,6 +74,7 @@ function summaryContent(summary) {
 }
 
 function renderSummary() {
+  closeMarkdown();
   const summary = summaries[preview.selectedIndex];
   if (!summary) return;
   const { meta, warning, tables } = summaryContent(summary);
@@ -137,6 +144,7 @@ function showResults(results, selectedIndex, undo = null) {
   $('btn-csv').disabled = false;
   $('btn-csv').textContent = batch ? '下载全部 CSV' : '下载 CSV';
   $('btn-html').disabled = false;
+  $('btn-markdown').disabled = false;
   $('btn-html').textContent = batch ? `下载 ${summaries.length} 份无时间 HTML` : '下载无时间 HTML';
   $('btn-print').disabled = false;
   renderPreview(selectedIndex);
@@ -209,6 +217,7 @@ export function clear() {
 }
 
 function resetPreview() {
+  closeMarkdown();
   organizer.close();
   showUndo(null);
   cancelFilePicker();
@@ -248,6 +257,7 @@ function resetPreview() {
   $('btn-csv').disabled = true;
   $('btn-csv').textContent = '下载 CSV';
   $('btn-html').disabled = true;
+  $('btn-markdown').disabled = true;
   $('btn-html').textContent = '下载无时间 HTML';
   $('btn-clear').disabled = !hideTime.checked;
   $('btn-pick').textContent = '选择 JSON 文件';

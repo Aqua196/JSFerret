@@ -4,9 +4,11 @@ import { MAX_TREND_SUMMARIES, mergeTrendFiles, summaryTrend, trendOverview, tren
 import { downloadText, h } from '../shared/dom.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { CONFIDENCE_TEXT, FILE_STATUS_TEXT } from '../shared/format.js';
+import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { exportTrendMetricCSV, exportTrendsCSV } from '../shared/report-csv.js';
 import { exportTrendMetricHTML } from '../shared/report-html.js';
-import { LOSS_LABELS, reportStatus, trendMetricLabel } from '../shared/report-metrics.js';
+import { exportOverviewMarkdown } from '../shared/report-markdown.js';
+import { LOSS_LABELS, reportStatus, signedChange, trendMetricLabel } from '../shared/report-metrics.js';
 import { formatReportTime, setTimePrivacy } from '../shared/report-time.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { createTrendChart } from './chart.js';
@@ -40,6 +42,10 @@ let summaries = [];
 let pending = null;
 let removed = null;
 let rangeScope = new AbortController();
+const closeMarkdown = bindMarkdown($('btn-markdown'), {
+  title: '区间指标概览', filename: 'jsferret-overview.md',
+  render: () => exportOverviewMarkdown(selectedSummaries()),
+});
 
 function metricGroup(group, label, keys) {
   return h('optgroup', { label }, keys.map((key) => {
@@ -56,18 +62,13 @@ metric.append(
 );
 const metricLabels = new Map(Array.from(metric.options, (option) => [option.value, option.textContent]));
 
-function change(value) {
-  if (value === null) return '—';
-  return value > 0 ? '+' + value : String(value);
-}
-
 function metricButton({ metric: key, changed, minimum, peak, change: delta, missingCount }) {
   const button = h('button', {
     type: 'button', value: key, 'aria-controls': metric.getAttribute('aria-controls'),
   }, h('strong', {}, metricLabels.get(key)));
   if (peak >= 10000) button.className = 'wide-values';
   if (changed) {
-    let endpoints = '较首份 ' + change(delta);
+    let endpoints = '较首份 ' + signedChange(delta);
     if (delta === 0) endpoints = '波动后持平';
     if (delta === null) endpoints = '首尾差未知';
     button.append(h('span', {}, '最小 ' + minimum), h('span', {}, '最大 ' + peak), h('span', {}, endpoints));
@@ -97,7 +98,7 @@ function renderMetricList(selected) {
 function overview(trend, label) {
   if (trend.points.length < 2) return [];
   const fields = [
-    [hideTime.checked ? '末份值' : '最新值', trend.latest], ['较首份', change(trend.change)],
+    [hideTime.checked ? '末份值' : '最新值', trend.latest], ['较首份', signedChange(trend.change)],
     ['最小值', trend.minimum], ['最大值', trend.peak],
     ['已知', `${trend.knownCount} 份`], ['缺失', `${trend.missingCount} 份`],
   ];
@@ -123,7 +124,7 @@ function row({ summary, value, delta }, index, peak) {
       value !== null && h('meter', { min: 0, max: peak || 1, value, 'aria-hidden': 'true' }),
       h('span', { class: 'value' }, value ?? '—'),
     )),
-    h('td', { class: 'delta' }, change(delta)),
+    h('td', { class: 'delta' }, signedChange(delta)),
     h('td', { class: 'action' }, h('button', {
       type: 'button', 'aria-label': `移除${ordinal}摘要` + (time ? '，' + time : ''),
       onclick(event) {
@@ -187,6 +188,7 @@ function cancelTransfer() {
 }
 
 function controls(selected = selectedSummaries()) {
+  closeMarkdown();
   pick.disabled = !!pending || summaries.length === MAX_TREND_SUMMARIES;
   pick.textContent = summaries.length ? '追加摘要' : '导入摘要';
   $('btn-clear').disabled = !pending && !summaries.length && !removed && !hideTime.checked && !$('error').textContent;
@@ -198,6 +200,7 @@ function controls(selected = selectedSummaries()) {
   $('exports').hidden = selected.length < 2;
   $('btn-csv').disabled = disabled;
   $('btn-html').disabled = disabled;
+  $('btn-markdown').disabled = disabled;
   $('btn-metric-csv').disabled = disabled;
   $('btn-collection').disabled = disabled;
   const jsonLabel = hideTime.checked ? '下载序列 JSON' : '下载合集 JSON';

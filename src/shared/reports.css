@@ -72,6 +72,33 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
 :is(#tables, .summary-tables) :is(th, td) { padding: 6px 9px; text-align: right; }
 :is(#tables, .summary-tables) th:first-child { text-align: left; }
 
+#markdown-preview {
+  width: min(680px, 100vw - 24px);
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  padding: clamp(12px, 3vw, 20px);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+#markdown-preview::backdrop { background: rgb(10 18 30 / 45%); }
+#markdown-preview[open] { display: flex; flex-direction: column; gap: 12px; }
+#markdown-preview .heading { justify-content: flex-end; }
+#markdown-preview textarea {
+  width: 100%;
+  min-height: 5em;
+  height: min(48dvh, 400px);
+  padding: 10px;
+  font: 13px/1.6 var(--mono);
+  background: var(--bg-2);
+  resize: none;
+}
+#markdown-preview p { margin: 0; color: var(--fg-2); }
+#markdown-preview pre { display: none; }
+#markdown-preview [aria-disabled="true"] { opacity: 0.7; cursor: wait; }
+
 @media screen {
   body:has(#btn-print:disabled) #print-hint { display: none; }
   /* 导入后收起投放区域，给统计表和图表留出空间。 */
@@ -144,6 +171,20 @@ tbody tr:hover, tbody tr:focus-within { background: var(--accent-bg); }
     --warn-border: #825615;
   }
   body:has(#btn-print:disabled), #source, button, a, #feedback, p.hint, nav, .time-privacy { display: none; }
+  /* 预览时使用系统打印快捷键只输出当前的无时间正文。 */
+  body:has(#markdown-preview[open]) > :not(#markdown-preview),
+  #markdown-preview::backdrop, #markdown-preview > :not(pre) { display: none; }
+  #markdown-preview[open] {
+    display: block;
+    position: static;
+    width: auto;
+    max-height: none;
+    overflow: visible;
+    border: none;
+    padding: 0;
+    box-shadow: none;
+  }
+  #markdown-preview pre { display: block; margin: 0; font: 9pt/1.5 var(--mono); white-space: pre-wrap; }
   body { max-width: none; padding: 0; font-size: 10pt; }
   header { margin-bottom: 3mm; }
   main, section + section { border: 0; }

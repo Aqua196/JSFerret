@@ -60,6 +60,11 @@
 
 * { box-sizing: border-box; }
 
+@media screen {
+  /* 预览、整理或处理设置冲突时，滚到对话框边缘后保持原页位置。 */
+  html:has(dialog[open]) { overflow: hidden; }
+}
+
 /* 让 hidden 属性总是生效（否则会被 display: flex 等样式覆盖） */
 [hidden] { display: none !important; }
 

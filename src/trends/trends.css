@@ -4,7 +4,7 @@
 #exports {
   display: grid;
   align-items: stretch;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   flex-basis: 100%;
 }
 #exports span { display: block; color: var(--fg-2); font-size: 12px; }
@@ -209,9 +209,12 @@ meter::-moz-meter-bar { background: var(--accent); }
   #metric-list .wide-values span:not(.missing) { grid-column: 1 / -1; }
 }
 
-@media screen and (max-width: 690px) {
+@media screen and (max-width: 860px) {
+  #exports { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media screen and (max-width: 500px) {
   #exports { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #exports #btn-print { grid-column: 1 / -1; }
+  #exports button { white-space: normal; }
 }
 @media screen and (max-width: 560px) {
   #source button { flex: 1; padding: 4px 7px; }

@@ -9,6 +9,9 @@ import { chromium, firefox, webkit } from 'playwright';
 import { buildReports } from '../../tools/build-reports.mjs';
 import { exportJSON, exportSummary } from '../../src/core/export.js';
 import { parseSummary, parseSummaryFile } from '../../src/core/summary.js';
+import {
+  exportComparisonMarkdown, exportOverviewMarkdown, exportSummaryMarkdown,
+} from '../../src/shared/report-markdown.js';
 
 const marker = 'private-report-marker';
 const now = new Date('2026-07-16T09:00:00.000Z');
@@ -193,6 +196,50 @@ async function downloadHtml(page, name) {
   const source = await readFile(await download.path(), 'utf8');
   assert.doesNotMatch(source, /<script|<time\b|exportedAt|2026[-/]|UTC|private-report-marker|https?:|file:/i);
   return { download, source };
+}
+
+async function checkMarkdown(page, name, expected) {
+  // 只用受控的剪贴板替身，预览和下载都不能写入剪贴板。
+  await page.evaluate(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async (text) => window.copied.push(text) },
+    });
+  });
+  await page.press('#btn-markdown', 'Enter');
+  const dialog = page.locator('#markdown-preview');
+  const preview = dialog.locator('textarea');
+  assert.equal(await preview.inputValue(), expected);
+  assert.doesNotMatch(expected, /private-report-marker|2026|UTC|https?:|exportedAt/);
+  assert.ok(await preview.evaluate((area) => area === document.activeElement && area.readOnly &&
+    area.scrollTop === 0 && area.selectionStart === 0 && !area.spellcheck));
+  assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  await page.emulateMedia({ media: 'print' });
+  assert.ok(await page.isHidden('main'));
+  assert.ok(await preview.isHidden());
+  assert.equal(await dialog.locator('pre:visible').textContent(), expected);
+  await page.emulateMedia({ media: null });
+  const save = dialog.getByRole('button', { name: '下载 .md' });
+  const download = await downloadFile(page, () => save.press('Enter'));
+  assert.equal(download.suggestedFilename(), 'jsferret-' + name + '.md');
+  assert.equal(await readFile(await download.path(), 'utf8'), expected);
+  assert.deepEqual(await page.evaluate(() => window.copied), []);
+
+  const copy = dialog.getByRole('button', { name: '复制 Markdown' });
+  await copy.focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.equal(await page.innerText('#markdown-note'), '已复制 Markdown。');
+  assert.deepEqual(await page.evaluate(() => window.copied), [expected]);
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error(); }; });
+  await copy.press('Enter');
+  assert.match(await page.innerText('#markdown-note'), /Ctrl\+C/);
+  assert.ok(await preview.evaluate((area) => document.activeElement === area &&
+    area.selectionStart === 0 && area.selectionEnd === area.value.length));
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.count(), 0);
+  assert.ok(await page.isVisible('#btn-markdown:focus'));
 }
 
 async function checkStaticReport(page, directory) {
@@ -503,6 +550,7 @@ async function checkExampleIsolation(page, selector, collection) {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     for (const button of document.querySelectorAll('.download')) button.click();
   }, collection);
+  assert.equal(await page.locator('#markdown-preview').count(), 0);
   await checkPage(page);
 }
 
@@ -556,6 +604,7 @@ test('单文件离线工具', async (t) => {
       const saved = await readFile(await download.path(), 'utf8');
       assert.equal(parseSummary(saved)?.counts.api, 1);
       assert.equal((download.suggestedFilename() + saved).includes(marker), false);
+      await checkMarkdown(page, 'summary', exportSummaryMarkdown(parseSummary(saved)));
       await drop(page, '#btn-append', second, collection);
       await page.waitForSelector('#summary option:nth-child(5)', { state: 'attached' });
       assert.equal(await page.inputValue('#summary'), '2');
@@ -608,6 +657,8 @@ test('单文件离线工具', async (t) => {
       assert.equal(await page.inputValue('#collection-b'), '1');
       await page.check('#changes-only');
       assert.equal(await page.locator('#tables tbody tr').count(), 5);
+      const [a, b] = parseSummaryFile(collection);
+      await checkMarkdown(page, 'compare', exportComparisonMarkdown(a, b, { changesOnly: true }));
       const sharedPair = await downloadHtml(page, 'compare');
       assert.equal(sharedPair.source.match(/<th scope="row">/g).length, 5);
       assert.match(sharedPair.source, /差值<\/span>\+1/);
@@ -673,6 +724,7 @@ test('单文件离线工具', async (t) => {
       await drop(page, '#source', second);
       await page.waitForSelector('#points tr');
       assert.ok(await page.isDisabled('#btn-metric-csv'));
+      assert.ok(await page.isDisabled('#btn-markdown'));
       assert.ok(await page.isDisabled('#btn-print'));
       await drop(page, '#source', saved, '{}');
       await page.waitForSelector('#error:not(:empty)');
@@ -695,6 +747,7 @@ test('单文件离线工具', async (t) => {
       await page.click('#btn-range');
       await page.selectOption('#range-start', '2');
       assert.deepEqual(await page.locator('#points .value').allTextContents(), ['1', '0']);
+      await checkMarkdown(page, 'overview', exportOverviewMarkdown([parseSummary(saved), parseSummary(second)]));
       const metricRows = await downloadCsv(page, 'trend-metric', '#btn-metric-csv');
       assert.equal(metricRows.length, 3);
       assert.equal(metricRows[0], '区间序号,最低置信度,报告状态,发现总数,较上一份');

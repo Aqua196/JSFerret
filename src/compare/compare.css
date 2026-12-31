@@ -83,12 +83,17 @@ th:first-child { width: 34%; }
 @media screen {
   .current-exports { display: flex; gap: 8px; }
 }
-@media screen and (max-width: 800px) {
+@media screen and (max-width: 900px) {
   .current-exports { flex-basis: 100%; }
   .current-exports button { flex: 1; padding-inline: 4px; }
 }
-@media screen and (max-width: 480px) {
+@media screen and (max-width: 680px) {
   .current-exports span { display: block; }
+}
+@media screen and (max-width: 440px) {
+  .current-exports { flex-wrap: wrap; }
+  .current-exports #btn-markdown { flex-basis: 100%; }
+  #btn-markdown span { display: inline; }
 }
 
 /* 在小屏幕上逐行呈现长整数，避免在数字中间折行或让用户横向滚动。 */

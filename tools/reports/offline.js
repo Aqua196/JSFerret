@@ -48,7 +48,8 @@ function makePanel(view) {
     }
   });
   // 即使控件在刷新后重新启用，也禁止把示例下载成可混入其他批次的文件。
-  for (const button of panel.querySelectorAll('#btn-download, #btn-collection, #btn-csv, #btn-current-csv, #btn-metric-csv, #btn-html')) {
+  const exports = '#btn-download, #btn-collection, #btn-csv, #btn-current-csv, #btn-metric-csv, #btn-html, #btn-markdown';
+  for (const button of panel.querySelectorAll(exports)) {
     button.classList.add('download');
     button.addEventListener('click', (event) => {
       if (!exampleNote.hidden) event.stopImmediatePropagation();

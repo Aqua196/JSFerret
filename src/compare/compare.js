@@ -3,12 +3,14 @@ import {
 } from '../core/summary.js';
 import { CONFIDENCE_TEXT } from '../shared/format.js';
 import { downloadText, h } from '../shared/dom.js';
+import { bindMarkdown } from '../shared/markdown-dialog.js';
 import { bindFileInput, cancelFilePicker } from '../shared/file-input.js';
 import { readSummaryFile } from '../shared/summary-input.js';
 import { reportTimeParts, setTimePrivacy, summaryOptions } from '../shared/report-time.js';
 import { exportComparisonCSV } from '../shared/report-csv.js';
 import { exportComparisonHTML } from '../shared/report-html.js';
-import { REPORT_GROUPS, reportStatus } from '../shared/report-metrics.js';
+import { exportComparisonMarkdown } from '../shared/report-markdown.js';
+import { REPORT_GROUPS, reportStatus, signedChange } from '../shared/report-metrics.js';
 
 const page = document.querySelector('main');
 const $ = (id) => page.querySelector('#' + id);
@@ -16,6 +18,10 @@ const entries = { a: null, b: null };
 let pendingPair = null;
 const changesOnly = $('changes-only');
 const hideTime = $('hide-time');
+const closeMarkdown = bindMarkdown($('btn-markdown'), {
+  title: '当前对比', filename: 'jsferret-compare.md',
+  render: () => exportComparisonMarkdown(entries.a.summary, entries.b.summary, { changesOnly: changesOnly.checked }),
+});
 const importErrors = {
   read: '读取失败，请重新选择文件。',
   encoding: '无法按 UTF-8 解码，请使用 UTF-8 编码的 JSON。',
@@ -67,12 +73,11 @@ function table(title, group, values, labels) {
     [a, b, delta].some((value) => value !== null && Math.abs(value) >= 100000));
   const rows = values.map(([key, { a, b, delta }]) => {
     const metric = group === 'losses' ? key : `${group}.${key}`;
-    const change = delta > 0 ? `+${delta}` : delta ?? '—';
     return h('tr', { dataset: { metric }, class: key === 'total' && 'total' },
       h('th', { scope: 'row' }, key === 'total' ? '合计' : labels[key]),
       h('td', { 'data-label': '基准 A' }, a ?? '—'),
       h('td', { 'data-label': '对比 B' }, b ?? '—'),
-      h('td', { 'data-label': '差值', class: delta ? 'delta changed' : 'delta' }, change),
+      h('td', { 'data-label': '差值', class: delta ? 'delta changed' : 'delta' }, signedChange(delta)),
     );
   });
   return h('table', { 'aria-label': title, class: wide && 'wide' },
@@ -82,6 +87,7 @@ function table(title, group, values, labels) {
 }
 
 function renderTables(diff) {
+  closeMarkdown();
   const metrics = REPORT_GROUPS.flatMap(([group]) => Object.values(diff[group]));
   const same = metrics.filter(({ delta }) => delta === 0).length;
   const unknown = metrics.filter(({ delta }) => delta === null).length;
@@ -139,10 +145,12 @@ function render(pairError = '') {
   $('btn-csv').disabled = !ready;
   $('btn-current-csv').disabled = !ready;
   $('btn-html').disabled = !ready;
+  $('btn-markdown').disabled = !ready;
   $('btn-print').disabled = !ready;
   $('comparison').hidden = !ready;
   renderSources();
   if (!ready) {
+    closeMarkdown();
     if (!loading) changesOnly.checked = false;
     $('change-summary').textContent = '';
     $('tables').replaceChildren();

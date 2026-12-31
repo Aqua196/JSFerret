@@ -7,6 +7,10 @@
 #source:has(#import-progress:not([hidden])) #hint { display: none; }
 #source:has(#import-progress:not([hidden])) :is(h2, #feedback) { order: -2; }
 #meta, .summary-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+@media screen {
+  .summary-heading { display: flex; align-items: center; flex-wrap: wrap; margin-top: 10px; gap: 8px; }
+  #meta { flex: 1 1 320px; margin: 0; }
+}
 #tables { margin-bottom: 14px; }
 #next { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 #next a { padding-block: 6px; }
