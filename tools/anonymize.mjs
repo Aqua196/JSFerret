@@ -8,7 +8,7 @@
 // node tools/anonymize.mjs --html --output report.html < report.json
 // node tools/anonymize.mjs --html --output reports.html --collection a.json b.json
 // node tools/anonymize.mjs --compare-html --changes-only --output diff.html < pair.json
-// node tools/anonymize.mjs --html --metric files.total --output trend.html < summaries.json
+// node tools/anonymize.mjs --html --metric files.total --baseline first --output trend.html < summaries.json
 // node tools/anonymize.mjs --markdown --output summary.md < report.json
 // node tools/anonymize.mjs --compare-markdown --changes-only --output diff.md < pair.json
 // node tools/anonymize.mjs --overview-markdown --output overview.md --collection a.json b.json
@@ -34,7 +34,12 @@ const comparisons = {
 };
 const comparisonChoices = Object.keys(comparisons).join(' 或 ');
 const formats = ['--csv', '--compare', '--html', '--compare-html', '--markdown', '--compare-markdown', '--overview-markdown'];
-const outputFlags = [...formats, '--hide-time', '--changes-only', '--metric', '--output'];
+const valueHints = {
+  '--output': '--output 后需要新的文件名。文件名以短横线开头时，请在前面加 ./。',
+  '--metric': '--metric 后需要指标名。请用 --list-metrics 查看可用的指标名。',
+  '--baseline': '--baseline 后请指定 first（较首份）或 previous（较上一份）。',
+};
+const outputFlags = [...formats, '--hide-time', '--changes-only', ...Object.keys(valueHints)];
 const metricIds = REPORT_METRICS.map(({ group, key }) => group + '.' + key);
 const usageHint = '请用 --help 查看用法。';
 const inputHint = '单个文件请用 < report.json 传入，多个文件请用 --collection。';
@@ -66,6 +71,8 @@ const usage = `用法
   --changes-only 搭配 ${comparisonChoices}，只保留有变化或未知的指标，以及两份报告的元数据。
   --metric ID    搭配 --csv 或 --html，按输入顺序输出 2 至 ${MAX_SUMMARIES} 份摘要的单项趋势，始终省略时间。
                  例如 --html --metric files.total。单独运行 --list-metrics 可查看全部指标名。
+  --baseline first|previous  仅搭配 --metric。默认 previous（较上一份），first 固定与输入的首份摘要比较。
+                 首份没有差值。基准计数未知时，差值也为未知。
   --hide-time    省略导出时间。JSON 保存为无时间序列（sequence），--csv 首列改为从 1 开始的序号。
   --output FILE  将结果保存到新的本地文件，拒绝覆盖已有文件。请选择支持硬链接的现有目录。
                  省略此选项时写入标准输出。用 > 重定向可能在校验前清空已有文件，保存时建议用 --output。
@@ -148,14 +155,9 @@ function parseOptions(args) {
       return { error: message + usageHint };
     }
     if (flags.has(flag)) return { error: `${flag} 只能使用一次。` + usageHint };
-    const needsValue = flag === '--output' || flag === '--metric';
-    const value = needsValue ? args[++i] : true;
-    if (needsValue && (!value || value.startsWith('-'))) {
-      const message = flag === '--output'
-        ? '--output 后需要新的文件名。文件名以短横线开头时，请在前面加 ./。'
-        : '--metric 后需要指标名。请用 --list-metrics 查看可用的指标名。';
-      return { error: message + usageHint };
-    }
+    const hint = valueHints[flag];
+    const value = hint ? args[++i] : true;
+    if (hint && (!value || value.startsWith('-'))) return { error: hint + usageHint };
     flags.set(flag, value);
   }
   const outputPath = flags.get('--output');
@@ -172,19 +174,22 @@ function parseOptions(args) {
   const [format] = selectedFormats;
   const changesOnly = flags.has('--changes-only');
   const metric = flags.get('--metric');
+  const baseline = flags.get('--baseline');
   if (changesOnly && !comparisons[format]) {
     return { error: `--changes-only 请搭配 ${comparisonChoices} 使用。` };
   }
   if (metric && format !== '--csv' && format !== '--html') return { error: '--metric 请搭配 --csv 或 --html 使用。' };
   if (metric && !metricIds.includes(metric)) return { error: '未知指标，请用 --list-metrics 查看可用的指标名。' };
-  return { format, changesOnly, metric, hideTime: flags.has('--hide-time'), outputPath };
+  if (baseline && !metric) return { error: '--baseline 请搭配 --metric 使用。' };
+  if (baseline && baseline !== 'first' && baseline !== 'previous') return { error: valueHints['--baseline'] };
+  return { format, changesOnly, metric, baseline, hideTime: flags.has('--hide-time'), outputPath };
 }
 
-function serialize(summaries, { format, changesOnly, metric, hideTime }) {
+function serialize(summaries, { format, changesOnly, metric, baseline, hideTime }) {
   if (metric) {
     if (summaries.length < 2) return { error: '--metric 至少需要 2 份摘要。' };
     const render = format === '--csv' ? exportTrendMetricCSV : exportTrendMetricHTML;
-    return { output: render(summaries, metric) };
+    return { output: render(summaries, metric, { baseline }) };
   }
   const compare = comparisons[format];
   if (compare) {

@@ -1,7 +1,7 @@
 import { compareSummaries, hasUndatedSummary, summaryMetrics } from '../core/summary.js';
 import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT } from './format.js';
-import { REPORT_METRICS, reportStatus, trendMetricLabel } from './report-metrics.js';
+import { REPORT_METRICS, reportStatus, trendDeltaLabel, trendMetricLabel } from './report-metrics.js';
 
 const timestampLabel = '导出时间（UTC）';
 const metadataLabels = ['最低置信度', '报告状态'];
@@ -60,12 +60,12 @@ export function exportTrendsCSV(summaries, { hideTime = false } = {}) {
   ]);
 }
 
-/** 区间内重新编号，只写当前指标及其相邻差值。 */
-export function exportTrendMetricCSV(summaries, metric) {
+/** 区间内重新编号，只写当前指标及所选基准下的差值。 */
+export function exportTrendMetricCSV(summaries, metric, { baseline = 'previous' } = {}) {
   const label = trendMetricLabel(metric);
-  const { points } = summaryTrend(summaries, metric);
+  const { points } = summaryTrend(summaries, metric, { baseline });
   return csv([
-    ['区间序号', ...metadataLabels, label, '较上一份'],
+    ['区间序号', ...metadataLabels, label, trendDeltaLabel(baseline)],
     ...points.map(({ summary, value, delta }, index) => [
       index + 1, ...metadata(summary), number(value), number(delta),
     ]),

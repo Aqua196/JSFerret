@@ -4,7 +4,7 @@ import { exportSummary } from '../../src/core/export.js';
 import { compareSummaries, parseSummary } from '../../src/core/summary.js';
 import { appendSummaries } from '../../src/core/trends.js';
 import { exportComparisonCSV, exportTrendMetricCSV, exportTrendsCSV } from '../../src/shared/report-csv.js';
-import { trendMetricLabel } from '../../src/shared/report-metrics.js';
+import { trendDeltaLabel, trendMetricLabel } from '../../src/shared/report-metrics.js';
 
 const first = exportSummary({
   findings: [
@@ -113,6 +113,12 @@ test('当前指标 CSV 保留 16 位整数和正负差值，旧版计数与相�
     ['', ''], ['9007199254740991', ''], ['0', '-9007199254740991'],
   ]);
   assert.equal(table[3][2], '完整性未知 · 旧版');
+  assert.equal(trendDeltaLabel(), '较上一份');
+  assert.equal(trendDeltaLabel('first'), '较首份');
+  const fixed = rows(exportTrendMetricCSV([max, legacy, b, max], 'losses.droppedFiles', { baseline: 'first' }));
+  assert.deepEqual(fixed.map((row) => row.slice(3)), [
+    ['丢弃文件', '较首份'], ['9007199254740991', ''], ['', ''], ['0', '-9007199254740991'], ['9007199254740991', '0'],
+  ]);
 });
 
 test('旧版摘要只留空未知计数及相应差值，保留已知的零', () => {

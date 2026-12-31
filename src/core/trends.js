@@ -62,13 +62,17 @@ export function trendOverview(summaries, metrics) {
   return rows;
 }
 
-/** 沿用摘要对比中的计数口径。遇到未知值时保留空缺，避免跨过该份计算相邻差值。 */
-export function summaryTrend(summaries, metric) {
+/** 差值以区间首份或上一份为准。基准缺失时保留未知，不用其他已知值代替。 */
+export function summaryTrend(summaries, metric, { baseline = 'previous' } = {}) {
+  if (baseline !== 'first' && baseline !== 'previous') throw new RangeError('未知趋势差值基准');
   const [group, key] = metric.split('.');
   const values = summaries.map((summary) => summaryMetrics(summary)[group][key]);
-  const points = summaries.map((summary, index) => ({
-    summary, value: values[index], delta: index ? metricDelta(values[index - 1], values[index]) : null,
-  }));
+  const points = summaries.map((summary, index) => {
+    const value = values[index];
+    const baseIndex = baseline === 'first' ? 0 : index - 1;
+    const delta = index === 0 ? null : metricDelta(values[baseIndex], value);
+    return { summary, value, delta };
+  });
   const states = summaries.map(summaryCompleteness);
   return {
     points,

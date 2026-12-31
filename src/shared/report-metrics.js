@@ -28,6 +28,10 @@ export function trendMetricLabel(id) {
   return metric.heading;
 }
 
+export function trendDeltaLabel(baseline = 'previous') {
+  return baseline === 'first' ? '较首份' : '较上一份';
+}
+
 export function signedChange(value) {
   if (value === null) return '—';
   return value > 0 ? '+' + value : String(value);

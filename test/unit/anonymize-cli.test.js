@@ -319,6 +319,7 @@ test('命令行帮助列出混合输入和限制，输出仅在显式请求时�
   assert.match(help.stdout, /--compare-markdown.*恰好 2 份.*B−A.*始终省略时间/);
   assert.match(help.stdout, /--overview-markdown.*2 至 30 份.*概览.*始终省略时间/);
   assert.match(help.stdout, /--changes-only.*--compare-markdown/);
+  assert.match(help.stdout, /--baseline first\|previous.*--metric.*默认 previous.*首份/);
   assert.match(help.stdout, /--hide-time.*JSON.*sequence.*序号/);
   assert.match(help.stdout, /--output FILE.*拒绝覆盖/);
   assert.match(help.stdout, />.*校验前.*清空.*--output/);
@@ -333,7 +334,7 @@ test('批量命令在读取前指出放错位置的选项，错误信息省略�
   const { directory, valid, other } = fixture(t);
   for (const flag of [
     '--csv', '--compare', '--html', '--compare-html', '--markdown', '--compare-markdown', '--overview-markdown',
-    '--metric', '--changes-only', '--hide-time', '--output',
+    '--metric', '--baseline', '--changes-only', '--hide-time', '--output',
   ]) {
     const result = run({}, ['--collection', other, valid, flag, other]);
     checkFailure(result, /输出选项.*放在 --collection 之前.*同名/);
@@ -590,6 +591,28 @@ test('单项趋势使用完整指标清单，HTML 和 CSV 只含所选计数、�
   }
 });
 
+test('单项趋势支持按输入首份计算差值，显式 previous 与默认输出一致', (t) => {
+  const { valid, other } = fixture(t);
+  const start = anonymizeReport(current);
+  const missing = anonymizeReport(old);
+  const end = { ...start, exportedAt: '2025-01-01T00:00:00.000Z', incomplete: true, droppedFiles: 3 };
+  const entries = [start, missing, end];
+  writeFileSync(other, exportSummaryCollection([missing, end]));
+  const metric = 'losses.droppedFiles';
+  const input = exportSummaryFile(entries, { hideTime: true });
+  for (const [format, render] of [['--csv', exportTrendMetricCSV], ['--html', exportTrendMetricHTML]]) {
+    const args = [format, '--metric', metric];
+    const first = run({}, ['--baseline', 'first', ...args, '--collection', valid, other]);
+    assert.equal(first.status, 0);
+    assert.equal(first.stderr, '');
+    assert.equal(first.stdout, render(entries, metric, { baseline: 'first' }));
+    assert.match(first.stdout, /较首份/);
+    assert.doesNotMatch(first.stdout, /较上一份|202[56]-|UTC|exportedAt|private-cli/);
+    assert.equal(run({ input }, [...args, '--baseline', 'first']).stdout, first.stdout);
+    assert.equal(run({ input }, [...args, '--baseline', 'previous']).stdout, render(entries, metric));
+  }
+});
+
 test('对比筛选保留未知值，差值方向按输入顺序，保留阈值与完整性', () => {
   const a = anonymizeReport(current);
   const b = anonymizeReport(old);
@@ -630,6 +653,11 @@ test('导出选项冲突、指标错误或摘要不足时不产生目标文件�
     [['--html', '--metric'], /--metric 后需要指标名.*--list-metrics/],
     [['--csv', '--metric', '--hide-time'], /--metric 后需要指标名.*--list-metrics/],
     [['--html', '--metric', 'files.total', '--metric', 'files.ok'], /--metric 只能使用一次/],
+    [['--csv', '--baseline', 'first'], /--baseline 请搭配 --metric/],
+    [['--compare', '--baseline', 'previous'], /--baseline 请搭配 --metric/],
+    [['--html', '--metric', 'files.total', '--baseline'], /--baseline.*first.*previous/],
+    [['--csv', '--metric', 'files.total', '--baseline', marker], /--baseline.*first.*previous/],
+    [['--baseline', 'first', '--baseline', 'previous'], /--baseline 只能使用一次/],
     [['--compare-html', '--html'], /--html.*--compare-html.*只选一种输出格式/],
     [['--list-metrics'], /--list-metrics 请单独使用/],
     [['--' + marker], /未知选项/],

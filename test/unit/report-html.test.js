@@ -71,3 +71,16 @@ test('单项 HTML 只保留所选指标和相邻差值，未知值隔断差值�
   assert.equal(missing.match(/<meter /g).length, 2);
   assert.doesNotMatch(exportTrendMetricHTML([old, old], 'losses.droppedFiles'), /<meter /);
 });
+
+test('单项 HTML 的表头和窄屏标签显示较首份，首份缺失时差值均为未知', () => {
+  const settings = { baseline: 'first' };
+  const html = exportTrendMetricHTML([second, first, first], 'counts.total', settings);
+  checkStatic(html);
+  assert.match(html, /差值以输入的首份摘要为基准/);
+  assert.match(html, /<th scope="col">较首份<\/th>/);
+  assert.doesNotMatch(html, /较上一份/);
+  assert.equal(html.match(/较首份<\/span>-9007199254740991/g).length, 2);
+  const unknown = exportTrendMetricHTML([old, first, second], 'losses.droppedFiles', settings);
+  assert.match(unknown, /较首份<\/span>首份/);
+  assert.equal(unknown.match(/较首份<\/span>—/g).length, 2);
+});

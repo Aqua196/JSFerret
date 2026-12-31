@@ -120,6 +120,10 @@ test('旧版缺失的计数及相邻差值为未知，首末已知时可比较�
   assert.equal(trend.change, 0);
   assert.deepEqual(trend.points.map((item) => item.value), [0, null, 2, 0]);
   assert.deepEqual(trend.points.map((item) => item.delta), [null, null, null, -2]);
+  const fixed = summaryTrend(entries, 'losses.droppedFiles', { baseline: 'first' });
+  assert.deepEqual(fixed.points.map((item) => item.delta), [null, null, 2, 0]);
+  const unknown = summaryTrend(entries.slice(1), 'losses.droppedFiles', { baseline: 'first' });
+  assert.deepEqual(unknown.points.map((item) => item.delta), [null, null, null]);
   assert.equal(summaryTrend(entries.slice(1), 'losses.droppedFiles').change, null);
   assert.equal(summaryTrend(entries.slice(0, 2), 'losses.droppedFiles').change, null);
   assert.equal(summaryTrend(entries, 'confidence.high').change, -2);
@@ -217,6 +221,18 @@ test('按排序后序号选取闭区间，同一时间的记录可分别选择�
   assert.equal(trend.change, 3);
   assert.deepEqual(entries.map((item) => item.counts.api), [3, 4, 7, 1]);
   assert.deepEqual(trendRange(entries, 0, 3), entries);
+});
+
+test('固定首份按所选范围重新计算各行差值，两种基准的区间统计一致', () => {
+  const entries = appendSummaries([], [sample(1, 9), sample(2, 3), sample(2, 7), sample(3, 1)]);
+  const selected = trendRange(entries, 1, 3);
+  const previous = summaryTrend(selected, 'counts.total');
+  assert.deepEqual(summaryTrend(selected, 'counts.total', { baseline: 'previous' }), previous);
+  const { points, ...stats } = summaryTrend(selected, 'counts.total', { baseline: 'first' });
+  assert.deepEqual(previous.points.map(({ delta }) => delta), [null, 4, -6]);
+  assert.deepEqual(points.map(({ delta }) => delta), [null, 4, -2]);
+  assert.deepEqual({ ...stats, points: previous.points }, previous);
+  assert.throws(() => summaryTrend(selected, 'counts.total', { baseline: 'other' }), /未知趋势差值基准/);
 });
 
 test('范围须包含至少两份有效摘要，非法端点不会扩大导出范围', () => {

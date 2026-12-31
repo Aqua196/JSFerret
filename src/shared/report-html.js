@@ -1,7 +1,7 @@
 import { compareSummaries, summaryCompleteness, summaryMetrics, validatedUndatedSummaries } from '../core/summary.js';
 import { summaryTrend } from '../core/trends.js';
 import { CONFIDENCE_TEXT } from './format.js';
-import { REPORT_GROUPS, reportStatus, signedChange, trendMetricLabel } from './report-metrics.js';
+import { REPORT_GROUPS, reportStatus, signedChange, trendDeltaLabel, trendMetricLabel } from './report-metrics.js';
 
 // 分享件仅使用本地内联样式和页内锚点，阅读、跳转和打印均无需脚本。
 const styles = `
@@ -301,26 +301,28 @@ export function exportComparisonHTML(a, b, { changesOnly = false } = {}) {
 }
 
 /** 从所选范围的第一份重新编号，图表和表格只输出当前一项指标。 */
-export function exportTrendMetricHTML(summaries, metric) {
+export function exportTrendMetricHTML(summaries, metric, { baseline = 'previous' } = {}) {
   const items = validatedUndatedSummaries(summaries);
   if (!items || items.length < 2) return null;
   const label = trendMetricLabel(metric);
-  const trend = summaryTrend(items, metric);
+  const trend = summaryTrend(items, metric, { baseline });
+  const deltaLabel = trendDeltaLabel(baseline);
+  const baselineNote = baseline === 'first' ? ' · 差值以输入的首份摘要为基准' : '';
   const rows = trend.points.map(({ summary, value, delta }, index) => {
     const bar = value === null ? '' : `<meter min="0" max="${trend.peak || 1}" value="${value}" aria-hidden="true"></meter>`;
     const measurement = cell('数量', value === null ? '—' : value + bar, 'measurement');
     const change = index ? signedChange(delta) : '首份';
     return `<tr><th scope="row">${index + 1}</th>
-      ${measurement}${cell('较上一份', change, delta ? 'change' : '')}
+      ${measurement}${cell(deltaLabel, change, delta ? 'change' : '')}
       ${cell('最低置信度', CONFIDENCE_TEXT[summary.minConfidence])}${cell('状态', reportStatus(summary), 'status')}
     </tr>`;
   });
   return documentHTML('单项指标趋势', `<section class="records" aria-labelledby="metric">
     <h2 id="metric">${label} · ${items.length} 份摘要</h2>
-    <p class="meta">最小值 ${trend.minimum ?? '—'} · 最大值 ${trend.peak ?? '—'} · 末份较首份 ${signedChange(trend.change)}</p>
+    <p class="meta">最小值 ${trend.minimum ?? '—'} · 最大值 ${trend.peak ?? '—'} · 末份较首份 ${signedChange(trend.change)}${baselineNote}</p>
     ${warnings(trend.thresholdMismatch, trend.incompleteCount, trend.missingCount)}
     <table aria-label="${label}">
-      <thead><tr><th scope="col">序号</th><th scope="col">数量</th><th scope="col">较上一份</th><th scope="col">最低置信度</th><th scope="col" class="status">报告状态</th></tr></thead>
+      <thead><tr><th scope="col">序号</th><th scope="col">数量</th><th scope="col">${deltaLabel}</th><th scope="col">最低置信度</th><th scope="col" class="status">报告状态</th></tr></thead>
       <tbody>${rows.join('\n')}</tbody>
     </table>
   </section>`);
