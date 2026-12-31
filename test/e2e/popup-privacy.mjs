@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { exportSummaryFile, parseSummary, parseSummaryFile } from '../../src/core/summary.js';
 import { MSG } from '../../src/shared/messages.js';
+import { exportReportHTML } from '../../src/shared/report-html.js';
 
 const toggle = '#btn-stats-only';
 const key = 'jsferret.statsOnly';
@@ -15,6 +16,16 @@ async function downloadSequence(page) {
     text,
     valid: file.suggestedFilename() === 'jsferret-sequence.json' && anonymous(text) &&
       !text.includes('exportedAt') && items?.length === 1 && items[0].exportedAt === null,
+  };
+}
+
+async function downloadHTML(page) {
+  const [file] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]);
+  const text = await readFile(await file.path(), 'utf8');
+  return {
+    text,
+    valid: file.suggestedFilename() === 'jsferret-report.html' && anonymous(text) &&
+      !/<script|https?:\/\/|exportedAt|\d{4}-\d{2}-\d{2}T/i.test(text),
   };
 }
 
@@ -48,7 +59,7 @@ async function checkRevalidation(page, tabId, check) {
   await page.press(toggle, 'Enter');
   await page.waitForFunction(() => !!window.finishVerification);
   check('仅显示统计：恢复明细前重新核验，等待期间不显示旧站点及详情',
-    await page.isHidden('#statistics') && !await page.locator('.row').count() &&
+    await page.isHidden('#statistics') && await page.isDisabled('#btn-html') && !await page.locator('.row').count() &&
     anonymous(await page.content()) && !await page.inputValue('#export-base'));
   await page.evaluate(({ type, tabId }) => {
     chrome.webNavigation.getFrame = async () => ({
@@ -91,8 +102,9 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     await page.keyboard.press('Enter');
     check('弹窗键盘：跳过结果列表，直接聚焦会话管理入口',
       await page.evaluate(() => document.activeElement.id === 'btn-sessions'));
-    const counts = await page.locator('#tabs .count').allTextContents();
     await page.locator('.row-main').first().click();
+    await page.selectOption('#min-conf', 'medium');
+    const counts = await page.locator('#tabs .count').allTextContents();
     await page.fill('#search', 'private-display-marker');
     await page.press('#btn-export', 'Enter');
     await page.keyboard.press('Tab');
@@ -102,6 +114,14 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     check('弹窗：无时间摘要省略时间和页面标识，下载后收起菜单并归还焦点',
       menuSequence.valid && await page.isHidden('#export-menu') &&
       await page.evaluate(() => document.activeElement.id === 'btn-export'));
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    check('弹窗键盘：无时间 JSON 后紧接无时间 HTML', await page.locator('[data-export="html"]:focus').count() === 1);
+    const menuHTML = await downloadHTML(page);
+    check('弹窗：匿名 HTML 与无时间摘要一致，下载后收起菜单并归还焦点',
+      menuHTML.valid && menuHTML.text === exportReportHTML(parseSummaryFile(menuSequence.text)) &&
+      await page.isHidden('#export-menu') && await page.evaluate(() => document.activeElement.id === 'btn-export'));
     await page.click('#btn-export');
     await page.fill('#export-base', 'https://private-display-marker.invalid');
     await popup.focus('#btn-rescan');
@@ -124,7 +144,8 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     const text = await readFile(await file.path(), 'utf8');
     const summary = parseSummary(text);
     check('仅显示统计：下载的匿名 JSON 与屏幕计数一致，文件名和内容均无站点',
-      summary && anonymous(file.suggestedFilename() + text) && Object.values(summary.counts).join() === shown.join() &&
+      summary?.minConfidence === 'medium' && anonymous(file.suggestedFilename() + text) &&
+      Object.values(summary.counts).join() === shown.join() &&
       Object.values(summary.files).reduce((sum, value) => sum + value, 0) === Number(counts.at(-1)));
     await page.keyboard.press('Tab');
     const statsSequence = await downloadSequence(page);
@@ -132,6 +153,11 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
       statsSequence.valid && statsSequence.text === menuSequence.text &&
       statsSequence.text === exportSummaryFile([summary], { hideTime: true }) &&
       await page.evaluate(() => document.activeElement.id === 'btn-sequence'));
+    await page.keyboard.press('Tab');
+    const statsHTML = await downloadHTML(page);
+    check('仅显示统计：两种视图的匿名 HTML 一致，省略时间、来源和脚本，保留按钮焦点',
+      statsHTML.valid && statsHTML.text === menuHTML.text && statsHTML.text === exportReportHTML([summary]) &&
+      await page.evaluate(() => document.activeElement.id === 'btn-html'));
 
     await reopened.addInitScript(watchDetails);
     await reopened.setViewportSize({ width: 320, height: 540 });
@@ -140,7 +166,9 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     await reopened.waitForSelector('#statistics');
     check('仅显示统计：新窗口首次加载没有明细闪回，320 像素宽度下可用',
       await concealed(reopened) && await reopened.evaluate(() =>
-        !window.detailsShown && document.documentElement.scrollWidth <= innerWidth));
+        !window.detailsShown && document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll('.stats-exports button')].every((button) =>
+          button.clientWidth > 0 && button.scrollWidth <= button.clientWidth && button.getBoundingClientRect().right <= innerWidth)));
     await reopened.screenshot({ path: path.join(shots, 'popup-statistics-dark.png') });
     await checkRevalidation(reopened, tabId, check);
     check('仅显示统计：其他窗口关闭开关后，共享中的窗口继续隐藏',
@@ -177,7 +205,8 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     await reopened.waitForFunction(() => document.getElementById('notice').textContent.includes('核验失败'));
     const warning = await reopened.textContent('#notice');
     check('仅显示统计：核验失败提示可执行的恢复操作，继续隐藏站点和明细',
-      warning.includes('刷新原页面') && !warning.includes('重新扫描') && await concealed(reopened));
+      warning.includes('刷新原页面') && !warning.includes('重新扫描') && await concealed(reopened) &&
+      await reopened.isDisabled('#btn-html'));
 
     // 仅在这个窗口模拟清空后的暂停快照，不动后续测试共用的报告。
     await page.evaluate((type) => {
@@ -194,7 +223,8 @@ export async function checkPopupPrivacy({ context, extension, tabId, popup, shot
     await page.waitForFunction(() => document.getElementById('scope-pill').textContent === '已暂停');
     check('仅显示统计：清空暂停后移除计数和匿名下载，保留隐私开关',
       await concealed(page) && !await page.locator('#stats-counts dd').count() && await page.isDisabled('#btn-summary') &&
-      await page.isDisabled('#btn-sequence') && await page.getAttribute(toggle, 'aria-pressed') === 'true');
+      await page.isDisabled('#btn-sequence') && await page.isDisabled('#btn-html') &&
+      await page.getAttribute(toggle, 'aria-pressed') === 'true');
     await page.press(toggle, 'Enter');
     await page.waitForFunction(() => document.getElementById('scope-pill').textContent === '已暂停');
     const paused = await page.textContent('#notice');

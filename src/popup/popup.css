@@ -178,7 +178,7 @@ body:has(.list[hidden]) .foot { margin-top: 0; }
 .menu-list.above { top: auto; bottom: calc(100% + 4px); }
 .menu-list button { border: none; background: none; text-align: left; padding: 6px 8px; white-space: normal; }
 .menu-list button:hover { background: var(--bg-2); }
-.menu-list button:is([data-export="summary"], [data-export="sequence"]) { color: var(--accent); font-weight: 600; }
+.menu-list button:is([data-export="summary"], [data-export="sequence"], [data-export="html"]) { color: var(--accent); font-weight: 600; }
 .menu-list small { margin-left: 6px; color: var(--fg-2); font-weight: 400; font-size: 12px; }
 .base-row {
   display: flex;
@@ -325,6 +325,9 @@ body:has(.list[hidden]) .foot { margin-top: 0; }
   .top { flex-wrap: wrap; gap: 8px 12px; }
   .actions { flex-basis: 100%; flex-wrap: wrap; }
   #statistics { padding: 16px 14px; }
+  .stats-exports { width: 100%; }
+  #stats-export-title { flex-basis: 100%; }
+  .stats-exports button { flex: 1; padding-inline: 4px; }
   #stats-counts { gap: 12px; margin-top: 16px; }
   .stats-group h2, .stats-group dl div { padding-inline: 5px; }
   .status { gap: 3px 10px; }
@@ -341,9 +344,6 @@ body:has(.list[hidden]) .foot { margin-top: 0; }
 @media (max-width: 360px) {
   .actions { gap: 4px; }
   .actions button { padding-inline: 6px; }
-  .stats-exports { width: 100%; }
-  .stats-exports span { flex: 1; }
-  .stats-exports button { padding-inline: 8px; }
 }
 
 @media (max-height: 650px), (max-width: 620px) {

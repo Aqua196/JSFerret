@@ -57,6 +57,7 @@
       <div id="export-menu" class="menu-list" role="group" aria-label="导出选项" hidden>
         <button type="button" data-export="summary">统计摘要 .json <small>含导出时间</small></button>
         <button type="button" data-export="sequence">统计摘要 .json <small>无时间</small></button>
+        <button type="button" data-export="html">匿名统计 .html <small>无时间</small></button>
         <button type="button" data-export="json">JSON 报告（含文件列表）</button>
         <button type="button" data-export="txt">TXT 报告（按类别分组）</button>
         <button type="button" data-export="paths">接口路径列表 .txt</button>
@@ -79,9 +80,10 @@
         <p id="stats-note"></p>
       </div>
       <div class="stats-exports" role="group" aria-labelledby="stats-export-title">
-        <span id="stats-export-title">下载匿名摘要 JSON</span>
-        <button id="btn-summary" class="primary" type="button" aria-label="下载匿名摘要 JSON（含时间）" disabled>含时间</button>
-        <button id="btn-sequence" type="button" aria-label="下载匿名摘要 JSON（无时间）" disabled>无时间</button>
+        <span id="stats-export-title">下载匿名统计</span>
+        <button id="btn-summary" class="primary" type="button" aria-label="下载匿名摘要 JSON（含时间）" disabled>JSON 含时间</button>
+        <button id="btn-sequence" type="button" aria-label="下载匿名摘要 JSON（无时间）" disabled>JSON 无时间</button>
+        <button id="btn-html" type="button" aria-label="下载匿名统计 HTML（无时间）" disabled>HTML 无时间</button>
       </div>
     </div>
     <div id="stats-counts"></div>
