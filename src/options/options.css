@@ -126,6 +126,29 @@ input:disabled { cursor: default; }
 .hint a { display: inline-block; color: var(--accent); text-underline-offset: 3px; }
 .error { color: var(--high); background: var(--high-bg); border-radius: 6px; padding: 6px 10px; white-space: pre-wrap; font-size: 12px; }
 
+#form:has(#pattern-review[open]) .two-col textarea { white-space: pre; overflow-wrap: normal; }
+#pattern-review summary { padding-block: 6px; cursor: pointer; font-weight: 600; }
+#pattern-review summary:hover { color: var(--accent); }
+#pattern-status { margin-top: 0; }
+#pattern-issues { margin: 0; padding: 0; list-style: none; }
+#pattern-issues li + li { border-top: 1px solid var(--border); }
+#pattern-issues button {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  width: 100%;
+  padding: 7px 6px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  border: 0;
+  background: transparent;
+}
+#pattern-issues button:is(:hover, :focus-visible) { background: var(--accent-bg); }
+#pattern-issues strong { color: var(--accent); min-width: 9em; }
+#pattern-pager { margin-top: 8px; }
+
 .rule-table {
   max-height: 320px;
   scroll-padding-top: 36px;
@@ -258,6 +281,7 @@ label[tabindex="-1"]:focus { outline: 2px solid var(--accent); outline-offset: 3
   #section-picker { display: flex; }
   section { padding: 12px; }
   .two-col { grid-template-columns: 1fr; gap: 0; }
+  #pattern-issues strong { flex-basis: 100%; }
   .preview { grid-template-columns: 1fr; }
   .preview output:empty { display: none; }
   .field.inline { flex-wrap: wrap; }
@@ -302,7 +326,7 @@ label[tabindex="-1"]:focus { outline: 2px solid var(--accent); outline-offset: 3
   section h2 .chip { background: white; color: var(--fg); }
   #local-only-warning { background: white; color: var(--fg); border-color: var(--border); }
   dialog[open], #link-sessions, #section-nav, .save-bar, #toast, .preview, .two-col,
-  #pattern-help, .error, section:has(#rules), section:has(#backup) { display: none; }
+  #pattern-help, #pattern-review, .error, section:has(#rules), section:has(#backup) { display: none; }
   dialog::backdrop { display: none; }
   form, .page-head { padding: 0; }
   section { break-inside: avoid; padding: 8px; border-radius: 0; margin: 8px 0; }

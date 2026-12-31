@@ -13,6 +13,8 @@ import { setupBackup } from './backup.js';
 import { fieldTitle, isDeferredNumber, setupChanges } from './changes.js';
 import { NETWORK_LIMITS, planMerge, showMerge } from './merge.js';
 import { setupNavigation } from './navigation.js';
+import { originalPatterns, patternLine, reviewPatterns } from './patterns.js';
+import { setupPatternReview } from './pattern-review.js';
 
 const form = document.getElementById('form');
 const reloadButton = document.getElementById('btn-reload');
@@ -43,6 +45,11 @@ let dirty = false;
 let conflict = false;
 let pendingChange = null;
 
+const refreshPatternReview = setupPatternReview(form, () => reviewPatterns({
+  whitelist: form.elements.whitelist.value,
+  blacklist: form.elements.blacklist.value,
+}, baseline, patternSources));
+
 const RULE_EXAMPLE = [
   {
     id: 'internal-ticket-id',
@@ -63,11 +70,6 @@ const RULE_EXAMPLE = [
     validators: ['notPlaceholder', { name: 'minEntropy', value: 3.5 }],
   },
 ];
-
-// 一个旧数组元素始终占一行，嵌入的换行符不能变成独立授权。
-function patternLine(value) {
-  return value.replace(/[\r\n]+/g, '↵');
-}
 
 // 转成和 draftValues 相同的表单值，合并时无需先把其他页面的设置写入输入框。
 function draftFromSettings(settings) {
@@ -100,6 +102,7 @@ function fill(draft, keep = new Set()) {
   syncDependent();
   clearErrors();
   updatePreview();
+  refreshPatternReview();
 }
 
 // 保留用户正在编辑的原文，包括空白、无效输入和未保存的名单。快照只留在此页内存。
@@ -127,9 +130,7 @@ function readPatterns(name) {
   // 合并后保留的名单可能来自更早的版本，继续沿用它的原始行边界。
   const saved = baseline[name];
   if (text === saved.map(patternLine).join('\n')) return { patterns: saved, invalid: [] };
-  const source = patternSources[name];
-  const rows = source === saved ? saved : [...source, ...saved];
-  const original = new Map(rows.map((value) => [patternLine(value), value]));
+  const original = originalPatterns(saved, patternSources[name]);
   const patterns = new Set();
   const invalid = [];
   for (const line of text.split('\n')) {
@@ -517,6 +518,7 @@ form.addEventListener('input', (e) => {
     return;
   }
   if (['enabled', 'scopeMode', 'whitelist', 'blacklist', 'localOnly', 'analyzeInline'].includes(e.target.name)) updatePreview();
+  if (PATTERN_FIELDS.includes(e.target.name)) refreshPatternReview();
   if (['localOnly', 'analyzeInline', 'parseSourcemap', 'fetchChunks'].includes(e.target.name)) syncDependent();
   if (e.target.validity?.customError) setFieldError(e.target.name);
   markDirty();

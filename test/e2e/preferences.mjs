@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { checkPatternReview } from './options.mjs';
 
 async function focusVisible(opts, selector) {
   return opts.locator(selector).evaluate((element) => {
@@ -534,6 +535,7 @@ export async function checkPreferences({ opts, check }) {
     await whitelist.inputValue() === original.whitelist.join('\n') &&
     JSON.stringify(await saved()) === JSON.stringify(original));
   await checkSettingsNavigation(opts, check);
+  await checkPatternReview(opts, check, original);
   await checkDraftChanges(opts, check, original);
   await checkBackupSelection(opts, check, file);
   await checkDeferredNumbers(opts, check, original);

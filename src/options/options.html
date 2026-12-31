@@ -56,6 +56,15 @@
       </div>
       <p id="pattern-help" class="hint"><code>target.com</code> 只匹配该域名。<code>*.target.com</code> 也匹配所有子域名。HTTP(S) 地址请每行粘贴一个，保存时仅保留主机名，涵盖所有端口和路径。以 <code>#</code> 开头可添加注释。</p>
       <p id="pattern-errors" role="alert" class="error" hidden></p>
+      <details id="pattern-review">
+        <summary>名单检查</summary>
+        <p id="pattern-status" class="hint" role="status"></p>
+        <ul id="pattern-issues"></ul>
+        <div id="pattern-pager" class="row-buttons" hidden>
+          <button type="button" id="pattern-previous">上一页</button>
+          <button type="button" id="pattern-next">下一页</button>
+        </div>
+      </details>
       <div class="preview">
         <label for="scope-preview">授权预览</label>
         <span id="scope-preview-help">使用当前草稿，在本地判断，不保存地址。</span>
